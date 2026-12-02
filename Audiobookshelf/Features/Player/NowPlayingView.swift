@@ -14,7 +14,8 @@ import SwiftUI
 ///
 /// From iOS 27.1 it follows the display (#84, ``PlayerLayout``): a split with the details on a
 /// regular display and the controls on the bottom half in laptop pose. The transport stays inline
-/// in the column, with only ``PlayerActionsBar`` in the toolbar, even in a vertical bar. Before that and on macOS it's always the column.
+/// in the column, with only ``PlayerActionsBar`` in the toolbar, even in a vertical bar. Before
+/// that and on macOS it's always the column.
 ///
 /// Everything that follows the playback time (the scrubber, the titles' chapter and the transport's
 /// next-chapter state) lives in child views, so a playback tick doesn't re-render the cover, the
@@ -188,8 +189,8 @@ struct NowPlayingView: View {
     }
 }
 
-/// Reads the full player's ``PlayerLayout`` from the size classes, the display's fold and the
-/// toolbar's vertical bar (iOS 27.1 and later); before that and on macOS, the fallback column.
+/// Reads the full player's ``PlayerLayout`` from the size classes and the display's fold
+/// (iOS 27.1 and later); before that and on macOS, the fallback column.
 private struct PlayerLayoutReader<Content: View>: View {
     let forcedLayout: PlayerLayout?
     @ViewBuilder let content: (PlayerLayout) -> Content

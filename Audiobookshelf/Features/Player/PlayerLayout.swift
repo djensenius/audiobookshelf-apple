@@ -22,9 +22,9 @@ enum PlayerFold: Equatable {
     }
 }
 
-/// How the full player arranges itself (#84). Picked from size classes, the fold and whether
-/// the toolbar is a vertical bar, never from the device model, so an iPhone Duo, an iPad and an
-/// iPhone get the layout their space calls for.
+/// How the full player arranges itself (#84). Picked from size classes and the fold, never from
+/// the device model or the toolbar's orientation, so an iPhone Duo, an iPad and an iPhone get the
+/// layout their space calls for.
 struct PlayerLayout: Equatable {
     enum Arrangement: Equatable, CaseIterable {
         /// One column: the cover, titles, scrubber, transport and secondary controls. The only
@@ -49,7 +49,7 @@ struct PlayerLayout: Equatable {
     static let fallback = PlayerLayout(arrangement: .column)
 
     /// - Parameters:
-    ///   - supportsArrangements: Whether `ArrangementView` and the vertical-bar toolbar APIs are
+    ///   - supportsArrangements: Whether `ArrangementView` is
     ///     available (iOS 27.1 and later); otherwise the layout is ``fallback``.
     ///   - regularWidth, regularHeight: The horizontal and vertical size classes.
     ///   - fold: The display's fold, from its reserved regions; `nil` until it's first measured,
