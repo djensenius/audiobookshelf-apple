@@ -729,6 +729,7 @@ None of this was run for this ADR. Each item is an acceptance criterion of the i
   - The player is checked in flat, book, laptop, tent and outer forms.
   - The 27.0 fallback works, on the assumption that iPhone Duo always runs 27.1 or later.
 - **Performed in #85 (P5-08):** iPhone Duo vertical bars (including the bottom accessory on the outer display), `toolbarVerticalEdge` insets, and even, fold-aware grid columns.
+  *Amended by #736:* the player's transport no longer moves into the vertical bar on the outer display; it stays in the column and only the secondary actions use the bar.
 - **Performed in #66 (P3-11):** the detail `ArrangementView` shows inline secondary content when not split.
 - **Performed in #83 (P5-06) and #82 (P5-05):** multiple windows, menus and commands, and `supportsMultipleWindows` on iPad, iPhone Duo inner and Mac.
 - **Performed in #79 and #80 (P5-02, P5-03):** CarPlay starts from, and writes back, the `AppSettings` last-used library.

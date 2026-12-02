@@ -76,7 +76,7 @@ struct NowPlayingView: View {
         #if os(iOS)
             if #available(iOS 27.1, *) {
                 if layout.arrangement == .column {
-                    column(layout)
+                    column()
                 } else {
                     PlayerArrangement(arrangement: layout.arrangement, isSplit: $isSplit) {
                         artwork
@@ -93,39 +93,36 @@ struct NowPlayingView: View {
                     }
                 }
             } else {
-                column(layout)
+                column()
             }
         #else
-            column(layout)
+            column()
         #endif
     }
 
-    /// The column layout. With the transport in the toolbar's vertical bar, the column leaves it
-    /// out. From iOS 27.1 the artwork extends behind it as a backdrop.
+    /// The column layout. From iOS 27.1 the artwork extends behind it as a backdrop.
     @ViewBuilder
-    private func column(_ layout: PlayerLayout) -> some View {
+    private func column() -> some View {
         #if os(iOS)
             if #available(iOS 27.1, *) {
-                columnStack(layout)
+                columnStack()
                     .background { PlayerBackdrop(model: model, shape: model.coverShape(in: libraries)) }
             } else {
-                columnStack(layout)
+                columnStack()
             }
         #else
-            columnStack(layout)
+            columnStack()
         #endif
     }
 
-    private func columnStack(_ layout: PlayerLayout) -> some View {
+    private func columnStack() -> some View {
         ScrollView {
             VStack(spacing: 20) {
                 artwork
                     .containerRelativeFrame(.vertical) { height, _ in height * 0.45 }
                 NowPlayingTitles(model: model)
                 NowPlayingScrubber(model: model)
-                if !layout.transportInToolbar {
-                    NowPlayingTransport(model: model)
-                }
+                NowPlayingTransport(model: model)
                 secondaryControls
             }
             .padding(.horizontal, 24)
@@ -141,20 +138,15 @@ struct NowPlayingView: View {
     }
 
     /// ``PlayerActionsBar`` in the bottom toolbar, without chapters, the queue and bookmarks while the
-    /// details pane shows them, or, with the transport in the toolbar's vertical bar,
-    /// ``PlayerVerticalToolbar``.
+    /// details pane shows them.
     @ViewBuilder
     private func actionsToolbar(_ content: some View, layout: PlayerLayout) -> some View {
         #if os(iOS)
             if #available(iOS 27.1, *) {
-                if layout.transportInToolbar {
-                    content.toolbar { PlayerVerticalToolbar(model: model, sheet: $sheet) }
-                } else {
-                    content.toolbar {
-                        PlayerActionsBar(
-                            model: model, sheet: $sheet,
-                            showsDetailSlots: !(layout.arrangement == .split && isSplit))
-                    }
+                content.toolbar {
+                    PlayerActionsBar(
+                        model: model, sheet: $sheet,
+                        showsDetailSlots: !(layout.arrangement == .split && isSplit))
                 }
             } else {
                 content.toolbar { PlayerActionsBar(model: model, sheet: $sheet) }
@@ -225,14 +217,13 @@ private struct PlayerLayoutReader<Content: View>: View {
         @ViewBuilder let content: (PlayerLayout) -> Content
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         @Environment(\.verticalSizeClass) private var verticalSizeClass
-        @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
         /// `nil` until the first geometry arrives.
         @State private var fold: PlayerFold?
 
         var body: some View {
             let layout = PlayerLayout.resolve(
                 supportsArrangements: true, regularWidth: horizontalSizeClass == .regular,
-                regularHeight: verticalSizeClass == .regular, fold: fold, verticalToolbar: toolbarVerticalEdge != nil)
+                regularHeight: verticalSizeClass == .regular, fold: fold)
             content(layout)
                 .onGeometryChange(for: PlayerFold.self) { proxy in
                     PlayerFold(divisions: proxy.reservedRegions(kind: .division).map { ($0.frame, $0.isActive) })
