@@ -18,7 +18,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Audiobookshelf couldn't jump there because that part of the book or episode didn't load."
+            "value" : "ABookShelf couldn't jump there because that part of the book or episode didn't load."
           }
         }
       }
@@ -40,7 +40,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nothing is playing in Audiobookshelf."
+            "value" : "Nothing is playing in ABookShelf."
           }
         }
       }
@@ -51,7 +51,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There's nothing to resume. Play a book or episode in Audiobookshelf first."
+            "value" : "There's nothing to resume. Play a book or episode in ABookShelf first."
           }
         }
       }
@@ -62,7 +62,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Audiobookshelf couldn't start playback. Open the app to see why."
+            "value" : "ABookShelf couldn't start playback. Open the app to see why."
           }
         }
       }
@@ -73,7 +73,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Audiobookshelf can't control playback right now."
+            "value" : "ABookShelf can't control playback right now."
           }
         }
       }
@@ -84,7 +84,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Audiobookshelf couldn't set the sleep timer."
+            "value" : "ABookShelf couldn't set the sleep timer."
           }
         }
       }
