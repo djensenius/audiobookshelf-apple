@@ -212,8 +212,8 @@ extension XCTestCase {
             #if os(iOS)
                 openTab(.library, in: app)
                 // A sidebar (regular width) has a Series tab; a compact Library root has its section menu.
-                // A regular-width iPad's top tab bar leaves Series to its sidebar, and its Library root
-                // has no section menu, so it's chosen from the sidebar there. #698
+                // A regular-width iPad's top tab bar leaves Series to its sidebar; its Library root has a section
+                // menu there too (#722), but the sidebar is the path this has always used. #698
                 let tab = app.descendants(matching: .any)["tab.series"].firstMatch
                 if tab.exists && tab.isHittable {
                     tab.press()

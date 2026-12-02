@@ -269,8 +269,11 @@ Library root's section menu (`library.sectionPicker`) and checks the root (`seri
 `library.screen`). A menu's entries have no identifiers, so it finds them by symbol
 (`AppTab.systemImage`). Menus drop those symbols at accessibility text sizes, so the test
 runs at the default size. On the iPhone Duo's outer display the menu is in the vertical bar's
-overflow menu (`BottomOverflowBarButtonItem`), titled with the Library tab's title. A
-regular-width iPad and a Mac show the sidebar, so the tests skip there.
+overflow menu (`BottomOverflowBarButtonItem`), titled with the Library tab's title; the
+menu has the filter and sort's priority, so that's only on a very crowded bar (#722). A
+regular-width iPad and a Mac show the sidebar, so the tests skip there. Where the menu
+shows (compact, a regular-width tab bar with the sidebar closed, or a section shown) is unit
+tested in `LibrarySectionToolbarTests`.
 
 `TabBarTests.testSeriesSectionOpensBarsoom` follows the series journey (#639) the same way:
 Library, then Series from the section menu, then the *Barsoom* card (`series.ser_barsoom`, a
