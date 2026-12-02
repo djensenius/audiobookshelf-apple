@@ -1,4 +1,5 @@
 import ABSCore
+import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -6,26 +7,29 @@ import UniformTypeIdentifiers
 /// Loads the artwork for Lock Screen, Control Center and CarPlay Now Playing (#721): the item's
 /// medium (600 px) cover as image data for ``NowPlayingCoverProvider``.
 ///
-/// The cover file comes from `ensureFile` (the app passes ``ImagePipeline/ensureCoverFile(for:)``:
-/// the stored file, a downloaded cover, then the network), then is downsampled again with ImageIO
-/// so that a huge source (an external cover URL isn't resized by a server, and a downloaded one
-/// may be thousands of pixels wide) is never decoded or handed to the system at full size.
+/// The image comes from `loadImage` (the app passes ``ImagePipeline/cgImage(for:size:)``). That is
+/// the pipeline's validated decode: a downloaded cover, the stored file or the network, with the
+/// source-size and sample-depth limits, a leased file that eviction can't remove mid-decode, a damaged
+/// stored file discarded and refetched, and a decode downsampled to the box, so a huge source (an
+/// external cover URL isn't resized by a server, and a downloaded one may be thousands of pixels
+/// wide) is never decoded or handed to the system at full size. This only encodes the result.
 public struct NowPlayingCoverLoader: Sendable {
-    /// The file holding exactly the cover for an ``ImageKey``; throws when there is none.
-    public typealias EnsureFile = @Sendable (ImageKey) async throws -> URL
+    /// The decoded cover for an ``ImageKey``; throws when there is none.
+    public typealias LoadImage = @Sendable (ImageKey) async throws -> CGImage
 
     /// The longest side, in pixels, of the artwork handed to the system: the medium bucket.
     public static let maxPixelSize = ImageWidthBucket.medium.rawValue
 
-    private let ensureFile: EnsureFile
+    private let loadImage: LoadImage
 
-    public init(ensureFile: @escaping EnsureFile) {
-        self.ensureFile = ensureFile
+    public init(loadImage: @escaping LoadImage) {
+        self.loadImage = loadImage
     }
 
     /// A loader over `pipeline`.
     public init(pipeline: ImagePipeline) {
-        self.init(ensureFile: { try await pipeline.ensureCoverFile(for: $0) })
+        let side = Double(Self.maxPixelSize)
+        self.init(loadImage: { try await pipeline.cgImage(for: $0, size: CGSize(width: side, height: side)) })
     }
 
     /// The provider for ``NowPlayingBridge``.
@@ -45,13 +49,13 @@ public struct NowPlayingCoverLoader: Sendable {
             .key(serverID: cover.key.serverConnectionID, bucket: .medium)
     }
 
-    /// JPEG (PNG when the cover has transparency) data for `cover`, at most
-    /// ``maxPixelSize`` px on its long side; `nil` on any failure, including cancellation.
+    /// JPEG (PNG when the cover has transparency) data for `cover`; `nil` on any failure,
+    /// including cancellation.
     public func load(_ cover: NowPlayingCover) async -> Data? {
         do {
-            let url = try await ensureFile(Self.imageKey(for: cover))
+            let image = try await loadImage(Self.imageKey(for: cover))
             try Task.checkCancellation()
-            return try await Self.artworkData(of: url)
+            return try await Self.encoded(image)
         } catch {
             return nil
         }
@@ -59,16 +63,7 @@ public struct NowPlayingCoverLoader: Sendable {
 
     private struct EncodingFailed: Error {}
 
-    @concurrent private static func artworkData(of url: URL) async throws -> Data {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-            let image = CGImageSourceCreateThumbnailAtIndex(
-                source, 0,
-                [
-                    kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                ] as CFDictionary)
-        else { throw EncodingFailed() }
+    @concurrent private static func encoded(_ image: CGImage) async throws -> Data {
         let hasAlpha: Bool
         switch image.alphaInfo {
         case .none, .noneSkipFirst, .noneSkipLast: hasAlpha = false

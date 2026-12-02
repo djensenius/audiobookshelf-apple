@@ -237,9 +237,10 @@ public final class NowPlayingBridge: NowPlayingCommandHandling {
         return NowPlayingCover(key: key, coverPath: path, updatedAt: updatedAt)
     }
 
-    /// Changes whenever the item or its cover path does, so the controller reloads the artwork.
+    /// Changes whenever the item, its cover path or the cover's version does, so the controller
+    /// reloads the artwork, for example when a live session dates a restored, undated cover.
     private static func artworkKey(for cover: NowPlayingCover) -> String {
-        "\(cover.key.rawValue)|\(cover.coverPath)"
+        "\(cover.key.rawValue)|\(cover.coverPath)|\(cover.updatedAt.map(String.init) ?? "-")"
     }
 
     // MARK: NowPlayingCommandHandling

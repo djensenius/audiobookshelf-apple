@@ -11,6 +11,10 @@ import Foundation
 ///   the episode's chapters only, and the episode title. The show's title is the author, as the
 ///   player shows for a streamed episode.
 ///
+/// The session's `coverPath` is the item's downloaded cover (`coverRelativePath`), `nil` when it has
+/// none. Only whether it is set matters to the player and Now Playing: they load the cover by the
+/// item's ID, which the image pipeline finds among the downloads.
+///
 /// Each track's `contentUrl` is its file's path relative to the downloads root, never an absolute
 /// or signed URL (ADR 0007), so ``LocalPlaybackSessionService`` resolves it when the stream loads.
 public enum LocalPlaybackSessionBuilder {
@@ -28,7 +32,8 @@ public enum LocalPlaybackSessionBuilder {
         return PlaybackSession(
             id: id, userId: item.serverUserId, libraryItemId: item.libraryItemId, episodeId: episodeID,
             mediaType: item.mediaType, chapters: media.chapters, displayTitle: media.title,
-            displayAuthor: media.author, duration: media.duration, playMethod: .local, mediaPlayer: mediaPlayer,
+            displayAuthor: media.author, coverPath: item.coverRelativePath, duration: media.duration,
+            playMethod: .local, mediaPlayer: mediaPlayer,
             deviceInfo: deviceInfo, startTime: currentTime, currentTime: currentTime,
             startedAt: startedAtMilliseconds, updatedAt: startedAtMilliseconds, audioTracks: media.tracks)
     }

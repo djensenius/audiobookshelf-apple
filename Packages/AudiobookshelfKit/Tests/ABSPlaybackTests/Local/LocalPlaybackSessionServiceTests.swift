@@ -66,6 +66,26 @@ struct LocalPlaybackSessionServiceTests {
         #expect(session.chapters == [Chapter(id: 0, start: 0, end: 60, title: "Intro")])
     }
 
+    @Test func theSessionCarriesTheDownloadedCoverForNowPlaying() async throws {
+        var withCover = LocalLibraryItemDTO.book()
+        withCover.coverRelativePath = "book/cover.jpg"
+        items.add(withCover)
+        files.addAll(for: .book())
+
+        let session = try await service().startSession(itemID: "book", episodeID: nil)
+
+        #expect(session.coverPath == "book/cover.jpg")
+    }
+
+    @Test func aSessionWithoutADownloadedCoverHasNone() async throws {
+        items.add(.book())
+        files.addAll(for: .book())
+
+        let session = try await service().startSession(itemID: "book", episodeID: nil)
+
+        #expect(session.coverPath == nil)
+    }
+
     /// The session starts at the saved local position, as the legacy app's does.
     @Test func startsAtTheSavedLocalPosition() async throws {
         items.add(.book())

@@ -786,7 +786,7 @@ struct BridgeHarness {
         #expect(live.author == (podcast ? "Live show" : "Author"))
         #expect(live.narrator == (podcast ? nil : "Narrator"))
         #expect(live.releaseDate == (podcast ? Date(timeIntervalSince1970: 1_700_000_000) : nil))
-        #expect(live.artwork?.key == "\(record.key.rawValue)|/covers/a.jpg")
+        #expect(live.artwork?.key == "\(record.key.rawValue)|/covers/a.jpg|-")
 
         gate.open()
         await play.value
@@ -847,7 +847,7 @@ struct BridgeHarness {
         await b.controller.artworkTask?.value
 
         #expect(session.book?.id == b.h.key("b").rawValue)
-        #expect(session.book?.artwork?.id == "\(b.h.key("b").rawValue)|/covers/b.jpg")
+        #expect(session.book?.artwork?.id == "\(b.h.key("b").rawValue)|/covers/b.jpg|-")
     }
 
     @Test func chapterTrackModeShowsTheChapterAndSeeksWithinIt() async throws {
@@ -868,6 +868,71 @@ struct BridgeHarness {
         try await b.controller.perform(.seek(100))
         #expect(b.h.engine.seeks.last == 1100)
         #expect(session.snapshot == b.snapshot(.playing(rate: 1), at: 100))
+    }
+
+    // MARK: Artwork versions and local playback
+
+    private static func versionedItem(_ id: String, updatedAt: Int) -> LibraryItem {
+        LibraryItem(id: id, libraryId: "lib", updatedAt: updatedAt, mediaType: .book)
+    }
+
+    @Test func aLiveSessionsVersionReloadsARestoredUndatedCover() async throws {
+        let b = try BridgeHarness()
+        var record = b.h.record("a", position: 120, age: 5)
+        record.coverPath = "/covers/a.jpg"
+        b.h.lastPlayed.record = record
+        b.h.service.state.withLock {
+            $0.metadata["a"] = (
+                .book(BookMetadata(title: "Live book")), Self.versionedItem("a", updatedAt: 1_700_000_000_000)
+            )
+        }
+        b.coordinator.restoreLastPlayed()
+        await b.controller.artworkTask?.value
+        #expect(b.covers.all == [NowPlayingCover(key: b.h.key("a"), coverPath: "/covers/a.jpg")])
+
+        await b.coordinator.play(itemID: "a")
+        await b.controller.artworkTask?.value
+        #expect(
+            b.covers.all == [
+                NowPlayingCover(key: b.h.key("a"), coverPath: "/covers/a.jpg"),
+                NowPlayingCover(key: b.h.key("a"), coverPath: "/covers/a.jpg", updatedAt: 1_700_000_000_000),
+            ])
+        #expect(try b.session.book?.artwork != nil)
+    }
+
+    @Test func aReplacedCoverIsLoadedAgain() async throws {
+        let b = try BridgeHarness()
+        b.h.service.state.withLock {
+            $0.metadata["a"] = (.book(BookMetadata(title: "Live book")), Self.versionedItem("a", updatedAt: 1))
+        }
+        await b.coordinator.play(itemID: "a")
+        await b.controller.artworkTask?.value
+        #expect(b.covers.all.map(\.updatedAt) == [1])
+
+        // The same item, played again after its cover was replaced on the server.
+        b.coordinator.stop()
+        b.h.service.state.withLock {
+            $0.metadata["a"] = (.book(BookMetadata(title: "Live book")), Self.versionedItem("a", updatedAt: 2))
+        }
+        await b.coordinator.play(itemID: "a")
+        await b.controller.artworkTask?.value
+        #expect(b.covers.all.map(\.updatedAt) == [1, 2])
+    }
+
+    @Test func downloadedPlaybackLoadsTheDownloadedCover() async throws {
+        let b = try BridgeHarness()
+        var item = LocalLibraryItemDTO.book(connection: b.h.connectionID)
+        item.coverRelativePath = "book/cover.jpg"
+        let local = try #require(
+            LocalPlaybackSessionBuilder.session(
+                for: item, episodeID: nil, id: UUID().uuidString, currentTime: 0, startedAt: b.h.clock.now))
+        b.h.service.state.withLock { $0.sessionOverride = local }
+
+        await b.coordinator.play(itemID: "book")
+        await b.controller.artworkTask?.value
+
+        #expect(try b.session.book?.artwork != nil)
+        #expect(b.covers.all == [NowPlayingCover(key: b.h.key("book"), coverPath: "book/cover.jpg")])
     }
 
     @Test func podcastEpisodesShowTheShowAndReleaseDate() async throws {
