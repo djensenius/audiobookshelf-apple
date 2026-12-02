@@ -14,8 +14,7 @@ repository (see [LICENSE](../LICENSE)).
 ## Mark
 
 An open book with headphones and a few sound-wave strokes, drawn in a Japanese ink-wash
-(sumi-e / woodblock) style that matches the owner's other apps (Telephone Booth,
-FluxHaus). The icon is a flat 1024 × 1024 raster set with three variants:
+(sumi-e / woodblock) style shared with the maintainer's other apps. The icon is a flat 1024 × 1024 raster set with three variants:
 
 | Variant | Background |
 | --- | --- |
@@ -29,6 +28,10 @@ FluxHaus). The icon is a flat 1024 × 1024 raster set with three variants:
 | --- | --- | --- |
 | `AccentColor` | `#0E7C86` | `#4FC3CC` |
 
+The accent stays teal on purpose so controls remain distinct from the parchment icon. The
+in-app `Logo` template image (a sound-wave over book pages) is a separate monochrome mark
+and intentionally does not copy the icon artwork.
+
 ## Files
 
 | Path | What it is |
@@ -36,7 +39,6 @@ FluxHaus). The icon is a flat 1024 × 1024 raster set with three variants:
 | `Audiobookshelf/Assets.xcassets/AppIcon.appiconset` | `AppIcon-1024.png`, `-dark.png`, `-tinted.png` for iOS, plus `icon_*.png` sizes for macOS |
 | `Audiobookshelf/Assets.xcassets/AccentColor.colorset` | Global accent color (`ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME`) |
 | `Audiobookshelf/Assets.xcassets/Logo.imageset/Logo.svg` | Monochrome template logo for the UI, for example `Image("Logo")` |
-
 
 The app target sets `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`.
 
