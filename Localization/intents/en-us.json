@@ -1,5 +1,5 @@
 {
-  "IntentErrorItemUnavailable": "That book or episode isn't on the account signed in to Audiobookshelf.",
+  "IntentErrorItemUnavailable": "That book or episode isn't on the account signed in to ABookShelf.",
   "IntentErrorJumpFailed": "ABookShelf couldn't jump there because that part of the book or episode didn't load.",
   "IntentErrorNoChapterEnd": "There's no chapter end ahead to stop at.",
   "IntentErrorNothingPlaying": "Nothing is playing in ABookShelf.",
