@@ -935,6 +935,22 @@ struct BridgeHarness {
         #expect(b.covers.all == [NowPlayingCover(key: b.h.key("book"), coverPath: "book/cover.jpg")])
     }
 
+    @Test func downloadedPlaybackWithoutADownloadedCoverStillRequestsArtwork() async throws {
+        let b = try BridgeHarness()
+        let item = LocalLibraryItemDTO.book(connection: b.h.connectionID)
+        #expect(item.coverRelativePath == nil)
+        let local = try #require(
+            LocalPlaybackSessionBuilder.session(
+                for: item, episodeID: nil, id: UUID().uuidString, currentTime: 0, startedAt: b.h.clock.now))
+        b.h.service.state.withLock { $0.sessionOverride = local }
+
+        await b.coordinator.play(itemID: "book")
+        await b.controller.artworkTask?.value
+
+        let missing = LocalPlaybackSessionBuilder.missingCoverPath
+        #expect(b.covers.all == [NowPlayingCover(key: b.h.key("book"), coverPath: missing)])
+    }
+
     @Test func podcastEpisodesShowTheShowAndReleaseDate() async throws {
         let b = try BridgeHarness()
         let show = PodcastMetadata(title: "The Show", author: "Host")
