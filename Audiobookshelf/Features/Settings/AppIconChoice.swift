@@ -1,3 +1,4 @@
+import ABSCore
 import Observation
 
 enum AppIconChoice: CaseIterable {
@@ -45,6 +46,7 @@ final class AppIconPickerModel {
             selection = choice
         } catch {
             // Keep the current selection when the system rejects the change.
+            Log.ui.error("Could not change app icon: \(Log.redacted(error), privacy: .public)")
         }
     }
 }

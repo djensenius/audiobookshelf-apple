@@ -36,11 +36,13 @@ struct DisplaySettingsSection: View {
 
 #if os(iOS)
     private struct AppIconPicker: View {
-        @State private var model = AppIconPickerModel(alternateIconName: UIApplication.shared.alternateIconName) {
+        // The system icon is app-wide, so all Settings windows observe the same model.
+        private static let model = AppIconPickerModel(alternateIconName: UIApplication.shared.alternateIconName) {
             try await UIApplication.shared.setAlternateIconName($0)
         }
 
         var body: some View {
+            let model = Self.model
             SettingPicker(
                 titleKey: "LabelAppIcon", options: AppIconChoice.allCases, label: \.settingsLabel,
                 selection: Binding(
