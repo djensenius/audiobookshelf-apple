@@ -286,7 +286,20 @@ public actor ImagePipeline {
             // The file vanished (an OS purge or a deleted download): fetch it once more, without
             // the downloaded cover, which may be the file that vanished.
             return try await decodeOnce(memoryKey, skipsDownloaded: true)
+        } catch let unusable as UnusableDownloadedCover {
+            // A downloaded cover that is corrupt or over the size limits: use the stored file or the
+            // network instead, and report the cover's own error if neither has one.
+            do {
+                return try await decodeOnce(memoryKey, skipsDownloaded: true)
+            } catch  where !Task.isCancelled {
+                throw unusable.error
+            }
         }
+    }
+
+    /// A downloaded cover `ImageDecoder` rejected, so `decode` tries the other sources.
+    private struct UnusableDownloadedCover: Error {
+        var error: ImagePipelineError
     }
 
     private func decodeOnce(_ memoryKey: MemoryKey, skipsDownloaded: Bool) async throws -> DecodedBitmap {
@@ -332,6 +345,12 @@ public actor ImagePipeline {
             // vanished file).
             await fileStore.discard(file.url, version: file.storedVersion ?? 0)
             throw skipsDownloaded ? ImagePipelineError.unsupportedImage : .fileMissing
+        } catch let error as ImagePipelineError
+            where (error == .tooLarge || error == .unsupportedImage) && !skipsDownloaded && file.storedVersion == nil
+            && file.lease == nil
+        {
+            // Neither stored nor a download of ours, so it is a downloaded cover.
+            throw UnusableDownloadedCover(error: error)
         }
         try Task.checkCancellation()
         let image = DecodedBitmap(cgImage, ledger: ledger, updatedAt: storeKey.key.updatedAt)

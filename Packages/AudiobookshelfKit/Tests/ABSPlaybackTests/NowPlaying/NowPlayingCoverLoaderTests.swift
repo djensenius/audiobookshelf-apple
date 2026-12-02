@@ -153,7 +153,7 @@ struct NowPlayingCoverLoaderTests {
         #expect(await loader.load(NowPlayingCover(key: Self.mediaKey, coverPath: "cover.png")) == nil)
     }
 
-    @Test("a corrupt or missing downloaded cover is nil")
+    @Test("a corrupt or oversized downloaded cover with no server is nil")
     func corruptOrMissingDownloadIsNil() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "np-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
