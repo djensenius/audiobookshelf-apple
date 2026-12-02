@@ -272,6 +272,36 @@ import UniformTypeIdentifiers
         #expect(ImageStubProtocol.route(host)?.requests.count == 1)
     }
 
+    @Test func damagedDownloadedAndStoredCoversFallBackToTheServer() async throws {
+        let host = PipelineHarness.pngRoute()
+        let corrupt = directory.appending(path: "corrupt.jpg")
+        try Data("not an image".utf8).write(to: corrupt)
+        let (pipeline, store) = await harness.make(host: host, local: corrupt)
+        let key = harness.key()
+        let stored = store.directory.appending(path: "\(key.serverID.uuidString)/\(key.fileStem).png")
+        try FileManager.default.createDirectory(
+            at: stored.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try TestImages.data(width: 600, height: 960).prefix(100).write(to: stored)
+        let image = try await pipeline.image(for: key, pixelBox: gridBox)
+        #expect(image.pixelWidth > 0)
+        #expect(ImageStubProtocol.route(host)?.requests.count == 1)
+        #expect(await ImageDecoder.isImage(stored))
+    }
+
+    @Test func vanishedDownloadedAndDamagedStoredCoversFallBackToTheServer() async throws {
+        let host = PipelineHarness.pngRoute()
+        let missing = directory.appending(path: "deleted.jpg")
+        let (pipeline, store) = await harness.make(host: host, local: missing)
+        let key = harness.key()
+        let stored = store.directory.appending(path: "\(key.serverID.uuidString)/\(key.fileStem).png")
+        try FileManager.default.createDirectory(
+            at: stored.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try TestImages.data(width: 600, height: 960).prefix(100).write(to: stored)
+        let image = try await pipeline.image(for: key, pixelBox: gridBox)
+        #expect(image.pixelWidth > 0)
+        #expect(ImageStubProtocol.route(host)?.requests.count == 1)
+    }
+
     @Test func unusableDownloadedCoverOfflineReportsItsOwnError() async throws {
         let file = try TestImages.file(width: 4097, height: 16, in: directory)
         let (pipeline, _) = await harness.make(local: file, isOnline: { false })
