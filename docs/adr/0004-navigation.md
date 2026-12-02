@@ -147,7 +147,7 @@ CarPlay scene (UIKit, CPTemplateApplicationSceneDelegate) // no Router, shares A
 | Tab | Holds |
 | --- | --- |
 | Home | Personalized shelves. Port of `pages/bookshelf/index.vue`. |
-| Library | The library grid. In compact width, a section menu in the root's toolbar (`LibrarySectionToolbar`) reaches Series, Collections, Authors, Playlists, Latest and Add, which replaces `BookshelfNavBar.vue`. |
+| Library | The library grid. A section menu in the root's toolbar (`LibrarySectionToolbar`; compact width, or a regular-width tab bar with the sidebar closed) reaches Series, Collections, Authors, Playlists, Latest and Add, which replaces `BookshelfNavBar.vue`. |
 | Search | `pages/search.vue`. |
 | Downloads | `downloads.vue`, `downloading.vue` and `localMedia/*`. |
 | Account | `account.vue`. Stats, Logs, Servers and (on iOS) Settings are pushed from here, which replaces `SideDrawer.vue`. |
@@ -156,7 +156,7 @@ CarPlay scene (UIKit, CPTemplateApplicationSceneDelegate) // no Router, shares A
 
 The compact tab bar shows Home, Library, Downloads, Account and Search. It ignores `.defaultVisibility(.hidden, for: .tabBar)` on the `TabSection` (#617, iOS 27 SDK): it showed the first section (Series) as a tab and moved Downloads and Account into the system More tab. So the section also has `.hidden(horizontalSizeClass == .compact)`. Hiding it keeps the section tabs in the `TabView` and their identity across a size-class change, which an `if` around the section loses. A regular-width tab bar (an iPad's, with the sidebar closed) shows the section as one Browse tab.
 
-In compact width, the Library root's toolbar has a section menu (`LibrarySectionToolbar`, `library.sectionPicker`): Library (the grid, `librarySection == nil`), then `Router.visibleSections` in sidebar order, so Add podcast is there for admins in podcast libraries. Choosing one sets `Router.librarySection`; the menu is only on the root, where the Library path is empty. Its label shows the section shown. On a crowded vertical bar (an iPhone Duo's outer display) it moves into the bar's overflow menu, below the Library screen's filter and sort (#85).
+The Library root's toolbar has a section menu (`LibrarySectionToolbar`, `library.sectionPicker`) wherever the sidebar's Browse section isn't on screen (#722): in compact width, in a regular-width tab bar with the sidebar closed (an iPad's top tab bar, whose Browse tab the system may leave to the sidebar), and while a section is shown. It is absent when the sidebar is the tab bar's placement (`tabBarPlacement == .sidebar`, or none on a Mac). The menu lists: Library (the grid, `librarySection == nil`), then `Router.visibleSections` in sidebar order, so Add podcast is there for admins in podcast libraries. Choosing one sets `Router.librarySection`; the menu is only on the root, where the Library path is empty. Its label shows the section shown. It has the Library screen's filter and sort's visibility priority (`.high`, #85), so a crowded vertical bar (an iPhone Duo's outer display) keeps it ahead of the Library's other controls rather than moving the only way to the sections into the overflow menu first; if the bar is still too crowded it can go there, titled with the section shown.
 
 The sidebar-only section tabs need a fallback. If the size class becomes compact while a sidebar-only section is selected (for example on an iPhone Duo fold or a narrowed iPad window), `Router.normalize(isCompact: true)` keeps the user on the same screen:
 
@@ -164,7 +164,7 @@ The sidebar-only section tabs need a fallback. If the size class becomes compact
 2. It moves the section's path into Library: `paths[.library] = paths[.series]`. This **replaces** any existing Library path. That older Library path was not visible, and keeping it would put an unrelated screen on top.
 3. It clears `paths[.series]` and selects `.library`.
 
-The visible destination (for example an item pushed from Series) is therefore unchanged, and Back returns to the Series list in the Library root. If the size class becomes regular again, nothing moves back: the user stays in Library with that section selected, and the Series tab starts at its root. The Library root keeps its section menu while a section is selected, in any width, so it can return to the grid; once the grid is shown in regular width, the menu goes and the sidebar lists the sections. Router tests cover the transfer and the replacement.
+The visible destination (for example an item pushed from Series) is therefore unchanged, and Back returns to the Series list in the Library root. If the size class becomes regular again, nothing moves back: the user stays in Library with that section selected, and the Series tab starts at its root. The Library root keeps its section menu while a section is selected, in any width, so it can return to the grid; once the grid is shown in regular width with the sidebar as the tab bar's placement, the menu goes and the sidebar lists the sections. Router tests cover the transfer and the replacement.
 
 #### Unauthenticated and offline states
 
