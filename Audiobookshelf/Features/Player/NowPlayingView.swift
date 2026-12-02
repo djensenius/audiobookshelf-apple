@@ -13,8 +13,8 @@ import SwiftUI
 /// publishes the playing item and position for Handoff (``PlayerHandoffPublishing``).
 ///
 /// From iOS 27.1 it follows the display (#84, ``PlayerLayout``): a split with the details on a
-/// regular display, the controls on the bottom half in laptop pose, and the transport in the
-/// toolbar's vertical bar. Before that and on macOS it's always the column.
+/// regular display and the controls on the bottom half in laptop pose. The transport stays inline
+/// in the column, with only ``PlayerActionsBar`` in the toolbar, even in a vertical bar. Before that and on macOS it's always the column.
 ///
 /// Everything that follows the playback time (the scrubber, the titles' chapter and the transport's
 /// next-chapter state) lives in child views, so a playback tick doesn't re-render the cover, the

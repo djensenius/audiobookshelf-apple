@@ -568,7 +568,7 @@ ArrangementView { primary } secondary: { secondary }
 - Rarely used actions go into `ToolbarOverflowMenu`: download, add to playlist, sleep timer, bookmarks, history and share.
   - `ToolbarOverflowMenu` is iOS-only (`#if os(iOS)`).
   - On macOS the same items go into a toolbar `Menu`.
-- On 27.1, play/pause gets `.axisBehavior(.verticalPreferred)`, gated inside the builder. The player's close button uses `.topBarPinnedTrailing` (iOS 27.0).
+- The player's transport stays inline in the column on every display, including a Duo's closed one (#736); only the actions bar is a toolbar. The player's close button uses `.topBarPinnedTrailing` (iOS 27.0).
 - Legacy app bar mapping:
   - back → system back;
   - library button → library picker;
