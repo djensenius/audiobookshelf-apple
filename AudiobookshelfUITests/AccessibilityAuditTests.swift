@@ -72,7 +72,11 @@ final class AccessibilityAuditTests: XCTestCase {
     /// naming the screen, the text size, the audit type, the element and the issue. An issue
     /// ``KnownAuditIssue/isUnnamedContrastUnderBottomBar(_:on:in:)`` or
     /// ``KnownAuditIssue/namedContrastUnderBottomBar(_:on:in:)`` defers is checked by
-    /// ``auditAboveBottomBar(_:deferring:namedDeferrals:hasUnnamed:on:in:named:)``.
+    /// ``auditAboveBottomBar(_:deferring:namedDeferrals:hasUnnamed:on:in:named:)``, and one
+    /// ``KnownAuditIssue/contentButtonUnderBottomBar(_:on:in:)`` defers by
+    /// ``auditButtonsAboveBottomBar(_:on:in:named:)``. One that
+    /// ``KnownAuditIssue/unconfirmedDynamicTypeKey(_:on:)`` holds back fails only if
+    /// ``confirmDynamicType(_:in:named:)`` reports it again.
     @MainActor
     private func audit(
         _ screen: FixtureScreen, for types: XCUIAccessibilityAuditType, in app: XCUIApplication, textSize: String
@@ -80,28 +84,78 @@ final class AccessibilityAuditTests: XCTestCase {
         var failures: [String] = []
         var deferred: [String] = []
         var named: [KnownAuditIssue.NamedDeferral] = []
+        var buttons: [(label: String, failure: String)] = []
+        var unconfirmed: [(key: String, failure: String)] = []
         var hasUnnamed = false
         let name = "\(screen.name) (\(textSize))"
+        // "Dynamic Type font sizes are partially unsupported (User will not be able to change the
+        // font size of this UILabel)" with no element at AX5 on a 13-inch iPad, every run, on every
+        // screen with the tab bar along the top: two to four per audit, no more than the tab titles
+        // it shows. The system's UIKit labels are capped at the bar's height, as a navigation bar's
+        // items are (#647); the app's own text, a menu picker's UIKit value included, comes with its
+        // element. None on the full player, which covers the bar. So per audit, at most as many as
+        // the bar's row of hittable tab buttons (`KnownAuditIssue.topTabBarButtonCount`), never on
+        // the Player or Bookmarks, and only "partially" (a fixed font size is "unsupported"); any
+        // more fail. The cap is the bar's tab count, not a measured maximum: the slack is
+        // intentional, since how many titles the bar reports varies with its width and scroll,
+        // and each audit records "k of N" as an activity so drift shows in the result bundle. #698
+        #if os(iOS)
+            let tabBarLabels =
+                types.contains(.dynamicType) && ![FixtureScreen.player, .bookmarks].contains(screen)
+                ? KnownAuditIssue.topTabBarButtonCount(in: app) : 0
+        #else
+            let tabBarLabels = 0
+        #endif
+        var tabBarIssues = 0
         do {
-            try app.performAccessibilityAudit(for: types) { issue in
-                if KnownAuditIssue.all.contains(where: { $0.matches(issue, on: screen, in: app) }) { return true }
-                // Reported below, with the screen's name.
-                if KnownAuditIssue.isUnnamedContrastUnderBottomBar(issue, on: screen, in: app) {
-                    deferred.append("\(name): \(Self.failure(issue))")
-                    hasUnnamed = true
-                } else if let text = KnownAuditIssue.namedContrastUnderBottomBar(issue, on: screen, in: app) {
-                    let failure = "\(name): \(Self.failure(issue))"
-                    deferred.append(failure)
-                    named.append(.init(label: text.label, occurrence: text.occurrence, failure: failure))
-                } else {
-                    failures.append("\(name): \(Self.failure(issue))")
+            // Contrast is judged in its own audit, first, on the screen as it was opened. The Dynamic
+            // Type audit changes the text size and back, which lays the content out again: Settings at
+            // AX5 on a 13-inch iPad ends every full audit scrolled about 70 points, its first header
+            // then under the navigation bar, where contrast fails. Judged in the same audit, contrast
+            // depended on the order and timing of the two ('Playback Settings' failed in about 3 of 8
+            // walks). #698
+            for pass in [types.intersection(.contrast), types.subtracting(.contrast)] where !pass.isEmpty {
+                try app.performAccessibilityAudit(for: pass) { issue in
+                    if KnownAuditIssue.all.contains(where: { $0.matches(issue, on: screen, in: app) }) { return true }
+                    if tabBarIssues < tabBarLabels, KnownAuditIssue.isUnnamedUILabelDynamicType(issue) {
+                        tabBarIssues += 1
+                        return true
+                    }
+                    // Reported below, with the screen's name.
+                    if KnownAuditIssue.isUnnamedContrastUnderBottomBar(issue, on: screen, in: app) {
+                        deferred.append("\(name): \(Self.failure(issue))")
+                        hasUnnamed = true
+                    } else if let text = KnownAuditIssue.namedContrastUnderBottomBar(issue, on: screen, in: app) {
+                        let failure = "\(name): \(Self.failure(issue))"
+                        deferred.append(failure)
+                        named.append(.init(label: text.label, occurrence: text.occurrence, failure: failure))
+                    } else if let label = KnownAuditIssue.contentButtonUnderBottomBar(issue, on: screen, in: app) {
+                        buttons.append((label, "\(name): \(Self.failure(issue))"))
+                    } else if let key = KnownAuditIssue.unconfirmedDynamicTypeKey(issue, on: screen) {
+                        unconfirmed.append((key, "\(name): \(Self.failure(issue))"))
+                    } else {
+                        failures.append("\(name): \(Self.failure(issue))")
+                    }
+                    return true
                 }
-                return true
+            }
+            if tabBarLabels > 0 {
+                XCTContext.runActivity(
+                    named: "\(name): top tab bar labels allowed \(tabBarIssues) of \(tabBarLabels)"
+                ) { _ in }
+            }
+            // Before the checks above the bottom bar, which scroll: a held element scrolled off
+            // screen would go unreported, and so be forgiven. #705
+            if !unconfirmed.isEmpty {
+                failures += try confirmDynamicType(unconfirmed, in: app, named: name)
             }
             if !deferred.isEmpty {
                 failures += try auditAboveBottomBar(
                     KnownAuditIssue.contentUnderBottomBar(on: screen, in: app), deferring: deferred,
                     namedDeferrals: named, hasUnnamed: hasUnnamed, on: screen, in: app, named: name)
+            }
+            if !buttons.isEmpty {
+                failures += try auditButtonsAboveBottomBar(buttons, on: screen, in: app, named: name)
             }
         } catch {
             XCTFail("\(screen.name) (\(textSize)): the accessibility audit failed to run: \(error)")
@@ -125,6 +179,37 @@ final class AccessibilityAuditTests: XCTestCase {
             issue.element == nil
             ? "\(issue.compactDescription) (\(issue.detailedDescription))" : issue.compactDescription
         return "\(auditTypeName(issue.auditType)) on \(elementName(issue.element)): \(description)"
+    }
+
+    /// Audits Dynamic Type again, up to twice, for the issues
+    /// ``KnownAuditIssue/unconfirmedDynamicTypeKey(_:on:)`` held back (`issues`: each one's key and
+    /// failure), and returns the failures of those reported again by every re-audit. Text that
+    /// really doesn't scale to every size is reported every time; the Player's and Downloads'
+    /// misreports haven't come twice in a row. Each re-audit records "k of N reported again" as an
+    /// activity, so how often it's needed shows in the result bundle. macOS has no Dynamic Type
+    /// audit, so nothing is held back there. #705
+    @MainActor
+    private func confirmDynamicType(
+        _ issues: [(key: String, failure: String)], in app: XCUIApplication, named name: String
+    ) throws -> [String] {
+        #if os(iOS)
+            var remaining = issues
+            for attempt in 1...2 where !remaining.isEmpty {
+                var reported: Set<String> = []
+                try app.performAccessibilityAudit(for: .dynamicType) { issue in
+                    if let key = KnownAuditIssue.partialDynamicTypeKey(issue) { reported.insert(key) }
+                    return true
+                }
+                remaining = remaining.filter { reported.contains($0.key) }
+                XCTContext.runActivity(
+                    named:
+                        "\(name): Dynamic Type re-audit \(attempt): \(remaining.count) of \(issues.count) reported again"
+                ) { _ in }
+            }
+            return remaining.map(\.failure)
+        #else
+            return issues.map(\.failure)
+        #endif
     }
 
     /// Checks the contrast issues that ``KnownAuditIssue/isUnnamedContrastUnderBottomBar(_:on:in:)``
@@ -333,6 +418,75 @@ final class AccessibilityAuditTests: XCTestCase {
         return failures + uncovered()
     }
 
+    /// Checks the contrast issues ``KnownAuditIssue/contentButtonUnderBottomBar(_:on:in:)`` deferred
+    /// (`buttons`: each button's label and failure) and returns what fails. It scrolls each button
+    /// up (or, if the text's pass scrolled it under the navigation bar, down) until it's wholly between
+    /// the bars (``BottomBarAttribution/isWhollyInBand(_:band:)``), as
+    /// ``auditAboveBottomBar(_:deferring:namedDeferrals:hasUnnamed:on:in:named:)`` does for text, and
+    /// audits contrast there: an issue naming the button, or naming no element, fails. If it never
+    /// gets there, as when the content stops scrolling, its deferred failure stands. #698
+    @MainActor
+    private func auditButtonsAboveBottomBar(
+        _ buttons: [(label: String, failure: String)], on screen: FixtureScreen, in app: XCUIApplication,
+        named name: String
+    ) throws -> [String] {
+        let margin: CGFloat = 44
+        let navigationBar = app.navigationBars.firstMatch
+        var failures: [String] = []
+        for button in buttons {
+            let element = app.buttons.matching(NSPredicate(format: "label == %@", button.label)).firstMatch
+            let x = Self.dragX(for: element, in: app, margin: margin)
+            var audited = false
+            for step in 0...10 {
+                let barTop = KnownAuditIssue.bottomBarTop(in: app)
+                let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
+                let frame = element.frame
+                if BottomBarAttribution.isWhollyInBand(frame, band: top...max(top, barTop)) {
+                    try app.performAccessibilityAudit(for: .contrast) { issue in
+                        if KnownAuditIssue.all.contains(where: { $0.matches(issue, on: screen, in: app) }) {
+                            return true
+                        }
+                        // One with no element could be the button's, so it fails too. This is strict on
+                        // purpose: if it flakes, read the issue's description in the result bundle and
+                        // add a scoped `KnownAuditIssue` for what it is, rather than dropping these.
+                        if let found = issue.element {
+                            if found.elementType == .button, found.label == button.label {
+                                failures.append(
+                                    "\(name), '\(button.label)' above the bottom bar: \(Self.failure(issue))")
+                            }
+                        } else {
+                            failures.append(
+                                "\(name), auditing '\(button.label)' above the bottom bar: \(Self.failure(issue))")
+                        }
+                        return true
+                    }
+                    XCTContext.runActivity(
+                        named: "\(name): '\(button.label)' audited above the bottom bar at step \(step), at \(frame)"
+                    ) { _ in }
+                    audited = true
+                    break
+                }
+                guard step < 10, barTop - top > 2 * margin else { break }
+                // Up into the band from under the bottom bar or, if the text pass
+                // (`auditAboveBottomBar`) scrolled it up under the navigation bar, back down.
+                let up = frame.minY >= top
+                let distance =
+                    up
+                    ? max(16, min(frame.maxY - barTop + 4, (barTop - top) / 2))
+                    : -max(16, min(top - frame.minY + 4, (barTop - top) / 2))
+                let y = up ? barTop - margin / 2 : top + margin / 2
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                origin.withOffset(CGVector(dx: x, dy: y)).press(
+                    forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: x, dy: y - distance)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+                // The content can't scroll any further.
+                if abs(element.frame.minY - frame.minY) < 1 { break }
+            }
+            if !audited { failures.append("\(button.failure) (kept: never wholly between the bars)") }
+        }
+        return failures
+    }
+
     /// Where ``auditAboveBottomBar(_:deferring:namedDeferrals:hasUnnamed:on:in:named:)`` drags: `margin / 2` in from the right edge of the
     /// scroll view holding `element` (Settings' form, Item detail's scroll view), and clear of a
     /// side tab bar (``KnownAuditIssue/contentMaxX(in:)``), so the drag scrolls the content, not the
@@ -453,6 +607,26 @@ struct KnownAuditIssue {
                 KnownAuditIssue(
                     screen: .library, type: .dynamicType, description: "partially unsupported",
                     element: isSectionMenuText),
+                // The top tab bar's element-less labels at AX5 on a 13-inch iPad aren't filtered
+                // here but counted, per audit, against the tab buttons in the row
+                // (`AccessibilityAuditTests.audit`, `topTabBarButtonCount`). #698
+                //
+                // "Dynamic Type font sizes are partially unsupported" on Settings' toggle and menu
+                // picker rows at AX5 on a 13-inch iPad, every full walk: the toggles' titles ("Use
+                // bookshelf view", "Disable auto rewind") and the pickers' values ("System", "10s"),
+                // whichever rows are in view; none on the iPhone Duo. They're the system's `Toggle`
+                // and `Picker` rows with no font of the app's, and they scale at every size: "Use
+                // bookshelf view" is 27.5, 33.5, 39.5, 48, 56.5 and 63.5 points tall from XXXL to AX5
+                // (probed), the values likewise, and AX5 shows them whole. An audit of only Dynamic
+                // Type on Settings at AX5 reports none of them, and at XXXL or AX1 it reports the
+                // rows in view, so it's the audit's measurement, as for the cards (#622). Only
+                // "partially" (a fixed font size is "unsupported", and fails), only those four rows'
+                // title or value (`isScaledSettingsRowText`), only with the iPad's top tab bar (the
+                // iPhone's AX5 audit is unchanged), and only while it's one AX5 body line (63.5
+                // points) tall, so text drawn at another size or wrapped still fails. #698
+                KnownAuditIssue(
+                    screen: .settings, type: .dynamicType, description: "partially unsupported",
+                    element: isScaledSettingsRowText),
                 // "Contrast failed" on the chapter's remaining time ("-0:26") on a 6.3-inch iPhone,
                 // every run, though its pixels measure 5.7:1 on the backdrop (4.5:1 needed), as do
                 // the elapsed time's beside it (5.6:1), which pass in the same font and colour.
@@ -473,6 +647,18 @@ struct KnownAuditIssue {
                 // #653
                 KnownAuditIssue(screen: .player, type: .contrast) { element, app in
                     guard let element, isElapsedTime(element) else { return false }
+                    return measuresReadable(element, in: app)
+                },
+                // "Contrast failed" on the chapter's title ("Chapter 1") over the full player's
+                // backdrop on a 13-inch iPad in the dark and black themes, every run. A screenshot
+                // measures 5.6:1 for its pixels, in `ABSColor.mutedForeground` (rgb(156, 161, 167)),
+                // on the backdrop's rgb(49, 39, 39), and the frame matches the text; the author below
+                // it, in the same colour, passes. Only the Player's chapter title
+                // (`player.chapter`), and only while a screenshot measures 4.5:1 or more around text in
+                // that colour, as for the times. Not limited to dark and black: being measured, it
+                // filters only text that reads at 4.5:1 or more, in any theme. #698
+                KnownAuditIssue(screen: .player, type: .contrast) { element, app in
+                    guard let element, element.identifier == "player.chapter" else { return false }
                     return measuresReadable(element, in: app)
                 },
             ]
@@ -504,14 +690,20 @@ struct KnownAuditIssue {
             // So text that really fails, as the author's 2.7:1 did, or text over a lighter patch
             // of glass, still fails; without the expected colour, or with over a quarter of its
             // pixels unmeasurable, the issue fails, unfiltered. #641
+            //
+            // The same in light on a 13-inch iPad, every run: the author ("Jane Austen") on Settings,
+            // whose rgb(91,99,108) measured 6.0:1 on the floating mini player's light glass, before
+            // #705 darkened it to rgb(71,78,86). In light only at regular width, with the tab bar
+            // along the top (`topTabBarButtonCount`), so compact light runs keep the check they
+            // had. #698
             all.append(
                 KnownAuditIssue(type: .contrast) { element, app in
-                    guard let element, isMiniPlayerText(element, in: app),
-                        let theme = FixtureTheme(launchArguments: app.launchArguments)
-                    else { return false }
+                    guard let element, isMiniPlayerText(element, in: app) else { return false }
+                    let theme = FixtureTheme(launchArguments: app.launchArguments)
+                    guard theme != nil || topTabBarButtonCount(in: app) > 0 else { return false }
                     let text =
                         element.identifier == "player.mini.title"
-                        ? theme.miniPlayerTitle : theme.miniPlayerSecondaryText
+                        ? FixtureTheme.miniPlayerTitle(theme) : FixtureTheme.miniPlayerSecondaryText(theme)
                     let ratio = MeasuredContrast.ratio(in: element.frame, of: XCUIScreen.main.screenshot(), text: text)
                     return ratio.map { $0 >= 4.5 } ?? false
                 })
@@ -577,6 +769,29 @@ struct KnownAuditIssue {
             [FixtureScreen.home, .library, .item, .settings, .downloads, .series].contains(screen)
         else { return nil }
         return contentTextUnderBottomBar(element, in: app)
+    }
+
+    /// Whether `issue` is contrast on a content button under the bottom bar, on the screens
+    /// ``namedContrastUnderBottomBar(_:on:in:)`` defers text on: the button's label, or `nil` if it
+    /// isn't deferred. A button labelled by its own text has no text element to defer, as Settings'
+    /// "Open Settings" on a 13-inch iPad, opened at its top: its row starts 6 points above the
+    /// window's bottom edge, under the floating mini player, and the audit measures that sliver
+    /// through the glass. Deferred, not filtered: the test audits it again above the bar
+    /// (`auditButtonsAboveBottomBar`). Not the bars' own buttons, and only a label no other button
+    /// has, so the re-audit finds this one. #698
+    @MainActor
+    static func contentButtonUnderBottomBar(
+        _ issue: XCUIAccessibilityAuditIssue, on screen: FixtureScreen, in app: XCUIApplication
+    ) -> String? {
+        guard issue.auditType == .contrast, let element = issue.element, element.elementType == .button,
+            !element.label.isEmpty, !element.identifier.hasPrefix("player.mini"),
+            !miniPlayerTransport.contains(element.identifier),
+            [FixtureScreen.home, .library, .item, .settings, .downloads, .series].contains(screen),
+            BottomBarAttribution.isUnderBottomBar(element.frame, region: bottomBarRegion(in: app)),
+            !bottomBars(in: app).contains(where: { $0.frame.contains(element.frame) }),
+            app.buttons.matching(NSPredicate(format: "label == %@", element.label)).count == 1
+        else { return nil }
+        return element.label
     }
 
     /// A contrast issue ``namedContrastUnderBottomBar(_:on:in:)`` deferred: its text, by label and
@@ -666,6 +881,106 @@ struct KnownAuditIssue {
         guard let element, element.elementType == .staticText else { return false }
         let menu = app.navigationBars.descendants(matching: .any)["library.sectionPicker"].firstMatch
         return menu.exists && menu.frame.contains(element.frame)
+    }
+
+    /// How many tab buttons (`tab.home`, ...) the tab bar floating along the top shows, as on a
+    /// regular-width iPad: hittable ones near the window's top (within 120 points) in one row (their
+    /// tops within 2 points), counted by identifier, since the bar reports most tabs twice, and at
+    /// least two, so a sidebar's rows don't count; `0` with a `TabBar` element or without such a
+    /// row. #698
+    @MainActor
+    static func topTabBarButtonCount(in app: XCUIApplication) -> Int {
+        guard !app.tabBars.firstMatch.exists else { return 0 }
+        let top = app.windows.firstMatch.frame.minY
+        let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex
+            .filter { $0.isHittable && $0.frame.maxY < top + 120 }
+            .map { (identifier: $0.identifier, minY: $0.frame.minY) }
+        let row =
+            tabs.map { tab in Set(tabs.filter { abs($0.minY - tab.minY) <= 2 }.map(\.identifier)).count }.max() ?? 0
+        return row >= 2 ? row : 0
+    }
+
+    /// Whether `issue` is "Dynamic Type font sizes are partially unsupported" with no element, of a
+    /// UIKit label: what the top tab bar's titles report at AX5 (``topTabBarButtonCount(in:)``).
+    /// Never on macOS, which has no Dynamic Type audit. #698
+    static func isUnnamedUILabelDynamicType(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
+        #if os(iOS)
+            issue.auditType == .dynamicType && issue.element == nil
+                && issue.compactDescription.contains("partially unsupported")
+                && issue.detailedDescription.contains("UILabel")
+        #else
+            false
+        #endif
+    }
+
+    /// The key (`partialDynamicTypeKey(_:)`) of `issue` if it's "Dynamic Type font sizes are
+    /// partially unsupported" naming an element on the Player or Downloads, held back to be
+    /// audited again (`AccessibilityAuditTests.confirmDynamicType`) rather than failed at once.
+    ///
+    /// At AX5 on a 13-inch iPad the Player reported every text at once ("Chapter 1", the title,
+    /// the author and the four times) about one audit in five, though they're drawn whole and
+    /// scaled before and after. It isn't playback loading: in place on the paused player, with
+    /// the play/pause button's Loading value gone and every text's frame unchanged between
+    /// audits, 1 of 6 full audits and 1 of 3 Dynamic-Type-only ones reported them (the slow ones,
+    /// 5.3 to 5.4 seconds against 3.3 to 4.4). A recording shows the player's relayout trailing
+    /// the audit's size steps, as for Library's cards (#622), so waiting before the audit can't
+    /// help. Downloads' "No downloads" (its `ContentUnavailableView`'s title) did the same about
+    /// one walk in four (#698), but not in place (0 of 8 audits), so it's held on that evidence
+    /// alone: if its re-audit activity never shows in the result bundles, drop Downloads here.
+    /// Text that really doesn't scale is reported again by every re-audit and still fails: a
+    /// fixed font size is "unsupported", not held back at all. Never on macOS, which has no
+    /// Dynamic Type audit. #705
+    @MainActor
+    static func unconfirmedDynamicTypeKey(_ issue: XCUIAccessibilityAuditIssue, on screen: FixtureScreen) -> String? {
+        [FixtureScreen.player, .downloads].contains(screen) ? partialDynamicTypeKey(issue) : nil
+    }
+
+    /// The element's identifier, type and label if `issue` is "Dynamic Type font sizes are
+    /// partially unsupported" naming one, to find it again in a re-audit; `nil` otherwise. Not its
+    /// frame, which the audit's size changes could move, so two texts alike share a key, and
+    /// either one reported again keeps both. `nil` too for an element with neither an identifier
+    /// nor a label, which would share its key with every other such element of its type, so it
+    /// fails at once. #705
+    @MainActor
+    static func partialDynamicTypeKey(_ issue: XCUIAccessibilityAuditIssue) -> String? {
+        #if os(iOS)
+            guard issue.auditType == .dynamicType, issue.compactDescription.contains("partially unsupported"),
+                let element = issue.element, !(element.identifier.isEmpty && element.label.isEmpty)
+            else { return nil }
+            return "\(element.identifier)|\(element.elementType.rawValue)|\(element.label)"
+        #else
+            nil
+        #endif
+    }
+
+    /// The Settings toggles whose titles the AX5 audit misreports on a 13-inch iPad, by their
+    /// (English) titles. #698
+    private static let scaledSettingsToggles: Set<String> = ["Use bookshelf view", "Disable auto rewind"]
+
+    /// The Settings menu pickers whose values the AX5 audit misreports on a 13-inch iPad, by their
+    /// (English) titles: the row's button is labelled "<title>, <value>", the value spoken in full
+    /// for the jump intervals ("Jump backwards time, 10 seconds" around the text "10s"). #698
+    private static let scaledSettingsPickers: Set<String> = ["Theme", "Jump backwards time", "Jump forwards time"]
+
+    /// Whether `element` is one line of AX5 body text (63.5 points; 60 to 80 allowed) that is a
+    /// ``scaledSettingsToggles`` switch's title or a ``scaledSettingsPickers`` button's value, with
+    /// the top tab bar showing (a regular-width iPad), so the iPhone's AX5 audit is unchanged. #698
+    @MainActor
+    private static func isScaledSettingsRowText(_ element: XCUIElement?, in app: XCUIApplication) -> Bool {
+        guard let element, element.elementType == .staticText else { return false }
+        let frame = element.frame
+        let label = element.label
+        guard (60..<80).contains(frame.height), topTabBarButtonCount(in: app) > 0 else { return false }
+        let form = app.descendants(matching: .any)["settings.screen"].firstMatch
+        if form.switches.allElementsBoundByIndex.contains(where: {
+            $0.label == label && scaledSettingsToggles.contains(label) && $0.frame.contains(frame)
+        }) {
+            return true
+        }
+        return form.buttons.allElementsBoundByIndex.contains { row in
+            scaledSettingsPickers.contains { row.label.hasPrefix("\($0), ") }
+                && row.frame.contains(frame)
+        }
     }
 
     /// Whether `element` is text in an item card (`item.<id>`), which the card speaks in full, not
@@ -894,9 +1209,9 @@ struct KnownAuditIssue {
         return NSPredicate(format: "SELF MATCHES %@", "-[0-9]+(:[0-9]{2})+").evaluate(with: element.label)
     }
 
-    /// Whether a screenshot taken now measures 4.5:1 or more around the player's time `element`,
-    /// in the colour the app draws the times in for the theme (`FixtureTheme.playerTimes`). No
-    /// measurement is false. #653, #655
+    /// Whether a screenshot taken now measures 4.5:1 or more around the player's time or chapter
+    /// title `element`, in the colour the app draws them in for the theme (`FixtureTheme.playerTimes`).
+    /// No measurement is false. #653, #655, #698
     @MainActor
     private static func measuresReadable(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         let text = FixtureTheme.playerTimes(FixtureTheme(launchArguments: app.launchArguments))

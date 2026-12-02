@@ -242,5 +242,5 @@ English table if a lookup returns the key, as a safety net.
 | `zh_Hant.json` | `zh-Hant` |
 | any other `<code>.json` | `<code>` |
 
-Locales with no translated strings (currently `lv` and `uz`) produce no `.lproj` and are
+Locales with no translated strings (currently `uz`) produce no `.lproj` and are
 not listed in `CFBundleLocalizations`.

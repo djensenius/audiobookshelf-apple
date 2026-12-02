@@ -13,58 +13,35 @@ repository (see [LICENSE](../LICENSE)).
 
 ## Mark
 
-An open book with a sound wave rising from its spine: seven rounded bars, symmetric
-around the center, above two white pages. All shapes are plain geometry (rounded
-rectangles and cubic curves) on a 1024 × 1024 canvas.
+The default app icon is Shelf. Enso and Pages are available as alternate icons on
+iOS and iPadOS. Each set includes light, dark and tinted iOS variants and macOS sizes.
 
 ## Colors
 
 | Use | Light | Dark |
 | --- | --- | --- |
-| Icon background (top → bottom gradient) | `#127A80` → `#0B4A52` | `#163036` → `#070F12` |
-| Icon wave | `#F5B83D` | `#F5B83D` |
-| Icon book | `#FFFFFF` | `#FFFFFF` |
 | `AccentColor` | `#0E7C86` | `#4FC3CC` |
 
-The system derives the tinted and clear icon variants from the layers' luminance; the
-icon defines only a dark background specialization.
+The accent stays teal on purpose so controls remain distinct from the icon. The
+in-app `Logo` template image (a sound-wave over book pages) is a separate monochrome mark
+and intentionally does not copy the icon artwork.
 
 ## Files
 
 | Path | What it is |
 | --- | --- |
-| `Audiobookshelf/AppIcon.icon/icon.json` | Icon Composer document: background gradient, groups, glass and shadow settings |
-| `Audiobookshelf/AppIcon.icon/Assets/Wave.svg` | Front layer: the sound wave |
-| `Audiobookshelf/AppIcon.icon/Assets/Book.svg` | Back layer: the open book |
+| `Audiobookshelf/Assets.xcassets/AppIcon.appiconset` | Shelf: 1024 px light, dark and tinted iOS images plus macOS sizes |
+| `Audiobookshelf/Assets.xcassets/AppIcon-Enso.appiconset` | Enso alternate icon set |
+| `Audiobookshelf/Assets.xcassets/AppIcon-Pages.appiconset` | Pages alternate icon set |
 | `Audiobookshelf/Assets.xcassets/AccentColor.colorset` | Global accent color (`ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME`) |
 | `Audiobookshelf/Assets.xcassets/Logo.imageset/Logo.svg` | Monochrome template logo for the UI, for example `Image("Logo")` |
 
-The app target sets `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`.
+The app target sets `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon` and
+`ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = AppIcon-Enso AppIcon-Pages`.
+macOS uses the default icon; its Settings has no alternate-icon picker.
 
 ## Editing
 
-Open `Audiobookshelf/AppIcon.icon` in Icon Composer (in
-`Xcode.app/Contents/Applications`), or edit the SVG layers and `icon.json` by hand.
-Layer SVGs must stay 1024 × 1024. If you change a shape, update `Logo.svg` too; it
-combines both layers in a single color.
-
-To check the icon without building the app:
-
-```sh
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-mkdir -p /tmp/icon-check
-xcrun actool Audiobookshelf/AppIcon.icon Audiobookshelf/Assets.xcassets \
-  --compile /tmp/icon-check --platform iphoneos --minimum-deployment-target 27.0 \
-  --target-device iphone --target-device ipad \
-  --app-icon AppIcon --accent-color AccentColor \
-  --output-partial-info-plist /tmp/icon-check/partial.plist \
-  --output-format human-readable-text
-```
-
-Repeat with `--platform macosx` (without `--target-device`). To render a preview of a
-variant (`Default`, `Dark`, `TintedLight`, `TintedDark`, `ClearLight`, `ClearDark`):
-
-```sh
-"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" \
-  Audiobookshelf/AppIcon.icon --export-preview iOS Dark 512 512 1 -45 /tmp/icon-dark.png
-```
+For each icon set, replace the three 1024 × 1024 PNGs and regenerate its macOS
+sizes from `AppIcon-1024.png` with `sips -z <px> <px>`. Keep each set’s
+`Contents.json` and asset names in sync with its images and build settings.

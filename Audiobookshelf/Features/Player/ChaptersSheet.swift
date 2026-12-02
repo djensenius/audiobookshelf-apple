@@ -18,6 +18,8 @@ struct ChaptersSlot: View {
             }
         }
         .disabled(!model.hasChapters)
+        // For UI tests.
+        .accessibilityIdentifier("player.chapters")
     }
 }
 
@@ -113,13 +115,17 @@ private struct ChaptersList: View {
             List {
                 Section {
                     ForEach(chapters, id: \.row.id) { entry in
+                        let isCurrent = entry.row.id == current
                         ChapterRow(
-                            row: entry.row, presentation: entry.presentation, isCurrent: entry.row.id == current,
+                            row: entry.row, presentation: entry.presentation, isCurrent: isCurrent,
                             columnWidth: isAccessibilitySize ? nil : columnWidth
                         ) {
                             select(entry.row)
                         }
                         .equatable()
+                        // Here, not in the row's body: the list doesn't see a row background set
+                        // inside `.equatable()`'s view, so the current chapter wasn't tinted. #705
+                        .listRowBackground(isCurrent ? ABSColor.accent.opacity(0.2) : nil)
                     }
                 } header: {
                     if !isAccessibilitySize {
@@ -133,6 +139,11 @@ private struct ChaptersList: View {
                             // Lines the columns up with the rows' current-chapter checkmark.
                             Image(systemName: "checkmark").hidden()
                         }
+                        // Not the system's header colour (3.3:1 on the grouped background in light).
+                        // The glass token, as for the other rows' times: at the sheet's medium
+                        // detent `mutedForeground` measured down to 4.0:1 on an iPhone and 3.5:1 on
+                        // an iPad, against the glass just past its glyphs' edges. #705
+                        .foregroundStyle(ABSColor.mutedForegroundOnGlass)
                         .accessibilityHidden(true)
                     }
                 }
@@ -175,7 +186,7 @@ private struct ChapterRow: View, Equatable {
                     if let columnWidth {
                         ChapterColumns(
                             columnWidth: columnWidth, start: presentation.startText,
-                            duration: presentation.durationText
+                            duration: presentation.durationText, timesStyle: timesStyle
                         ) {
                             title
                         }
@@ -187,7 +198,7 @@ private struct ChapterRow: View, Equatable {
                                 Text(verbatim: presentation.durationText)
                             }
                             .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(timesStyle)
                         }
                     }
                 }
@@ -202,7 +213,6 @@ private struct ChapterRow: View, Equatable {
         }
         .buttonStyle(.plain)
         .fontWeight(isCurrent ? .semibold : nil)
-        .listRowBackground(isCurrent ? ABSColor.accent.opacity(0.2) : nil)
         // On the button itself, so VoiceOver keeps its action.
         .accessibilityLabel(Text(verbatim: presentation.accessibilityLabel))
         .accessibilityValue(Text(verbatim: isCurrent ? L10n.string("LabelCurrentChapter") : ""))
@@ -214,13 +224,25 @@ private struct ChapterRow: View, Equatable {
             .font(.body)
             .lineLimit(3)
     }
+
+    /// The current row's times are primary, like its title: on the row's tint, muted measures 4.2:1
+    /// in light. The others' are for glass: at the sheet's medium detent the list is on glass over
+    /// the player, where `mutedForeground` measures 3.7:1 in light and 3.5:1 in dark against the
+    /// glass around its glyphs (not the glass's average colour). #705
+    private var timesStyle: AnyShapeStyle {
+        isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(ABSColor.mutedForegroundOnGlass)
+    }
 }
 
-/// A title followed by the start and duration columns, for the rows and the header.
+/// A title followed by the start and duration columns, for the rows and the header. The columns
+/// default to `ABSColor.mutedForegroundOnGlass`, the header's, not `.secondary`: in the list's
+/// section header, which is secondary already, `.secondary` drew the header's Start and Duration at
+/// 1.7:1 in light and 2.3:1 in dark, and in a row it's 4.0:1 on white. Rows pass their own. #705
 private struct ChapterColumns<Title: View>: View {
     let columnWidth: CGFloat
     let start: String
     let duration: String
+    var timesStyle = AnyShapeStyle(ABSColor.mutedForegroundOnGlass)
     @ViewBuilder let title: Title
 
     var body: some View {
@@ -234,7 +256,7 @@ private struct ChapterColumns<Title: View>: View {
                     .frame(minWidth: columnWidth, alignment: .trailing)
             }
             .font(.subheadline.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(timesStyle)
         }
     }
 }

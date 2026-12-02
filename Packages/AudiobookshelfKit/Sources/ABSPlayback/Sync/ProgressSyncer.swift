@@ -64,11 +64,12 @@ private let logger = Logger(subsystem: "org.davidjensenius.Audiobookshelf", cate
 ///   A successful `/sync` still drains the saved position through PATCH: only the store's PATCH
 ///   acknowledgement clears the dirty group, without clearing a newer edit. Clean rows are kept.
 ///   Failed settlements retain their token and outcome for the next drain. A PATCH rejected
-///   for good (``isPermanent(_:)``: 400, 404, 410, 422) is settled with `rejectSend`, so the row
-///   stops being retried until it is edited again. A drain that stopped on any other failure
-///   (a PATCH, a pending row's GET or a store save) schedules one more drain, backed off like
-///   `/sync`; a drain that completes cleanly resets that backoff. Both wakes are cancelled on
-///   detach and quiesce.
+///   for good (``patchRejectionStatus(_:)``: 400, 404, 410, 422, or, for progress PATCHes only,
+///   a 403 with Audiobookshelf's exact no-access message; other 403s stay retryable) is settled
+///   with `rejectSend`, so the row stops being retried until it is edited again. A drain that
+///   stopped on any other failure (a PATCH, a pending row's GET or a store save) schedules one
+///   more drain, backed off like `/sync`; a drain that completes cleanly resets that backoff.
+///   Both wakes are cancelled on detach and quiesce.
 ///   Each pending row is fetched once before sending. Unusable or rejected progress defers that
 ///   row; a thrown lookup stops the pass. In a real conflict, a server value newer than the edit
 ///   wins by ADR 0003 and that group isn't PATCHed over it. A group ADR 0003 shields, because the
@@ -217,8 +218,8 @@ public final class ProgressSyncer {
     private(set) var syncWake: Task<Void, Never>?
     /// The drain scheduled after a drain that stopped on a failure. Readable for tests.
     private(set) var drainWake: Task<Void, Never>?
-    /// Consecutive drains that stopped on a failure.
-    private var drainFailures = 0
+    /// Consecutive drains that stopped on a failure. Readable for tests.
+    private(set) var drainFailures = 0
     /// How the drain running now ended: on a failure, or after its last pending row and
     /// confirmation (neither when it stopped early for another reason, such as a newer position).
     var drainOutcome: (failed: Bool, completed: Bool) = (false, false)
@@ -757,7 +758,7 @@ public final class ProgressSyncer {
             else { return }
             evidence = prepared
         } catch {
-            logger.error("Preparing session audio evidence failed: \(String(describing: error), privacy: .public)")
+            logger.error("Preparing session audio evidence failed: \(Log.redacted(error), privacy: .public)")
             return
         }
         // Preparation suspends. An ended scope may settle local evidence, never issue a request.
@@ -985,7 +986,7 @@ public final class ProgressSyncer {
             try await store.settleSessionAudio(send, outcome: outcome)
             return true
         } catch {
-            logger.error("Saving session audio outcome failed: \(String(describing: error), privacy: .public)")
+            logger.error("Saving session audio outcome failed: \(Log.redacted(error), privacy: .public)")
             return false
         }
     }
@@ -995,7 +996,7 @@ public final class ProgressSyncer {
             try await store.retrySessionAudioSettlements(for: service.serverConnectionID)
             return true
         } catch {
-            logger.error("Retrying session audio outcome failed: \(String(describing: error), privacy: .public)")
+            logger.error("Retrying session audio outcome failed: \(Log.redacted(error), privacy: .public)")
             return false
         }
     }
@@ -1040,7 +1041,7 @@ public final class ProgressSyncer {
                 } catch {
                     failedPositions[key] = position
                     finishReceipts(for: key, through: position.revision, result: .failure(error))
-                    logger.error("Saving pending progress failed: \(String(describing: error), privacy: .public)")
+                    logger.error("Saving pending progress failed: \(Log.redacted(error), privacy: .public)")
                 }
             }
         }
@@ -1103,7 +1104,7 @@ public final class ProgressSyncer {
         do {
             rows = try await store.pendingSync(for: service.serverConnectionID)
         } catch {
-            logger.error("Reading pending progress failed: \(String(describing: error), privacy: .public)")
+            logger.error("Reading pending progress failed: \(Log.redacted(error), privacy: .public)")
             drainOutcome.failed = true
             return
         }
@@ -1122,7 +1123,7 @@ public final class ProgressSyncer {
                         for: row.key, attempted: &attemptedConfirmations, attemptedKeys: &attemptedKeys)
                 else { continue }
             } catch {
-                logger.error("Fetching pending progress failed: \(String(describing: error), privacy: .public)")
+                logger.error("Fetching pending progress failed: \(Log.redacted(error), privacy: .public)")
                 drainOutcome.failed = true
                 return
             }
@@ -1143,7 +1144,7 @@ public final class ProgressSyncer {
                     patch = try await store.beginSend(for: row.key, now: clock.now())
                     if let patch { await afterProgressSendPreparation?(patch) }
                 } catch {
-                    logger.error("Starting a progress send failed: \(String(describing: error), privacy: .public)")
+                    logger.error("Starting a progress send failed: \(Log.redacted(error), privacy: .public)")
                     drainOutcome.failed = true
                     break
                 }
@@ -1175,7 +1176,7 @@ public final class ProgressSyncer {
                     try await service.updateProgress(
                         itemID: row.key.libraryItemId, episodeID: row.key.episodeId, update)
                 } catch {
-                    if let status = Self.permanentStatus(error) {
+                    if let status = Self.patchRejectionStatus(error) {
                         logger.error(
                             "The server rejected a progress PATCH for \(row.key.rawValue, privacy: .private(mask: .hash)) with status \(status, privacy: .public); not retrying it until the next edit"
                         )
@@ -1204,7 +1205,7 @@ public final class ProgressSyncer {
                     for: key, attempted: &attemptedConfirmations, attemptedKeys: &attemptedKeys,
                     confirmationOnly: true)
             } catch {
-                logger.error("Confirming progress failed: \(String(describing: error), privacy: .public)")
+                logger.error("Confirming progress failed: \(Log.redacted(error), privacy: .public)")
                 drainOutcome.failed = true
                 return
             }
@@ -1263,7 +1264,7 @@ public final class ProgressSyncer {
             activeProgressIntakeSubmitted?()
             noteServerProgress(try await store.applyStartProgressChange(progress, captured: capture), of: owner)
         } catch {
-            logger.error("Refreshing active progress failed: \(String(describing: error), privacy: .public)")
+            logger.error("Refreshing active progress failed: \(Log.redacted(error), privacy: .public)")
         }
     }
 
@@ -1333,7 +1334,7 @@ public final class ProgressSyncer {
             pendingSettlements[patch.key] = nil
             return true
         } catch {
-            logger.error("Saving a progress outcome failed: \(String(describing: error), privacy: .public)")
+            logger.error("Saving a progress outcome failed: \(Log.redacted(error), privacy: .public)")
             drainOutcome.failed = true
             return false
         }
@@ -1386,11 +1387,27 @@ public final class ProgressSyncer {
         }
     }
 
-    /// A PATCH rejection that resending the same body would meet again: the item or episode is
-    /// gone (404, 410) or the server refuses the body (400, 422). Only this list, so a
-    /// misbehaving proxy can't quarantine rows with other statuses (409, 413, 401, 403, 408,
-    /// 429 and 5xx stay retryable).
+    /// A rejection that resending the same body would meet again: the item or episode is gone
+    /// (404, 410) or the server refuses the body (400, 422). Only this list, so a misbehaving
+    /// proxy can't quarantine rows with other statuses (409, 413, 401, 403, 408, 429 and 5xx stay
+    /// retryable). Progress PATCHes also accept one exact 403 (``patchRejectionStatus(_:)``).
     static func isPermanent(_ error: any Error) -> Bool { permanentStatus(error) != nil }
+
+    /// The plain-text 403 body Audiobookshelf 2.38.0 sends when a progress update targets an
+    /// item the user can't access (library access, explicit content or tags), from
+    /// `createUpdateMediaProgressFromPayload` in `server/models/User.js` (#680).
+    static let noItemAccessMessage = "User does not have access to this library item"
+
+    /// The status a progress PATCH was rejected with for good: a permanent status
+    /// (``isPermanent(_:)``), or a 403 whose body is exactly ``noItemAccessMessage``. Any other
+    /// 403 stays retryable, so a proxy still can't quarantine rows.
+    static func patchRejectionStatus(_ error: any Error) -> Int? {
+        if let status = permanentStatus(error) { return status }
+        guard case .forbidden(let message?) = error as? APIError,
+            message.trimmingCharacters(in: .whitespacesAndNewlines) == noItemAccessMessage
+        else { return nil }
+        return 403
+    }
 
     private static func permanentStatus(_ error: any Error) -> Int? {
         switch error as? APIError {
@@ -1400,8 +1417,9 @@ public final class ProgressSyncer {
         }
     }
 
-    /// The error's case without associated values (which can carry server messages), for logs.
+    /// The error's case without associated values (which can carry server messages), for logs. Other
+    /// errors, such as an `NSError` quoting a URL, may have no `(` before a token, so it's redacted (#662).
     static func caseName(_ error: any Error) -> String {
-        String(String(describing: error).prefix { $0 != "(" })
+        Log.redact(String(String(describing: error).prefix { $0 != "(" }))
     }
 }

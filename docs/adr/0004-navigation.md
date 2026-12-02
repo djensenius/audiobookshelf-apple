@@ -147,7 +147,7 @@ CarPlay scene (UIKit, CPTemplateApplicationSceneDelegate) // no Router, shares A
 | Tab | Holds |
 | --- | --- |
 | Home | Personalized shelves. Port of `pages/bookshelf/index.vue`. |
-| Library | The library grid. In compact width, a section menu in the root's toolbar (`LibrarySectionToolbar`) reaches Series, Collections, Authors, Playlists, Latest and Add, which replaces `BookshelfNavBar.vue`. |
+| Library | The library grid. A section menu in the root's toolbar (`LibrarySectionToolbar`; compact width, or a regular-width tab bar with the sidebar closed) reaches Series, Collections, Authors, Playlists, Latest and Add, which replaces `BookshelfNavBar.vue`. |
 | Search | `pages/search.vue`. |
 | Downloads | `downloads.vue`, `downloading.vue` and `localMedia/*`. |
 | Account | `account.vue`. Stats, Logs, Servers and (on iOS) Settings are pushed from here, which replaces `SideDrawer.vue`. |
@@ -156,7 +156,7 @@ CarPlay scene (UIKit, CPTemplateApplicationSceneDelegate) // no Router, shares A
 
 The compact tab bar shows Home, Library, Downloads, Account and Search. It ignores `.defaultVisibility(.hidden, for: .tabBar)` on the `TabSection` (#617, iOS 27 SDK): it showed the first section (Series) as a tab and moved Downloads and Account into the system More tab. So the section also has `.hidden(horizontalSizeClass == .compact)`. Hiding it keeps the section tabs in the `TabView` and their identity across a size-class change, which an `if` around the section loses. A regular-width tab bar (an iPad's, with the sidebar closed) shows the section as one Browse tab.
 
-In compact width, the Library root's toolbar has a section menu (`LibrarySectionToolbar`, `library.sectionPicker`): Library (the grid, `librarySection == nil`), then `Router.visibleSections` in sidebar order, so Add podcast is there for admins in podcast libraries. Choosing one sets `Router.librarySection`; the menu is only on the root, where the Library path is empty. Its label shows the section shown. On a crowded vertical bar (an iPhone Duo's outer display) it moves into the bar's overflow menu, below the Library screen's filter and sort (#85).
+The Library root's toolbar has a section menu (`LibrarySectionToolbar`, `library.sectionPicker`) wherever the sidebar's Browse section isn't on screen (#722): in compact width, in a regular-width tab bar with the sidebar closed (an iPad's top tab bar, whose Browse tab the system may leave to the sidebar), and while a section is shown. It is absent when the sidebar is the tab bar's placement (`tabBarPlacement == .sidebar`, or none on a Mac). The menu lists: Library (the grid, `librarySection == nil`), then `Router.visibleSections` in sidebar order, so Add podcast is there for admins in podcast libraries. Choosing one sets `Router.librarySection`; the menu is only on the root, where the Library path is empty. Its label shows the section shown. It has the Library screen's filter and sort's visibility priority (`.high`, #85), and from iOS 27.1 it is `.axisBehavior(.verticalPreferred)` in a vertical bar (a menu stays horizontal otherwise, as the sort menu would), so a crowded vertical bar (an iPhone Duo's outer display) keeps it ahead of the Library's other controls rather than moving the only way to the sections into the overflow menu first; if the bar is still too crowded it can go there, titled with the section shown.
 
 The sidebar-only section tabs need a fallback. If the size class becomes compact while a sidebar-only section is selected (for example on an iPhone Duo fold or a narrowed iPad window), `Router.normalize(isCompact: true)` keeps the user on the same screen:
 
@@ -164,7 +164,7 @@ The sidebar-only section tabs need a fallback. If the size class becomes compact
 2. It moves the section's path into Library: `paths[.library] = paths[.series]`. This **replaces** any existing Library path. That older Library path was not visible, and keeping it would put an unrelated screen on top.
 3. It clears `paths[.series]` and selects `.library`.
 
-The visible destination (for example an item pushed from Series) is therefore unchanged, and Back returns to the Series list in the Library root. If the size class becomes regular again, nothing moves back: the user stays in Library with that section selected, and the Series tab starts at its root. The Library root keeps its section menu while a section is selected, in any width, so it can return to the grid; once the grid is shown in regular width, the menu goes and the sidebar lists the sections. Router tests cover the transfer and the replacement.
+The visible destination (for example an item pushed from Series) is therefore unchanged, and Back returns to the Series list in the Library root. If the size class becomes regular again, nothing moves back: the user stays in Library with that section selected, and the Series tab starts at its root. The Library root keeps its section menu while a section is selected, in any width, so it can return to the grid; once the grid is shown in regular width with the sidebar as the tab bar's placement, the menu goes and the sidebar lists the sections. Router tests cover the transfer and the replacement.
 
 #### Unauthenticated and offline states
 
@@ -392,7 +392,7 @@ IDs follow the URL rules. A present but invalid `item` or `episode` rejects the 
 | Platform | Mini player | Full player | Queue, chapters and bookmarks while browsing |
 | --- | --- | --- | --- |
 | iPhone and Duo outer (compact) | `tabViewBottomAccessory(isEnabled:)`, adapting to `tabViewBottomAccessoryPlacement` (`.expanded` or `.inline`) | `fullScreenCover` → `PlayerScreen` | Sheet. `.inspector` falls back to a sheet in compact width |
-| iPad and Duo inner (regular) | Same accessory | Same `fullScreenCover` → `PlayerScreen` (two panes when wide) | `.inspector` trailing column |
+| iPad and Duo inner (regular) | Same accessory | Same `fullScreenCover` → `PlayerScreen` (two panes when wide) | `.inspector` trailing column (the left in right-to-left layouts). The accessory keeps the window's width under it, so the mini player keeps its controls clear of it (#687) |
 | Mac | `.safeAreaInset(edge: .bottom)` bar in each main window | `Window("Now Playing", id: "now-playing")`, opened with `openWindow` | `.inspector`, toggled with `InspectorCommands` |
 
 **Why iOS uses one presentation for every size class**
@@ -434,6 +434,7 @@ ArrangementView { primary } secondary: { secondary }
 
 - The view splits side by side only when the area is wider than tall: inner landscape, book pose, iPad landscape and Mac windows. Otherwise only the primary pane shows.
 - The primary pane reads `splitArrangementAxis`. When it is `nil` (not split), the primary pane shows the secondary content inline (detail) or offers it as a sheet (player).
+  *Amended by #698:* an iPad in portrait reports `.vertical` while only the primary pane shows, so only `.horizontal` means side by side (`SplitArrangement.showsSecondaryPane(axis:)`).
 - *Amended by #84:* an active vertical `.division` splits the player at any size class, so a compact window across the fold never gets the column, whose scrubber and transport would cross the hinge.
 - **Player panes.** Primary is Now Playing: artwork, title, chapter, scrubber and transport. Secondary is Chapters, Up Next, Bookmarks or Description.
 - **Detail panes.** Primary is the cover, metadata and actions. Secondary is the description, chapters, tracks or episodes.
@@ -563,6 +564,7 @@ ArrangementView { primary } secondary: { secondary }
 
 - Every toolbar item is a `Label` with a title and a system image. Counts use `.badge` instead of inline text. Spacing uses `ToolbarItemGroup` rather than flexible spacers, because those collapse in vertical bars.
 - Primary actions get `.visibilityPriority(.high)`: play/pause, skip, speed, and play on detail screens.
+- In compact width the connection indicator outranks the Library root's filter and sort once a problem (connecting, offline, server unreachable) has lasted 3 seconds (`ConnectionProblemDebounce`), so the problem stays in the crowded bar and, in a horizontal bar, the sort moves into "…" (and the filter too while the download queue indicator, which also outranks them, is there). The delay keeps the bar from reflowing for the brief problems every session start, reconnect, token refresh and network change goes through; a connection drops back at once. A working connection, cellular or metered included, keeps the default priority and stays in "…" there. Regular width keeps the default; a compact iPad window (Slide Over, a narrow Split View or Stage Manager window) behaves as an iPhone (#691). Rejected: the leading edge (the sort went into "…" even while connected), hiding a plain connection (no room gained; legacy always shows it) and sharing one item with the queue indicator (a custom control).
 - Rarely used actions go into `ToolbarOverflowMenu`: download, add to playlist, sleep timer, bookmarks, history and share.
   - `ToolbarOverflowMenu` is iOS-only (`#if os(iOS)`).
   - On macOS the same items go into a toolbar `Menu`.
@@ -722,6 +724,7 @@ None of this was run for this ADR. Each item is an acceptance criterion of the i
 - **Performed in #56 (P2-09):** mini player and full-player presentation on iPhone, iPad and Mac, including the Mac Now Playing window.
 - **Performed in #84 (P5-07):**
   - On the iPhone Duo simulator (Xcode 27.2), `splitArrangementAxis` is `nil` when only the primary pane shows.
+    *Amended by #698:* on an iPad Pro 13-inch simulator (iOS 27.2) in portrait it is `.vertical` with only the primary pane showing.
   - `.split.axes(.horizontal)` shows primary-only in laptop pose, with controls below the `.division` region.
   - The player is checked in flat, book, laptop, tent and outer forms.
   - The 27.0 fallback works, on the assumption that iPhone Duo always runs 27.1 or later.
