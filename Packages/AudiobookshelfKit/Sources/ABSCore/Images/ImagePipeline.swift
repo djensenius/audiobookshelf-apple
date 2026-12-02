@@ -285,11 +285,38 @@ public actor ImagePipeline {
         } catch ImagePipelineError.fileMissing {
             // The file vanished (an OS purge or a deleted download): fetch it once more, without
             // the downloaded cover, which may be the file that vanished.
-            return try await decodeOnce(memoryKey, skipsDownloaded: true)
+            return try await decodeWithoutDownloaded(memoryKey)
+        } catch let unusable as UnusableDownloadedCover {
+            // A downloaded cover that is corrupt or over the size limits: use the stored file or the
+            // network instead, and report the cover's own error if neither has one.
+            do {
+                return try await decodeWithoutDownloaded(memoryKey)
+            } catch  where !Task.isCancelled {
+                throw unusable.error
+            }
         }
     }
 
-    private func decodeOnce(_ memoryKey: MemoryKey, skipsDownloaded: Bool) async throws -> DecodedBitmap {
+    /// Decodes from the stored file or the network. A damaged stored file is discarded and the cover
+    /// fetched once more, whether or not the downloaded cover was skipped.
+    private func decodeWithoutDownloaded(_ memoryKey: MemoryKey) async throws -> DecodedBitmap {
+        do {
+            return try await decodeOnce(memoryKey, skipsDownloaded: true, refetchesDamagedFile: true)
+        } catch ImagePipelineError.fileMissing {
+            return try await decodeOnce(memoryKey, skipsDownloaded: true, refetchesDamagedFile: false)
+        }
+    }
+
+    /// A downloaded cover `ImageDecoder` rejected, so `decode` tries the other sources.
+    private struct UnusableDownloadedCover: Error {
+        var error: ImagePipelineError
+    }
+
+    /// - Parameter refetchesDamagedFile: Whether a damaged stored file throws `fileMissing` (so the
+    ///   caller fetches again) rather than `unsupportedImage`.
+    private func decodeOnce(
+        _ memoryKey: MemoryKey, skipsDownloaded: Bool, refetchesDamagedFile: Bool = true
+    ) async throws -> DecodedBitmap {
         let file = try await fetchedFile(for: FetchKey(key: memoryKey.key, skipsDownloaded: skipsDownloaded))
         // A stale downloaded cover is cached under its own version, never the requested one.
         let storeKey = MemoryKey(key: memoryKey.key.with(updatedAt: file.updatedAt), box: memoryKey.box)
@@ -331,7 +358,13 @@ public actor ImagePipeline {
             // A damaged cached file: delete it unless rewritten since, and refetch once (as for a
             // vanished file).
             await fileStore.discard(file.url, version: file.storedVersion ?? 0)
-            throw skipsDownloaded ? ImagePipelineError.unsupportedImage : .fileMissing
+            throw refetchesDamagedFile ? ImagePipelineError.fileMissing : .unsupportedImage
+        } catch let error as ImagePipelineError
+            where (error == .tooLarge || error == .unsupportedImage) && !skipsDownloaded && file.storedVersion == nil
+            && file.lease == nil
+        {
+            // Neither stored nor a download of ours, so it is a downloaded cover.
+            throw UnusableDownloadedCover(error: error)
         }
         try Task.checkCancellation()
         let image = DecodedBitmap(cgImage, ledger: ledger, updatedAt: storeKey.key.updatedAt)

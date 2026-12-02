@@ -60,6 +60,8 @@ struct MainTabView<Root: View>: View {
         #endif
         // Above the tabs and sidebar while the network or the server is unavailable (#76).
         .modifier(ConnectionBannerHost())
+        // The tab roots' connection indicator, and whether its problem has lasted (#691).
+        .modifier(ConnectionIndicatorHost())
         .modifier(PlayerSlot(router: router, player: player))
         .modifier(RemoteProgressOfferHost())
         .modifier(SceneLibrarySync(router: router))
@@ -85,13 +87,10 @@ struct MainTabView<Root: View>: View {
                         if horizontalSizeClass == .compact, tab.isLibraryScoped, tab != .search {
                             LibraryPickerToolbar()
                         }
-                        // The sidebar lists the sections in regular width, but a section chosen in
-                        // compact width stays in the Library root when the width becomes regular
-                        // (`normalize(isCompact:)` moves nothing back), so the menu stays until the
-                        // grid is shown again.
-                        if tab == .library, horizontalSizeClass == .compact || router.librarySection != nil,
-                            !router.visibleSections.isEmpty
-                        {
+                        // The sections menu is where the sidebar doesn't list them: compact width, a
+                        // regular-width tab bar with the sidebar closed, and while a section shows
+                        // (`LibrarySectionToolbar.isShown`).
+                        if tab == .library {
                             LibrarySectionToolbar(router: router)
                         }
                         // The Downloads root lists the downloads under way itself.

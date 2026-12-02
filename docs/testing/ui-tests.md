@@ -21,11 +21,45 @@ On macOS, XCUITest needs Automation Mode. If a run stops with an authentication 
 
 ## In CI
 
-The CI workflow's *UI tests* job runs beside *Lint, build, and test*, so its cold builds don't
-lengthen that job. It creates its own iPhone Duo simulator (`abs-ui-<run>-<attempt>`), boots it
+The *UI tests* workflow (`.github/workflows/ui-tests.yml`) takes over an hour on the hosted
+runner, so it doesn't run on every push (#712). It runs:
+
+- on a pull request labelled `ready-to-ship`: when the label is added, and again on every push
+  while it stays. A new push cancels the suite still running for the previous one;
+- nightly at 07:00 UTC on `main`, unless `main` has had no commits in the past day;
+- on demand, on any branch: *Actions* > *UI tests* > *Run workflow*.
+
+Otherwise its *UI tests* job is skipped, and a small gate job notes why. Add the label once a
+change has passed review, as the last check before merging. Any PR that changes the app, its
+packages or the UI tests needs it, and merges only after a *UI tests* run on its head commit has
+a *UI tests* job that succeeded (see `AGENTS.md`). A skipped *UI tests* check isn't a pass:
+adding any other label to a labelled PR starts a run whose job skips, and the PR's checks may then
+show that run rather than the real result, so look in *Actions*. A UI regression in a PR merged
+without the label shows up in the next nightly run, if someone checks it: GitHub emails a
+scheduled run's failure only to whoever last changed its cron. Documentation-only changes
+(`docs/**`, `**/*.md` except `THIRD_PARTY_NOTICES.md`, which ships in the app) skip both this
+workflow and the CI workflow's *Lint, build, and test*.
+
+On a push, the *UI tests* job runs beside the CI workflow's *Lint, build, and test*, so its cold
+builds don't lengthen that job. It creates its own iPhone Duo simulator (`abs-ui-<run>-<attempt>`), boots it
 and waits for the boot to finish (`xcrun simctl bootstatus <udid> -b`, as a cold simulator's
 first launch can time out), runs `scripts/ui-test-ci.sh` (below) on it with
 `ABS_UI_PLATFORM=ios` and `IOS_SIMULATOR_ID`, and always deletes it.
+
+If those pass, it runs two tests on a regular-width iPad simulator too
+(`abs-ui-ipad-<run>-<attempt>`, an iPad Pro 13-inch (M5), also always deleted), with the same
+script and `ABS_UI_ACTION=test-without-building`, reusing the iPhone build:
+`MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the Duo is compact, so it never
+reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes; and
+`PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext` (below), which the Duo
+skips. The iPad accessibility audits pass but still flake at AX5 (#705), so they don't run there.
+On CI `ChapterHighlightTests` runs only on the Duo, in its Chapters sheet: its iPad half, the
+details pane in landscape, hasn't run on CI's runner yet. The iPhone Duo is shut down before the
+iPad is created, so the two don't normally run at once. The step has its own 35-minute limit: the
+mini player's test takes about 5 minutes locally and the toolbar's under one, but the CI runner
+can take over 12 minutes to start the test runner on the cold iPad simulator, and the first
+passing run took 21 (#703). A stall there fails the step and uploads its results instead of the
+job's limit cancelling the run.
 
 It then runs `mise run test:ui` on macOS only if `automationmodetool` reports Automation Mode
 enabled on the runner. Otherwise the step passes with a *macOS UI tests skipped* warning
@@ -61,9 +95,10 @@ the script can't read) fails the step with the first run's exit status, without 
 
 Recent passing runs took 36 to 58 minutes (median 47). A flaky test costs only its retry in the
 runner. A hang adds the 10 minutes and about 3 more to restart the runner, list the tests and
-run it again, so the job's limit is 75 minutes: the slowest run seen with a hang would end by
-minute 71 or so. A second hang, in either run, may not fit; the job then times out and fails
-rather than passing.
+run it again: the slowest run seen with a hang would end by minute 71 or so. The iPad
+simulator and its step (up to 35 minutes, above) come after that, so the job's limit is 115
+minutes. A second hang in the iPhone run may not fit; the job then times out and fails rather
+than passing.
 
 If the step fails, the job uploads `.build/ui-tests/` (the result bundles and lists of tests) as
 the `ui-tests-iphone-duo-attempt-<attempt>` artifact, kept for 7 days.
@@ -104,6 +139,18 @@ Add `-ABSTheme <theme>` (`system`, `light`, `dark` or `black`, `AppTheme`'s raw 
 the fixture launch's theme setting, as the dark accessibility audits do (`FixtureTheme`). A newly
 created simulator ignores `XCUIDevice.shared.appearance` and `simctl ui appearance` until it's
 rebooted, so this is how a test sees dark mode. Only fixture launches read it.
+
+Add `-ABSStallDownloads` to keep a track's download under way: its reply sends the headers and
+half of the audio, then nothing more, so the download queue and the tab roots' queue indicator
+(`downloads.queueIndicator`) stay up. It holds for about a minute: the download session's
+request timeout (a minute without data, by default) can then end the transfer, so check the
+indicator soon after starting the download.
+
+Add `-ABSConnectionState <state>` (`connecting`, `offline`, `serverUnreachable`, `connected`,
+`cellular` or `metered`) to force what the connection indicator (`connection.indicator`) shows.
+A fixture launch has no realtime socket, so the indicator is otherwise hidden. Only the indicator
+changes: the network, the connection banner and the replies don't. Only fixture launches read it
+(`FixtureServer.connectionStateArgument`).
 
 The replies are the `fixture-*` files in `Audiobookshelf/Fixtures/Resources/`: status, ping,
 login and authorize, `/api/me`, the libraries, the library with its filter data, the
@@ -210,7 +257,11 @@ play/pause button is `player.pause` while playback is requested and `player.play
 in any language, so the helper presses it only while it's `player.pause` and never restarts
 playback that has already stopped. Settings is the Account tab's `account.settings` row on iOS and ⌘, on a
 Mac. The tab bar minimizes as the content scrolls (`tabBarMinimizeBehavior`); `open` expands
-it. The item's metadata is `item.metadata`.
+it. At accessibility text sizes a regular-width iPad's top tab bar pages and hides Account
+behind its Next Page button, so if pressing a tab doesn't select it, `open` chooses it from the
+sidebar: it shows the sidebar (`ToggleSideBar`), presses the tab's sidebar cell, and hides the
+sidebar again (`ToggleSidebar`). It scrolls Account by swiping `account.screen`, not the first
+collection view, which can be the sidebar. The item's metadata is `item.metadata`.
 
 `TabBarTests` checks the compact tab bar (#617): Home, Library, Downloads, Account and Search,
 with no More tab and no library section. It also chooses Series, then Library, from the
@@ -218,8 +269,11 @@ Library root's section menu (`library.sectionPicker`) and checks the root (`seri
 `library.screen`). A menu's entries have no identifiers, so it finds them by symbol
 (`AppTab.systemImage`). Menus drop those symbols at accessibility text sizes, so the test
 runs at the default size. On the iPhone Duo's outer display the menu is in the vertical bar's
-overflow menu (`BottomOverflowBarButtonItem`), titled with the Library tab's title. A
-regular-width iPad and a Mac show the sidebar, so the tests skip there.
+overflow menu (`BottomOverflowBarButtonItem`), titled with the Library tab's title; the
+menu has the filter and sort's priority, so that's only on a very crowded bar (#722). A
+regular-width iPad and a Mac show the sidebar, so the tests skip there. Where the menu
+shows (compact, a regular-width tab bar with the sidebar closed, or a section shown) is unit
+tested in `LibrarySectionToolbarTests`.
 
 `TabBarTests.testSeriesSectionOpensBarsoom` follows the series journey (#639) the same way:
 Library, then Series from the section menu, then the *Barsoom* card (`series.ser_barsoom`, a
@@ -227,6 +281,56 @@ series card's identifier is `series.<id>`). It waits for the series' three books
 (`item.li_barsoom_1` to `_3`, served by `fixture-items-series-ser_barsoom.json`), checks each
 card's label starts with its title, and checks the cards are in sequence order: *A Princess of
 Mars*, *The Gods of Mars*, *The Warlord of Mars*.
+
+`DownloadQueueIndicatorTests` starts a download of *Pride and Prejudice* with
+`-ABSStallDownloads`, then checks the queue indicator (`downloads.queueIndicator`) is in the bar
+of the Home and Library roots (#685), not their overflow menu, which isn't in the hierarchy
+until it opens. It checks the indicator's label isn't its count and its value gives the count
+and progress (#686), that it opens the queue (`downloads.list`), and that the Downloads root's
+bar doesn't have it:
+
+```sh
+ABS_UI_PLATFORM=ios mise run test:ui -- -only-testing:AudiobookshelfUITests/DownloadQueueIndicatorTests -jobs 2
+```
+
+`ConnectionIndicatorTests` launches with `-ABSConnectionState offline` and checks the connection
+indicator is in the bar of the Home and Library roots in compact width (#691), not their overflow
+menu. It also checks the worst case: offline with a download stalled by `-ABSStallDownloads`,
+where the Library root's bar has both the queue indicator and the connection indicator. The
+indicator outranks the filter and sort only once the problem has lasted 3 seconds, so the checks
+wait for it. A regular-width iPad and a Mac skip it.
+
+`ChapterHighlightTests` (iOS) checks the current chapter's tint in the chapter list, and on an
+iPhone the list header's contrast on the sheet's glass (#705), which the audits can't catch. Both
+tests launch in the light theme at the default text size (`-ABSTheme light`,
+`-UIPreferredContentSizeCategoryName UICTContentSizeCategoryL`), whatever the simulator's, and play
+*Pride and Prejudice*. The tint test shows the list: on an iPad from iOS 27.1, where the player
+has its arrangements, the details pane beside the player turned to landscape (turned back
+afterwards if it was in portrait or landscape; a fresh runner reports an unknown orientation,
+which can't be set); elsewhere, the Chapters sheet (`player.chapters`, in the overflow menu of a
+vertical bar) at its large detent. It checks that the current chapter's row background differs
+from another row's, and that its times measure 4.5:1 or more in black (`MeasuredContrast`).
+In landscape the screenshot is the portrait framebuffer tagged with its orientation, so the test
+draws it upright before reading the rows' frames. The header test, on an iPhone (skipped on an
+iPad), turns it to portrait (back afterwards only if it was in portrait or landscape) and opens the
+sheet. It checks that the sheet is at its medium detent, on glass over the player, not the opaque
+large detent, where `mutedForeground` passes too. Then it checks that the list header's Start and
+Duration, in `ABSColor.mutedForegroundOnGlass`, measure 4.5:1 or more there; not its semibold
+"Chapters", whose wide strokes `MeasuredContrast` misreads (see docs/accessibility.md). On an
+iPhone 17 they read 4.68:1 and 5.20:1, a thin margin; CI's iPhone Duo reads 5.49:1 and 5.83:1.
+
+`PlayerToolbarTests` (iOS) checks the player's bottom toolbar on an iPad in portrait (#705): from
+iOS 27.1 the split arrangement shows the details pane only side by side, so in portrait the bar
+must keep Chapters, Bookmarks and Up Next (`player.chapters`, `player.bookmarks`, `player.queue`),
+which #706 restored. It launches as `ChapterHighlightTests` does, turns the iPad to portrait (back
+afterwards only if it was in portrait or landscape), plays *Pride and Prejudice* and checks the
+three buttons exist and are hittable. It's skipped on an iPhone, and before iOS 27.1, where the
+player has no arrangements, so on an older runtime a green run, the iPad CI step's included, checks
+nothing. It takes about 40 seconds:
+
+```sh
+ABS_UI_PLATFORM=ios IOS_SIMULATOR_ID=<ipad-udid> mise run test:ui -- -only-testing:AudiobookshelfUITests/PlayerToolbarTests -jobs 2
+```
 
 `AccessibilityAuditTests` audits each of those screens at the default text size and at AX5;
 see docs/accessibility.md, "Automated audits". Locally the default size takes about 80 seconds on
@@ -243,6 +347,15 @@ xcrun simctl create abs-audits com.apple.CoreSimulator.SimDeviceType.iPhone-17  
 xcrun simctl boot <udid> && xcrun simctl bootstatus <udid> -b
 ABS_UI_PLATFORM=ios IOS_SIMULATOR_ID=<udid> mise run test:ui -- -only-testing:AudiobookshelfUITests/AccessibilityAuditTests -jobs 2
 xcrun simctl delete <udid>
+```
+
+iPad accessibility audits (manual): the audits pass on a regular-width iPad but still flake at
+AX5 (#705), so CI doesn't run them there. Run them on an iPad Pro 13-inch (M5) simulator before a
+change that affects regular-width layout, themes or text sizes, the same way, with
+`com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB`:
+
+```sh
+ABS_UI_PLATFORM=ios IOS_SIMULATOR_ID=<ipad-udid> mise run test:ui -- -only-testing:AudiobookshelfUITests/AccessibilityAuditTests
 ```
 
 ## Localized runs and screenshots

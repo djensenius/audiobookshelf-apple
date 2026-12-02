@@ -72,7 +72,8 @@ not built:
 | `ios/App/` | Capacitor-era native Swift — the best reference for the player, downloads, and progress sync |
 | `strings/` | Translations for 42 locales — the source for localization |
 
-Repository tooling lives in `scripts/`, `ci_scripts/` (Xcode Cloud), `Tools/` (Swift tool
+Repository tooling lives in `scripts/`, `fastlane/` (TestFlight releases), `ci_scripts/`
+(legacy Xcode Cloud scripts), `Tools/` (Swift tool
 packages, e.g. the strings importer), `.github/workflows/`, and `mise.toml`.
 
 ## Toolchain
@@ -92,19 +93,19 @@ packages, e.g. the strings importer), `.github/workflows/`, and `mise.toml`.
 | `mise run test` | Package tests (`test:kit`), tool tests (`test:tools`), and macOS app tests (`test:app`, signed ad hoc) |
 | `mise run test:kit:slow` | Slow package tests tagged `.slow` (opt-in via `ABS_SLOW_TESTS=1`; CI runs them on pushes to `main`) |
 | `TEST_RUNNER_ABS_OCR_TESTS=1 mise run test:app -- -only-testing:AudiobookshelfTests/ConnectOCRTests` | Vision OCR of the rendered connect screens; needs a Mac with a Neural Engine (skipped on CI) |
-| `mise run test:kit:ios` | Four iOS-only `ShakeDetectorTests` via the package scheme; required in PR CI, separate from `test` (see below) |
+| `mise run test:kit:ios` | Four iOS-only `ShakeDetectorTests` via the dedicated `AudiobookshelfKit-ShakeDetector` package scheme; required in PR CI, separate from `test` (see below) |
 | `mise run test:kit:ios:runner` | Bounded fake-CLI/result regressions for the iOS gate; also run by `lint:repo`, without Xcode or a simulator |
 | `mise run test:server` / `server:run` | Opt-in `ABSServerContractTests` against a real Audiobookshelf server in Docker (`ABS_SERVER_VERSION` picks the release, default 2.26.0), or start the same seeded server for manual use; `test:kit` compiles the suite and skips it; see [docs/testing/server-contracts.md](docs/testing/server-contracts.md) |
 | `mise run test:tools` | Tests for repository tools in `Tools/` (the strings importer), plus `test:release` (the release scripts) |
 | `mise run strings` / `strings:check` | Generate or verify ABSUI's `Localizable.xcstrings` from `strings/*.json` and `Localization/native/`; see [docs/localization.md](docs/localization.md) |
 | `mise run test:ios` | App tests on an iPhone Duo simulator (override with `IOS_SIMULATOR_ID`; local only, not in CI) |
-| `mise run test:ui` | UI tests against the fixture server on macOS (`ABS_UI_PLATFORM=ios` for the simulator; CI runs iOS, and macOS once the runner has Automation Mode); see [docs/testing/ui-tests.md](docs/testing/ui-tests.md) |
+| `mise run test:ui` | UI tests against the fixture server on macOS (`ABS_UI_PLATFORM=ios` for the simulator; CI runs iOS on `ready-to-ship` PRs and nightly, and macOS once the runner has Automation Mode); see [docs/testing/ui-tests.md](docs/testing/ui-tests.md) |
 | `mise run test:ui:runner` | Fake-CLI regressions for CI's UI-test retry (`scripts/ui-test-ci.sh`); also run by `lint:repo`, without Xcode or a simulator |
 | `mise run privacy:check <app>` | Check app and extension required-reason API symbols against their manifests; `mise run privacy:check:tests` tests the detector and runs in `lint:repo` |
 | `mise run screenshots` | App Store screenshots from the fixture server into `build/screenshots/` (`-- --device <id> --locale <tag>`); see [docs/testing/screenshots.md](docs/testing/screenshots.md) |
 | `mise run xcproj:check` / `xcproj:format` | Check or rewrite `project.xcproj` in canonical form |
 | `mise run release:version <x.y.z>` | Set `MARKETING_VERSION` for every target, then `xcproj:check` ([docs/release.md](docs/release.md#versioning)) |
-| `mise run release:testflight [ios\|macos] [--export-only]` | Archive a clean checkout of a commit on `origin/main` and upload it to TestFlight until Xcode Cloud is set up ([docs/release.md](docs/release.md#uploading-from-a-mac)) |
+| `mise run release:testflight [ios\|macos] [--export-only]` | Use Fastlane to archive a clean checkout of a commit on `origin/main` and upload it to TestFlight ([docs/release.md](docs/release.md)) |
 
 Run `mise run lint`, `mise run xcproj:check`, and `mise run test` before pushing.
 
@@ -113,7 +114,12 @@ newest runtime, then an already booted device, then device type and UDID.
 Set `IOS_SIMULATOR_ID=<udid>` to select a specific compatible available iPhone;
 an invalid or empty override fails without fallback. No iPhone Duo is required.
 It borrows the device without creating, erasing, deleting or shutting down any
-simulator, disables parallel test workers, and limits builds to two jobs.
+simulator and disables parallel test workers. Builds use every core unless
+`ABS_XCODEBUILD_JOBS=<1-1024>` caps them (use 2 on a shared machine);
+any other value fails before building. The build uses the checked-in
+`AudiobookshelfKit-ShakeDetector` scheme
+(`Packages/AudiobookshelfKit/.swiftpm/xcode/xcshareddata/xcschemes/`), which
+builds only `ABSPlaybackTests` and its dependencies.
 In CI (`CI=true`) or with `ABS_EPHEMERAL_SIMULATOR=1`, unless `IOS_SIMULATOR_ID`
 is set, it instead creates its own `abs-ci-<run>-<attempt>-<pid>-<try>` simulator of
 the selected device type and runtime, and always shuts it down and deletes it. It
@@ -148,11 +154,11 @@ tests, including the partial UIKit image-hosting and network-policy branches.
 - Format with `swift format`.
 - Prefer built-in Apple frameworks. Any new Swift Package Manager dependency must be
   justified in the PR description.
-- Do not add CocoaPods, Carthage, Capacitor, or Fastlane. Releases go through
-  Xcode Cloud ([docs/release.md](docs/release.md)): `ci_scripts/` holds its build
-  scripts, the build number is the Xcode Cloud `CI_BUILD_NUMBER`, and builds are
-  referred to by their TestFlight build number. Until its workflows exist, the
-  maintainer uploads with `mise run release:testflight`.
+- Do not add CocoaPods, Carthage, or Capacitor. TestFlight releases use the
+  manually invoked Fastlane lane in `fastlane/Fastfile`, which delegates archive
+  and upload to `scripts/testflight-upload.sh` ([docs/release.md](docs/release.md)).
+  `ci_scripts/` are retained only as legacy Xcode Cloud helpers; they do not run
+  in the release path. Refer to releases by their TestFlight build numbers.
 
 ## Pull requests
 
@@ -164,6 +170,13 @@ tests, including the partial UIKit image-hosting and network-policy branches.
   history.
 - Copilot review runs on every push; address its comments.
 - CI must be green on the exact head SHA before merging.
+- The UI tests take over an hour, so they run only on pull requests labelled
+  `ready-to-ship`, and nightly on `main` (#712). Once review is done, add the label to any
+  PR that changes the app, its packages or its UI tests, and merge only after a *UI tests*
+  run on the exact head has a *UI tests* job that succeeded. A skipped *UI tests* check
+  isn't a pass: adding any other label starts a run that skips, and it can hide the real
+  result in the PR's checks. Other PRs may skip it and rely on the nightly run. See
+  [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci).
 
 ## Legacy code and upstream
 

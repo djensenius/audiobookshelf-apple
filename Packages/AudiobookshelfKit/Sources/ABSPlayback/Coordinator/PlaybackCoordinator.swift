@@ -1739,7 +1739,7 @@ public final class PlaybackCoordinator {
                 _ = try await local.closeLocalSession(id: sessionID, report: report)
             } catch {
                 logger.error(
-                    "Closing a local session at account end failed: \(String(describing: error), privacy: .public)")
+                    "Closing a local session at account end failed: \(Log.redacted(error), privacy: .public)")
             }
         }
     }
@@ -1956,9 +1956,10 @@ public final class PlaybackCoordinator {
         }
     }
 
-    /// The error's case without associated values (which can carry server messages), for logs.
+    /// The error's case without associated values (which can carry server messages), for logs. Other
+    /// errors, such as an `NSError` quoting a URL, may have no `(` before a token, so it's redacted (#662).
     private nonisolated static func caseName(_ error: any Error) -> String {
-        String(String(describing: error).prefix { $0 != "(" })
+        Log.redact(String(String(describing: error).prefix { $0 != "(" }))
     }
 
     /// Progress saved somewhere else since the record: newer and at a different position.

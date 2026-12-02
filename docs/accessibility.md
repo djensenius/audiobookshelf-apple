@@ -217,7 +217,9 @@ behind it):
   from the rows under it, `rgb(87, 88, 88)` over Settings, where `mutedForeground` is 2.7:1
   ("Contrast failed"); in black, 3.2:1 on Settings and 4.0:1 on Downloads ("nearly passed").
   The mini player's secondary text and Close button now use `ABSColor.mutedForegroundOnGlass`:
-  5.1:1 on that dark glass and 9.4:1 on the black theme's; light is unchanged, 5.5:1.
+  5.1:1 on that dark glass and 9.4:1 on the black theme's; light was unchanged, 5.5:1, until
+  #705 darkened it to `rgb(71, 78, 86)` for the chapter list (below), 7.6:1 computed on the light
+  glass.
 - The Player in the black theme: "Chapter 1", the author and the elapsed times in
   `mutedForeground`'s black value, legacy's `rgb(120, 126, 132)`, are 3.5–3.6:1 on the player's
   backdrop, which is tinted by the cover (`rgb(47, 40, 38)`), not black ("nearly passed"). The
@@ -226,6 +228,35 @@ behind it):
   dark audit during #638, isn't reported at rest: it measures 11.7:1 in dark and 21:1 in black.
   It's the system's title, drawn in the label colour, so content scrolled under it is the only
   thing that can lower it.
+
+The chapter list's times, measured from iPhone 17 and iPad Pro 13-inch (M5) screenshots in each
+theme (#705), which no walk audits: at the Chapters sheet's medium detent, as it opens on an
+iPhone, the list is on glass over the player, on average `rgb(214, 211, 210)` in light and
+`rgb(67, 66, 65)` in dark and black. There the other chapters' times, in `mutedForeground`,
+measured 3.7–3.8:1 in light and 3.5:1 in dark and black, and 4.0:1 and 3.7:1 on the iPad's sheet:
+`MeasuredContrast`'s 10th percentile against the glass around each glyph, not against the
+average colour, which computes 4.1:1 and 3.9:1. `DesignSystemTests` checks against greys fitted
+to those measurements instead, `rgb(202, 202, 202)` and `rgb(72, 72, 72)`. The times now use
+`ABSColor.mutedForegroundOnGlass`, its light value darkened from `mutedForeground`'s to
+`rgb(71, 78, 86)`: 5.2:1 in light and 6.2–6.3:1 in dark and black on the iPhone's glass, 5.4:1
+and 6.9:1 on the iPad's, and 8.2–11.6:1 at the large detent and in the iPad's landscape details
+pane. The current chapter's times, on its accent tint, are unchanged: 8.1:1 or more in light and
+4.7:1 or more in dark. The column header ("Chapters", "Start", "Duration"), in `mutedForeground`
+since #705 for the landscape pane, now uses `mutedForegroundOnGlass` too: at the iPhone's medium
+detent `mutedForeground` measured down to 4.2:1 in light and 4.0:1 in dark and black around Start,
+and on the iPad's sheet 3.9:1 and 3.5:1 around Chapters. The glass token measures 5.9:1 or more
+in light and 7.5:1 or more in dark there on the iPhone, 5.4:1 and 6.6:1 or more on the iPad, and
+7.5:1 or more at the large detent and in the pane. Those header figures come from a one-off
+measurement of the screenshots, with a script outside the repository, and no test checks them.
+They take the background past the glyphs' anti-aliased edges (2 pixels): the header's title is
+semibold, and at the iPhone's 3x its strokes are 5–6 pixels wide, so `MeasuredContrast`'s ring,
+2–4 pixels out, lands mostly on those edges. It reads the glass token's "Chapters" at 3.8:1 in
+light and 3.5:1 in dark, and `ABSColor.foreground`'s at 3.9:1 in dark, 10.4:1 past the edges; at
+the iPad's 2x the two measurements differ by 0.61 or less (0.31 or less below 7:1).
+`ChapterHighlightTests` checks the header's Start and Duration in light on an iPhone, at the
+sheet's medium detent, which `MeasuredContrast` reads at 4.68:1 and 5.20:1 on an iPhone 17, close
+to the 4.5:1 it requires, and 5.49:1 and 5.83:1 on the iPhone Duo (with `mutedForeground`, Start
+read 3.5:1 on the iPhone 17 and 3.9:1 on the Duo).
 
 Known issues are filtered in `KnownAuditIssue.all`, by screen, audit type, description and
 element, each with the reason and its issue:
@@ -262,6 +293,38 @@ element, each with the reason and its issue:
   Only "partially unsupported", only for text in the menu inside a navigation bar is filtered:
   with a fixed `.font(.system(size: 17))` the audit reports "Dynamic Type font sizes are
   unsupported", which still fails.
+- The Player and Downloads at AX5 on a 13-inch iPad: "Dynamic Type font sizes are partially
+  unsupported" on every text of the Player at once ("Chapter 1", the title, the author and the
+  four times) in 1 of 4 walks, and on Downloads' "No downloads" in 1 of 4 (#698), though they're
+  drawn whole and scaled. Audited in place on the paused, settled player (the Loading value
+  gone, every text's frame unchanged), 1 of 6 full audits and 1 of 3 Dynamic Type audits
+  reported them, the slow ones, so it isn't playback loading, and waiting before the audit
+  doesn't help: as for Library's cards (#622), the relayout trails the audit's size steps.
+  Downloads didn't reproduce in place (0 of 8), so it's held on #698's walks alone. These issues
+  aren't filtered but held back: on those two screens, "partially unsupported" naming an element
+  with an identifier or a label (keyed by identifier, type and label) is audited again for
+  Dynamic Type alone, up to twice, before the checks above the bottom bar scroll, and fails if
+  every re-audit reports it again. Each re-audit records "k of N reported again" as an activity.
+  Plain "unsupported", issues with no element (or with neither identifier nor label) and
+  `textClipped` still fail at once. With the chapter title clamped to AX2, the walk still fails
+  on it after both re-audits (#705).
+- Settings at XXXL and AX1 on a 13-inch iPad: "Dynamic Type font sizes are unsupported" with no
+  element ("… this SwiftUI.AccessibilityNode") while the Language section's footer, the last
+  text in the list ("Audiobookshelf uses the language you choose for it in the Settings app…"),
+  is wholly on screen (#705). Probed by scroll position, auditing Dynamic Type alone: with the
+  footer wholly on screen it was reported at AX1 in 10 of 11 audits and at XXXL in 4 of 8, and
+  never with it clipped or off screen (0 of 30). With the footer removed it wasn't reported at
+  all (0 of 25 audits, 3 launches, from the bottom of the list up); with it in `.footnote`, in
+  `ABSColor.mutedForeground` as Data's footer is, or cut to one short sentence or to Data's
+  footer text, it still was (1 of 1 each, at AX1). The footer is a plain `Text`, with no link,
+  image or Markdown, and no font, frame or line limit of the app's, and it scales: its frame
+  grows from 59 points tall at XXXL to 68.5 at AX1. So it's likely an XCTest/SwiftUI false
+  positive, but that isn't proven: an issue with no element can't be attributed, and while the
+  footer is on screen it could come from another element. It isn't fixed, and it isn't filtered:
+  no walk reaches it (the walks audit Settings at the default size and AX5, near its top). Before
+  a walk that reaches it filters it, the issue needs a reproducible attribution, and the filter
+  needs to be narrow (Settings, Dynamic Type, "unsupported" but not "partially", no element) and
+  covered by a regression test that shows it still fails a real Dynamic Type issue there.
 - Contrast on content text under the bottom bar, on every screen but the Player (#623, #650).
   On iOS the tab bar floats over the content, with the mini player above it, so a
   screen at rest has rows under the bar's glass, and the audit measures them through it. On an
@@ -399,3 +462,11 @@ Voice Control names and Reduce Motion helpers in `AccessibilityTests`.
   symbol only and reads "Browse" without the section shown: the bar drops a `Label`'s
   accessibility value, as it does for View Options. Its overflow menu entry is titled with the
   section.
+- The chapter list's column header ("Chapters", "Start", "Duration") is hidden from VoiceOver:
+  each row speaks its title, start and duration ("Chapter 1, starts at 0 seconds, duration 30
+  seconds"), and the current one is marked "Current chapter" and selected. XCUITest's element
+  tree still lists the header's texts, as it lists other hidden elements (the rows' checkmarks,
+  Item detail's metadata labels). An audit of the iPad's landscape player, which no walk runs
+  yet, reports it as "Potentially inaccessible text" with no element, as for those labels
+  (#613): on an iPad Pro 13-inch, with the header hidden it's reported, and with the header
+  removed or shown to VoiceOver it isn't (#705).

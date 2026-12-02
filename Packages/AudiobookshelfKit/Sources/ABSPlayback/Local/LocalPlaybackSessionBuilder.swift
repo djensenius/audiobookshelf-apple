@@ -11,11 +11,19 @@ import Foundation
 ///   the episode's chapters only, and the episode title. The show's title is the author, as the
 ///   player shows for a streamed episode.
 ///
+/// The session's `coverPath` is the item's downloaded cover (`coverRelativePath`), or
+/// ``missingCoverPath`` when it has none yet (an episode can be downloaded while its show's cover
+/// still is). It is never `nil`, so the player and Now Playing always ask for the cover by the item's
+/// ID, which the image pipeline finds among the downloads, in its cache or on the server.
+///
 /// Each track's `contentUrl` is its file's path relative to the downloads root, never an absolute
 /// or signed URL (ADR 0007), so ``LocalPlaybackSessionService`` resolves it when the stream loads.
 public enum LocalPlaybackSessionBuilder {
     /// The value of `mediaPlayer` for a local session (ADR 0007, decision 7).
     public static let mediaPlayer = "AVPlayer"
+
+    /// The `coverPath` of a session whose item has no downloaded cover: a marker, not a file.
+    public static let missingCoverPath = "cover"
 
     /// The session for the item's book or episode `episodeID`; `nil` when the media has no track,
     /// or a track has no downloaded audio file.
@@ -28,7 +36,9 @@ public enum LocalPlaybackSessionBuilder {
         return PlaybackSession(
             id: id, userId: item.serverUserId, libraryItemId: item.libraryItemId, episodeId: episodeID,
             mediaType: item.mediaType, chapters: media.chapters, displayTitle: media.title,
-            displayAuthor: media.author, duration: media.duration, playMethod: .local, mediaPlayer: mediaPlayer,
+            displayAuthor: media.author, coverPath: item.coverRelativePath ?? missingCoverPath,
+            duration: media.duration,
+            playMethod: .local, mediaPlayer: mediaPlayer,
             deviceInfo: deviceInfo, startTime: currentTime, currentTime: currentTime,
             startedAt: startedAtMilliseconds, updatedAt: startedAtMilliseconds, audioTracks: media.tracks)
     }

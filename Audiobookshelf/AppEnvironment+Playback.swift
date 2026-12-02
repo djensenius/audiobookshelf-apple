@@ -42,11 +42,13 @@ struct AppPlayback {
     ///   - mediaLeases: Shared by every scope's coordinator and the library's item actions (#368).
     ///   - downloads: The download stack's items and files, which every scope plays instead of
     ///     streaming (#74); `nil` (no download stack) streams everything.
+    ///   - nowPlayingCovers: Loads the artwork for Now Playing (#721); `nil` shows none.
     static func make(
         writer: LocalProgressStore?, accounts: AccountManager?, lifecycle: SessionLifecycle, settings: AppSettings,
         deviceIdentifiers: any DeviceIdentifying, library: LibraryParticipant? = nil,
         history: (any PlaybackHistoryRecording)? = nil, current: CurrentPlayback = CurrentPlayback(),
-        mediaLeases: MediaLeases = MediaLeases(), downloads: LocalDownloadFiles? = nil
+        mediaLeases: MediaLeases = MediaLeases(), downloads: LocalDownloadFiles? = nil,
+        nowPlayingCovers: NowPlayingCoverProvider? = nil
     ) -> AppPlayback {
         let player = PlayerViewModel(playback: current, settings: settings)
         guard let writer, let accounts else {
@@ -80,7 +82,7 @@ struct AppPlayback {
             makeScope: {
                 Self.makeScope(
                     for: $0, settings: settings, policy: policy, mediaLeases: mediaLeases, history: history,
-                    downloads: downloads)
+                    downloads: downloads, nowPlayingCovers: nowPlayingCovers)
             })
         lifecycle.register(participant, stage: .progressSource)
         removesQueues(of: accounts, from: queueStore(settings: settings))
@@ -131,7 +133,8 @@ struct AppPlayback {
     static func makeScope(
         for request: PlaybackScopeRequest, settings: AppSettings, policy: NetworkPolicy,
         mediaLeases: MediaLeases?,
-        history: (any PlaybackHistoryRecording)?, downloads: LocalDownloadFiles? = nil
+        history: (any PlaybackHistoryRecording)?, downloads: LocalDownloadFiles? = nil,
+        nowPlayingCovers: NowPlayingCoverProvider? = nil
     ) -> PlaybackScope {
         #if os(iOS)
             let engine = AudioEngine(timeObserverInterval: tickInterval)
@@ -145,7 +148,8 @@ struct AppPlayback {
         #endif
         return makeScope(
             for: request, settings: settings, policy: policy, engine: engine, interruptions: interruptions,
-            mediaLeases: mediaLeases, history: history, downloads: downloads)
+            mediaLeases: mediaLeases, history: history, downloads: downloads,
+            nowPlayingCovers: nowPlayingCovers)
     }
 
     /// The scope over `engine`. An interruption also cancels a play the coordinator holds outside
@@ -155,16 +159,18 @@ struct AppPlayback {
     static func makeScope(
         for request: PlaybackScopeRequest, settings: AppSettings, policy: NetworkPolicy,
         engine: any AudioEngineProtocol, interruptions: AudioInterruptionHandler?, mediaLeases: MediaLeases?,
-        history: (any PlaybackHistoryRecording)? = nil, downloads: LocalDownloadFiles? = nil
+        history: (any PlaybackHistoryRecording)? = nil, downloads: LocalDownloadFiles? = nil,
+        nowPlayingCovers: NowPlayingCoverProvider? = nil
     ) -> PlaybackScope {
         let scopeConfiguration = Self.configuration(
             for: request, settings: settings, policy: policy, engine: engine, mediaLeases: mediaLeases,
             history: history, downloads: downloads)
         let scope = PlaybackScope.make(scopeConfiguration) {
             coordinator in
-            // No artwork yet. The item's App Intents entity links Now Playing to Siri and Shortcuts (#87).
+            // The item's App Intents entity links Now Playing to Siri and Shortcuts (#87); its artwork
+            // loads from the image pipeline (#721), or is absent without one.
             NowPlayingBridge(
-                coordinator: coordinator, settings: settings, coverProvider: { _ in nil },
+                coordinator: coordinator, settings: settings, coverProvider: nowPlayingCovers ?? { _ in nil },
                 entityIdentifiers: NowPlayingEntities.identifiers(for:))
         }
         interruptions?.heldPlayIntent = scope.coordinator

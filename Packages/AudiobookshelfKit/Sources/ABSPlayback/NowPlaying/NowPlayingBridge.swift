@@ -9,10 +9,14 @@ import Synchronization
 public struct NowPlayingCover: Sendable, Hashable {
     public var key: MediaKey
     public var coverPath: String
+    /// The library item's `updatedAt` in epoch milliseconds when known (a live session; not a
+    /// restored record), so a replaced cover isn't served from a stale cached file.
+    public var updatedAt: Int?
 
-    public init(key: MediaKey, coverPath: String) {
+    public init(key: MediaKey, coverPath: String, updatedAt: Int? = nil) {
         self.key = key
         self.coverPath = coverPath
+        self.updatedAt = updatedAt
     }
 }
 
@@ -180,7 +184,7 @@ public final class NowPlayingBridge: NowPlayingCommandHandling {
         {
             var metadata = Metadata(
                 title: session.displayTitle ?? "", author: session.displayAuthor ?? "",
-                cover: cover(key: key, path: session.coverPath))
+                cover: cover(key: key, path: session.coverPath, updatedAt: session.libraryItem?.updatedAt))
             switch session.mediaMetadata {
             case .book(let book):
                 metadata.narrator = book.narratorName
@@ -228,14 +232,15 @@ public final class NowPlayingBridge: NowPlayingCommandHandling {
             artworkKey: metadata.cover.map(artworkKey(for:)), isBuffering: stalled)
     }
 
-    private static func cover(key: MediaKey, path: String?) -> NowPlayingCover? {
+    private static func cover(key: MediaKey, path: String?, updatedAt: Int? = nil) -> NowPlayingCover? {
         guard let path, !path.isEmpty else { return nil }
-        return NowPlayingCover(key: key, coverPath: path)
+        return NowPlayingCover(key: key, coverPath: path, updatedAt: updatedAt)
     }
 
-    /// Changes whenever the item or its cover path does, so the controller reloads the artwork.
+    /// Changes whenever the item, its cover path or the cover's version does, so the controller
+    /// reloads the artwork, for example when a live session dates a restored, undated cover.
     private static func artworkKey(for cover: NowPlayingCover) -> String {
-        "\(cover.key.rawValue)|\(cover.coverPath)"
+        "\(cover.key.rawValue)|\(cover.coverPath)|\(cover.updatedAt.map(String.init) ?? "-")"
     }
 
     // MARK: NowPlayingCommandHandling
