@@ -156,11 +156,15 @@ final class AppEnvironment {
                 mediaLeases: mediaLeases)
         }
         self.library = library
+        let images = ImageServices(
+            accounts: accounts, sweepsRemovedConnections: dataStack?.resolvedLocation == .appGroup, covers: covers,
+            downloadedCovers: downloads?.covers)
         let playback = AppPlayback.make(
             writer: localProgress, accounts: accounts, lifecycle: lifecycle, settings: settings,
             deviceIdentifiers: deviceIdentifiers, library: library,
             history: playbackHistory.map { PlaybackHistoryRecorder(store: $0) }, current: current,
-            mediaLeases: mediaLeases, downloads: downloads?.playbackFiles)
+            mediaLeases: mediaLeases, downloads: downloads?.playbackFiles,
+            nowPlayingCovers: NowPlayingCoverLoader(pipeline: images.pipeline).provider)
         self.playback = playback
         self.player = playback.player
         self.downloads = downloads
@@ -176,10 +180,7 @@ final class AppEnvironment {
             self.realtime = nil
         }
 
-        // Images (#182).
-        let images = ImageServices(
-            accounts: accounts, sweepsRemovedConnections: dataStack?.resolvedLocation == .appGroup, covers: covers,
-            downloadedCovers: downloads?.covers)
+        // Images (#182), registered here; made before playback, whose Now Playing artwork loads from them.
         lifecycle.register(images.participant, stage: .connect)
         self.images = images
 
