@@ -13,14 +13,8 @@ repository (see [LICENSE](../LICENSE)).
 
 ## Mark
 
-An open book with headphones and a few sound-wave strokes, drawn in a Japanese ink-wash
-(sumi-e / woodblock) style shared with the maintainer's other apps. The icon is a flat 1024 × 1024 raster set with three variants:
-
-| Variant | Background |
-| --- | --- |
-| Light | parchment `#E8D5B7` |
-| Dark | dark brown `#453316` |
-| Tinted | black, light-gray linework |
+The default app icon is Shelf. Enso and Pages are available as alternate icons on
+iOS and iPadOS. Each set includes light, dark and tinted iOS variants and macOS sizes.
 
 ## Colors
 
@@ -28,7 +22,7 @@ An open book with headphones and a few sound-wave strokes, drawn in a Japanese i
 | --- | --- | --- |
 | `AccentColor` | `#0E7C86` | `#4FC3CC` |
 
-The accent stays teal on purpose so controls remain distinct from the parchment icon. The
+The accent stays teal on purpose so controls remain distinct from the icon. The
 in-app `Logo` template image (a sound-wave over book pages) is a separate monochrome mark
 and intentionally does not copy the icon artwork.
 
@@ -36,14 +30,18 @@ and intentionally does not copy the icon artwork.
 
 | Path | What it is |
 | --- | --- |
-| `Audiobookshelf/Assets.xcassets/AppIcon.appiconset` | `AppIcon-1024.png`, `-dark.png`, `-tinted.png` for iOS, plus `icon_*.png` sizes for macOS |
+| `Audiobookshelf/Assets.xcassets/AppIcon.appiconset` | Shelf: 1024 px light, dark and tinted iOS images plus macOS sizes |
+| `Audiobookshelf/Assets.xcassets/AppIcon-Enso.appiconset` | Enso alternate icon set |
+| `Audiobookshelf/Assets.xcassets/AppIcon-Pages.appiconset` | Pages alternate icon set |
 | `Audiobookshelf/Assets.xcassets/AccentColor.colorset` | Global accent color (`ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME`) |
 | `Audiobookshelf/Assets.xcassets/Logo.imageset/Logo.svg` | Monochrome template logo for the UI, for example `Image("Logo")` |
 
-The app target sets `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`.
+The app target sets `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon` and
+`ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = AppIcon-Enso AppIcon-Pages`.
+macOS uses the default icon; its Settings has no alternate-icon picker.
 
 ## Editing
 
-Replace the three 1024 × 1024 PNGs and regenerate the macOS sizes from
-`AppIcon-1024.png` with `sips -z <px> <px>`. Keep the flat background colors above so
-the icon stays consistent with the owner's other apps.
+For each icon set, replace the three 1024 × 1024 PNGs and regenerate its macOS
+sizes from `AppIcon-1024.png` with `sips -z <px> <px>`. Keep each set’s
+`Contents.json` and asset names in sync with its images and build settings.

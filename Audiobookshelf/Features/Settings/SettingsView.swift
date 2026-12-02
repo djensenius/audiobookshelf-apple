@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The Settings screen, a port of `pages/settings.vue`: display, playback, sleep timer,
 /// data and language settings. On iOS it is pushed from the app; on macOS it is the
-/// `Settings` scene. Every control writes to ``AppSettings``, so changes apply live.
+/// `Settings` scene. Most controls write to ``AppSettings``, so changes apply live.
 /// Where each legacy setting went is in `docs/settings.md`.
 struct SettingsView: View {
     @State private var viewModel: SettingsViewModel

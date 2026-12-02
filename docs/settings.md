@@ -4,12 +4,15 @@ The Settings screen (`Audiobookshelf/Features/Settings/`, issue #91) ports the l
 `pages/settings.vue`. Most controls bind directly to `AppSettings` (ABSCore, App Group
 `UserDefaults`); `SettingsViewModel` (ABSAppModel) handles only the derived ones (the
 inverted bookshelf toggle, length presets and custom minutes, auto sleep times as dates).
-Either way every change is written to `AppSettings` and applies live in every scene, the
+These changes are written to `AppSettings` and apply live in every scene, the
 CarPlay scene and extensions. On iOS the screen is pushed from the app; on macOS it is the
 app's `Settings` scene.
 
 Legacy played a haptic each time any setting was saved. The new screen plays one only when
 the haptic feedback setting itself changes, so the user feels the strength they picked.
+
+On iOS and iPadOS, Display includes an App Icon picker when the system supports
+alternate icons. The system stores the selection; macOS uses the default Shelf icon.
 
 **Mac exception:** the Settings window keeps the native grouped form. The themed screen
 and row backgrounds are iOS only, so the Black theme looks like Dark there.
