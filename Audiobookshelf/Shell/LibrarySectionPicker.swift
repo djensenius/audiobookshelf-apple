@@ -23,12 +23,43 @@ struct LibrarySectionToolbar: ToolbarContent {
             isCompact: horizontalSizeClass == .compact, showsSection: router.librarySection != nil,
             hasSections: !router.visibleSections.isEmpty, tabBarPlacement: tabBarPlacement)
         {
-            ToolbarItem(placement: .navigation) {
-                LibrarySectionPicker(router: router)
-            }
-            .visibilityPriority(Self.visibilityPriority)
+            #if os(iOS)
+                if #available(iOS 27.1, *) {
+                    VerticalBarAwareItem(router: router)
+                } else {
+                    Self.item(router)
+                }
+            #else
+                Self.item(router)
+            #endif
         }
     }
+
+    private static func item(_ router: Router) -> some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            LibrarySectionPicker(router: router)
+        }
+        .visibilityPriority(visibilityPriority)
+    }
+
+    #if os(iOS)
+        /// From iOS 27.1, in a vertical bar the menu prefers the bar: raising its priority doesn't change a
+        /// menu's default horizontal axis, so it would otherwise still overflow (as the sort menu would,
+        /// ``LibraryToolbar``). Otherwise the usual item.
+        @available(iOS 27.1, *)
+        private struct VerticalBarAwareItem: ToolbarContent {
+            let router: Router
+            @Environment(\.toolbarVerticalEdge) private var verticalEdge
+
+            var body: some ToolbarContent {
+                if verticalEdge != nil {
+                    LibrarySectionToolbar.item(router).axisBehavior(.verticalPreferred)
+                } else {
+                    LibrarySectionToolbar.item(router)
+                }
+            }
+        }
+    #endif
 
     /// The menu's toolbar priority: the Library screen's filter and sort's (`LibraryToolbar`).
     static let visibilityPriority = ToolbarItemVisibilityPriority.high
@@ -36,14 +67,19 @@ struct LibrarySectionToolbar: ToolbarContent {
     /// Whether the Library root shows the menu. Never without a section to choose. Otherwise in compact width; while
     /// a section is shown, in any width (``Router/normalize(isCompact:)`` moves nothing back, so the menu returns to
     /// the grid); and where the tab bar isn't the sidebar, which lists the sections itself (regular width with the
-    /// sidebar closed). A `nil` placement, with no tab bar to read, counts as the sidebar, as on a Mac.
+    /// sidebar closed). That's iOS only: a Mac's sidebar is always on screen, and a `nil` placement, with no tab bar to read, counts as the sidebar.
     static func isShown(
         isCompact: Bool, showsSection: Bool, hasSections: Bool, tabBarPlacement: TabBarPlacement?
     ) -> Bool {
         guard hasSections else { return false }
         if isCompact || showsSection { return true }
-        guard let tabBarPlacement else { return false }
-        return tabBarPlacement != .sidebar
+        #if os(iOS)
+            guard let tabBarPlacement else { return false }
+            return tabBarPlacement != .sidebar
+        #else
+            // `TabBarPlacement.sidebar` is unavailable on macOS, whose sidebar is always on screen.
+            return false
+        #endif
     }
 }
 
