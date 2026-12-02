@@ -18,6 +18,9 @@ struct DisplaySettingsSection: View {
             SettingPicker(
                 titleKey: "LabelTheme", options: AppTheme.allCases, label: \.settingsLabel, selection: $settings.theme)
             #if os(iOS)
+                if UIApplication.shared.supportsAlternateIcons {
+                    AppIconPicker()
+                }
                 if HapticsSupport.isAvailable {
                     SettingPicker(
                         titleKey: "LabelHapticFeedback", options: HapticFeedback.allCases, label: \.settingsLabel,
@@ -30,6 +33,36 @@ struct DisplaySettingsSection: View {
         }
     }
 }
+
+#if os(iOS)
+    private struct AppIconPicker: View {
+        @State private var model = AppIconPickerModel(alternateIconName: UIApplication.shared.alternateIconName) {
+            try await UIApplication.shared.setAlternateIconName($0)
+        }
+
+        var body: some View {
+            SettingPicker(
+                titleKey: "LabelAppIcon", options: AppIconChoice.allCases, label: \.settingsLabel,
+                selection: Binding(
+                    get: { model.selection },
+                    set: { choice in Task { await model.select(choice) } }
+                )
+            )
+            .disabled(model.isChanging)
+            .onAppear { model.refresh(alternateIconName: UIApplication.shared.alternateIconName) }
+        }
+    }
+
+    private extension AppIconChoice {
+        var settingsLabel: String {
+            switch self {
+            case .default: L10n.string("LabelAppIconDefault")
+            case .enso: L10n.string("LabelAppIconEnso")
+            case .pages: L10n.string("LabelAppIconPages")
+            }
+        }
+    }
+#endif
 
 /// Jump intervals, auto-rewind, mp3 index seeking and seeking from system media controls.
 struct PlaybackSettingsSection: View {

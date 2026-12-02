@@ -90,6 +90,7 @@
       ],
       "build-settings": {
         "ABS_MACOS_ENTITLEMENTS": "Audiobookshelf/Audiobookshelf.entitlements",
+        "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "AppIcon-Enso AppIcon-Pages",
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": "Audiobookshelf/Audiobookshelf-iOS.entitlements",
