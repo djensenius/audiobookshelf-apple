@@ -20,7 +20,7 @@ code behind it.
 | Status | Meaning |
 | --- | --- |
 | Done | The feature is reachable and its implementation issue is closed; an umbrella issue may remain open for another acceptance item. |
-| In progress (#N) | The user-facing feature is incomplete or not wired into the app. |
+| In progress (#N or issue needed) | The user-facing feature is incomplete or not wired into the app. |
 | Not started (#N) | An open issue tracks it and the user-facing part has no code yet. |
 | Needs acceptance (#N) | The feature is implemented and reachable, but its issue remains open for device, server or maintainer acceptance. |
 | Dropped | Not carried over, for the stated reason. |
@@ -135,7 +135,7 @@ open or the app doesn't wire it in yet.
 | --- | --- | --- | --- | --- |
 | Compact (mini) player | `MiniPlayerView` | #183 (closed) | Done | |
 | Expanded player | `NowPlayingView`, `PlayerSlot` | #183 (closed) | Done | |
-| Alternate view | `SettingsView` | #91 (closed) | Done | A bookshelf card setting (`enableAltView`); see Settings. |
+| Alternate view | `SettingsView` | #91 (closed); issue needed | In progress (issue needed) | `enableAltView` is stored and exposed in Settings, but shelf and card rendering do not read it. |
 | Transport, seek | ABSUI `TransportControls`, `PlaybackCoordinator` | #183 (closed) | Done | |
 | Chapters | `ChaptersSheet` | #183 (closed) | Done | |
 | Chapter-track mode | `NowPlayingView` toggle | #183 (closed) | Done | |
@@ -170,7 +170,7 @@ The settings mapping is in [Settings](settings.md); this table records status.
 | Legacy | Native | Tracking | Status | Notes |
 | --- | --- | --- | --- | --- |
 | Defaults | `AppSettings.Default` | #91 (closed) | Done | Matches the inventory, except that the theme follows the system. |
-| Display: alternate view, haptics, theme | `SettingsView` | #91 (closed) | Done | |
+| Display: alternate view, haptics, theme | `SettingsView` | #91 (closed); issue needed | In progress (issue needed) | Haptics and theme are implemented; the alternate view setting is not wired to shelf or card rendering. |
 | App icon (native addition) | `AppIconPickerModel`, `AppIconPicker` | #728 (closed), PR #733 | Done | Shelf is the default; Enso and Pages are alternates on iOS. |
 | Display: orientation lock | — | — | Dropped | The system controls orientation ([ADR 0004](adr/0004-navigation.md), [Settings](settings.md)). |
 | Display: language | — | — | Dropped | Replaced by the system per-app language ([Settings](settings.md)). |
@@ -221,8 +221,10 @@ features, so it has no rows here.
 ## Remaining gaps
 
 The following rows are not complete or accepted. Open issues are snapshots; the
-owner sign-off remains separate from code completion.
+owner sign-off remains separate from code completion. #111 is closed, but the
+owner regression pass and sign-off are still outstanding.
 
+- Alternate bookshelf view: `enableAltView` is not wired to shelf or card rendering; needs an issue.
 - Shell, bookshelf navigation, library picker, player shell and app lifecycle: #44; manual checks #210.
 - Library positive podcast-language filter: #263, blocked by server behavior.
 - Book detail metadata and Play acceptance: #66; manual checks #210.
