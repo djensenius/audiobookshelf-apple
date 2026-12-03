@@ -500,15 +500,26 @@ import Testing
     /// released: after a 503 it begins once the backoff has passed (`earliestBeginDate`), as
     /// nothing waits in a process iOS can suspend; after a 401 it begins at once. A relaunch
     /// adopts it like any other transfer.
-    @Test(arguments: [503, 401])
-    func backgroundRetryIsCreatedBeforeTheWakeEnds(status: Int) async throws {
+    @Test(arguments: [(503, false), (401, false), (401, true)])
+    func backgroundRetryIsCreatedBeforeTheWakeEnds(status: Int, delayRetryRequest: Bool) async throws {
         let gate = StubGate()
         let never = StubGate()
-        let harness = try await DownloadHarness {
+        let held = StubGate()
+        defer { held.open() }
+        let (retryStarted, signalRetryStarted) = AsyncStream<Void>.makeStream()
+        let harness = try await DownloadHarness(beforeRequest: { request in
+            if delayRetryRequest, request.authorization == "Bearer token-2" {
+                signalRetryStarted.yield()
+                return held
+            }
+            return nil
+        }) {
+            // The new session stands in for the surviving task; it must succeed even if its
+            // request reaches the stub before the old session's replacement.
+            if $0.value(forHTTPHeaderField: "X-Test-Relaunch") == "true" { return .status(200) }
             switch $0.stubCount {
-            case 1: .status(status, gate: gate)
-            case 2: .status(200, gate: never)
-            default: .status(200)
+            case 1: return .status(status, gate: gate)
+            default: return .status(200, gate: never)
             }
         }
         let partID = UUID()
@@ -543,17 +554,29 @@ import Testing
         #expect(part.taskIdentifier == task.taskIdentifier)
         #expect(harness.credentials.calls.count == 2)
 
+        if delayRetryRequest {
+            _ = await retryStarted.first { _ in true }
+            #expect(harness.requests.count == 1)
+        }
         // What the next launch finds: the transfer, running in the session.
         let base = harness.base
         let relaunched = harness.makeEngine(
             registry: DownloadEngineRegistry(),
             prepare: { stub in
                 let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
-                stub.leaveTask(URLRequest(url: url), description: partID.uuidString)
+                var request = URLRequest(url: url)
+                request.setValue("true", forHTTPHeaderField: "X-Test-Relaunch")
+                stub.leaveTask(request, description: partID.uuidString)
             })
         #expect(await relaunched.activate())
         #expect(await relaunched.nextRecordComplete() != nil)
         #expect(harness.credentials.calls.count == 2)
+        held.open()
+        await harness.waitForRequests(3)
+        if delayRetryRequest {
+            #expect(harness.requests[1].value(forHTTPHeaderField: "X-Test-Relaunch") == "true")
+            #expect(harness.requests[2].authorization == "Bearer token-2")
+        }
         #expect(harness.requests.count == 3)
     }
 
