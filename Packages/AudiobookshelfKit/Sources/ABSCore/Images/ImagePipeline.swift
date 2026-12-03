@@ -177,6 +177,11 @@ public actor ImagePipeline {
         await fileStore.exemptFromEviction(keys)
     }
 
+    /// Exempts persisted widget locators without needing their original external URLs (#729).
+    public func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) async {
+        await fileStore.exemptLocatorsFromEviction(locators)
+    }
+
     /// Evicts memory LRU entries until it holds at most `fraction` of the cap: 0 on a memory
     /// warning, 0.25 when entering the background on iOS, 0.5 on a macOS pressure warning.
     public func trimMemory(toFraction fraction: Double) {

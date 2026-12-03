@@ -62,6 +62,7 @@ final class ImageServices {
     ///   which load with no network; `nil` without a download stack.
     init(
         accounts: AccountManager?,
+        widgetCover: CoverLocator? = nil,
         sweepsRemovedConnections: Bool = false,
         covers: CoverSource = .app,
         downloadedCovers: (any DownloadedCoverLookup)? = nil,
@@ -71,7 +72,8 @@ final class ImageServices {
         let limits = Self.limits
         let online = self.online
         let fileStore = CoverFileStore(
-            directory: covers.directory ?? CoverFileStore.defaultDirectory(), limit: limits.diskBytes)
+            directory: covers.directory ?? CoverFileStore.defaultDirectory(), limit: limits.diskBytes,
+            exemptLocators: Set(widgetCover.map { [$0] } ?? []))
         self.fileStore = fileStore
         self.sweepsRemovedConnections = sweepsRemovedConnections
         self.downloadedCovers = downloadedCovers

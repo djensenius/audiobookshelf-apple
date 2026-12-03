@@ -36,7 +36,10 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     private let pipeline: ImagePipeline?
     private var coverTask: Task<Void, Never>?
     private var preparingCover: ImageKey?
-    private var preparedCover: ImageKey?
+    private var preparedCover: (key: ImageKey, url: URL)?
+    private var failedCover: (key: ImageKey, at: Date)?
+    /// Exemption changes must reach the store in snapshot order (#729).
+    private var exemptionTask: Task<Void, Never>?
     private let now: () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// The running session's connection; `nil` when none runs.
@@ -49,6 +52,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     private var lastWrite: Date?
     /// A throttled position, written when ``minimumInterval`` has passed.
     private var pending: WidgetSnapshot?
+    private var pendingCoverKey: ImageKey?
     private var trailing: Task<Void, Never>?
     private var following: Task<Void, Never>?
     private var removals: Task<Void, Never>?
@@ -75,6 +79,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         self.now = now
         self.sleep = sleep
         written = fileURL.flatMap(WidgetSnapshot.read(from:))
+        if let cover = written?.cover { setExemption(cover) }
     }
 
     isolated deinit {
@@ -101,6 +106,8 @@ public final class WidgetSnapshotWriter: SessionParticipant {
             let wait = minimumInterval - now().timeIntervalSince(lastWrite)
             if wait > 0 {
                 pending = snapshot
+                pendingCoverKey = coverKey
+                prepareCover(coverKey)
                 if trailing == nil { scheduleTrailingWrite(after: wait) }
                 return
             }
@@ -115,7 +122,8 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         coverTask = nil
         preparingCover = nil
         preparedCover = nil
-        if let pipeline { Task { await pipeline.exemptFromEviction([]) } }
+        failedCover = nil
+        setExemption(nil)
         if let fileURL {
             try? FileManager.default.removeItem(at: fileURL)
         }
@@ -218,7 +226,9 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     /// Nothing is pending after ``sessionWillEnd(_:)``, so a late flush writes nothing.
     public func flush() async {
         guard let pending, pending.serverID == connectionID else { return }
+        let key = pendingCoverKey
         write(pending)
+        prepareCover(key)
     }
 
     public func sessionWillEnd(_ reason: SessionEndReason) async {
@@ -245,10 +255,22 @@ public final class WidgetSnapshotWriter: SessionParticipant {
                 return
             }
         }
+        if written?.cover != snapshot.cover { setExemption(snapshot.cover) }
         written = snapshot
         lastWrite = now()
         cancelTrailingWrite()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
+    }
+
+    /// Changes are serialized, including clearing, so a cancelled older fetch cannot restore an
+    /// obsolete exemption after a newer snapshot (#729).
+    private func setExemption(_ locator: CoverLocator?) {
+        guard let pipeline, fileURL != nil else { return }
+        let previous = exemptionTask
+        exemptionTask = Task {
+            await previous?.value
+            await pipeline.exemptLocatorsFromEviction(Set(locator.map { [$0] } ?? []))
+        }
     }
 
     /// The locator omits external URLs, so use the player's full key for the fetch (#729).
@@ -262,22 +284,35 @@ public final class WidgetSnapshotWriter: SessionParticipant {
             coverTask = nil
             preparingCover = nil
             preparedCover = nil
-            Task { await pipeline.exemptFromEviction([]) }
+            failedCover = nil
             return
         }
-        guard key != preparingCover, key != preparedCover else { return }
+        guard key != preparingCover else { return }
+        if let preparedCover, preparedCover.key == key,
+            FileManager.default.fileExists(atPath: preparedCover.url.path)
+        {
+            return
+        }
+        // Retry an offline or failed fetch on a later update, at most once every 30 seconds.
+        if let failedCover, failedCover.key == key, now().timeIntervalSince(failedCover.at) < 30 { return }
         coverTask?.cancel()
         preparingCover = key
         preparedCover = nil
+        let exemption = exemptionTask
         coverTask = Task { [weak self] in
-            await pipeline.exemptFromEviction([key])
+            await exemption?.value
             guard !Task.isCancelled else { return }
-            let ready = (try? await pipeline.ensureCoverFile(for: key)) != nil
+            let url = try? await pipeline.ensureCoverFile(for: key)
             guard !Task.isCancelled, let self else { return }
             self.coverTask = nil
             self.preparingCover = nil
-            guard ready, self.written?.cover == CoverLocator(key) else { return }
-            self.preparedCover = key
+            guard self.written?.cover == CoverLocator(key) else { return }
+            guard let url else {
+                self.failedCover = (key, self.now())
+                return
+            }
+            self.failedCover = nil
+            self.preparedCover = (key, url)
             self.reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
         }
     }
@@ -288,7 +323,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
             do { try await sleep(wait) } catch { return }
             guard !Task.isCancelled, let self else { return }
             self.trailing = nil
-            if let pending = self.pending { self.update(pending) }
+            if let pending = self.pending { self.update(pending, coverKey: self.pendingCoverKey) }
         }
     }
 
@@ -296,6 +331,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         trailing?.cancel()
         trailing = nil
         pending = nil
+        pendingCoverKey = nil
     }
 
     /// Whether `new` differs from `old` only in its position.

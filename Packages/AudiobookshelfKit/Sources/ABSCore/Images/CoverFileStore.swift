@@ -169,18 +169,23 @@ public actor CoverFileStore {
 
     static let extensions = ["webp", "jpg", "png", "heic", "gif", "img"]
 
-    public init(directory: URL, limit: Int, now: @escaping @Sendable () -> Date = Date.init) {
-        self.init(directory: directory, limit: limit, now: now, listingHook: nil)
+    public init(
+        directory: URL, limit: Int, exemptLocators: Set<CoverLocator> = [],
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.init(directory: directory, limit: limit, now: now, listingHook: nil, exemptLocators: exemptLocators)
     }
 
     init(
         directory: URL, limit: Int, now: @escaping @Sendable () -> Date, listingHook: (@Sendable () -> Void)?,
         deletionHook: (@Sendable () -> Void)? = nil, insertHook: (@Sendable () async -> Void)? = nil,
+        exemptLocators: Set<CoverLocator> = [],
         leaseTimeout: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }
     ) {
         self.directory = directory
         root = directory.standardizedFileURL.path
         self.limit = limit
+        exemptStems = Set(exemptLocators.map { "\($0.serverID.uuidString)/\($0.fileStem)" })
         self.now = now
         self.listingHook = listingHook
         self.deletionHook = deletionHook
@@ -264,7 +269,12 @@ public actor CoverFileStore {
     /// read from here (ADR 0005, "Widgets"). They still count towards the cap, and are still
     /// deleted with their server, replaced by a newer write, or discarded if damaged.
     public func exemptFromEviction(_ keys: Set<ImageKey>) {
-        exemptStems = Set(keys.map { "\($0.serverID.uuidString)/\($0.fileStem)" })
+        exemptLocatorsFromEviction(Set(keys.map(CoverLocator.init)))
+    }
+
+    /// Exempts persisted widget locators, including those whose external URLs are unavailable (#729).
+    public func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) {
+        exemptStems = Set(locators.map { "\($0.serverID.uuidString)/\($0.fileStem)" })
     }
 
     /// The current generation of `serverID`'s folder; pass it to ``insert(moving:for:pathExtension:generation:)``.

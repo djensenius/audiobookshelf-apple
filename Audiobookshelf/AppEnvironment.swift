@@ -157,7 +157,10 @@ final class AppEnvironment {
         }
         self.library = library
         let images = ImageServices(
-            accounts: accounts, sweepsRemovedConnections: dataStack?.resolvedLocation == .appGroup, covers: covers,
+            accounts: accounts,
+            widgetCover: storeLocation == .appGroup
+                ? WidgetSnapshot.defaultFileURL().flatMap(WidgetSnapshot.read(from:))?.cover : nil,
+            sweepsRemovedConnections: dataStack?.resolvedLocation == .appGroup, covers: covers,
             downloadedCovers: downloads?.covers)
         let playback = AppPlayback.make(
             writer: localProgress, accounts: accounts, lifecycle: lifecycle, settings: settings,
