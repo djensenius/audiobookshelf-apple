@@ -173,7 +173,7 @@ Cons:
 
 ## Decision
 
-1. **Minimum server version: 2.26.0.** **Provisional: pending owner (@djensenius) sign-off, tracked in #48.** Implementation proceeds against 2.26.0, because lowering the floor later only adds code paths; it removes none. The rest of this ADR (the streaming and auth design) is Accepted. 2.26.0 includes:
+1. **Minimum server version: 2.26.0.** The owner approved this floor in #48. The streaming and auth design is also accepted. 2.26.0 includes:
    - the public session track route (≥ 2.22.0)
    - unauthenticated HLS (≥ 2.22.0)
    - JWT access and refresh tokens (≥ 2.26.0), which the auth design relies on
@@ -412,8 +412,8 @@ Cons:
 - **Old servers are refused. This is a deliberate compatibility break with the legacy app.**
   - **Who:** users on servers below 2.26.0. The legacy app still supports them with the old non-expiring token and only a soft warning.
   - **What they see:** a blocking "This server runs Audiobookshelf X. Version 2.26.0 or newer is required." message at sign-in, with upgrade guidance.
-  - **What they must do:** upgrade the server (2.26.0 shipped 2025-07-12; the latest release is v2.38.0, 2026-11-17).
-  - **Not yet settled:** the floor is provisional until the owner signs off (#48).
+  - **What they must do:** upgrade the server (2.26.0 shipped 2025-07-12; v2.38.0, released 2026-11-17, was the latest server release checked in #723).
+  - **Version terminology:** v3 refers to a web-client rewrite and Docker tag on the 2.x server, not a server v3 API (#723).
 - **New failure mode.** Expired access tokens can no longer cause mid-playback 401s from Audiobookshelf, because streaming URLs carry no user access token. (Before 2.29.0, HLS segment URIs carry the legacy, non-expiring token; see #662.) Losing the session (restart, 36-hour idle, same-device takeover) is now the main failure mode. The engine handles it with the bounded recovery in Decision 3, so the engine carries more state: the saved position, the per-session listening deltas, and a persisted sync queue.
 - **Session ids are capabilities.** Never log full track URLs, HLS playlist or segment URIs, or the URIs in an `AVPlayerItem`'s access and error logs at info level. Before 2.29.0 the segment URIs also carry the user's legacy token (#662).
 - **Header-gated proxies.** Users get direct play through a resource loader that we must maintain and test, but no transcode. This is a documented limitation, and still better than the legacy app, whose streaming ignored custom headers entirely.
@@ -423,11 +423,9 @@ Cons:
 ## Validation
 
 **Acceptance.**
-- **Accepted:** the streaming and auth design (decisions 2–8).
-- **Provisional:** the minimum server version (decision 1, 2.26.0), pending the owner's (@djensenius) sign-off, tracked in #48. Issue #48 requires that sign-off, and coordinator approval does not replace it.
-- **Meanwhile:** implementation targets 2.26.0. If the owner chooses a lower floor, a follow-up ADR adds the older code paths (`?token=` streaming, the old non-expiring token); nothing built against 2.26.0 has to be removed.
+- **Accepted:** the streaming and auth design (decisions 2–8) and the minimum server version (decision 1, 2.26.0), approved by the owner in #48.
 
-**Device validation is performed in #49 (P2-03).** It is part of that issue's acceptance criteria. The matrix below is the expected behaviour, derived from the server source. #49 records the observed results on a physical iPhone (iOS 27) and a Mac (macOS 27) against real servers. For each cell, #49 checks:
+**Device validation remains manual in #210.** The matrix below is the expected behaviour, derived from the server source. For each cell, the device checks cover:
   - start
   - seek ±1 h
   - seek into an unbuffered range
@@ -443,7 +441,7 @@ Cons:
 | ≥ 2.28.0 (test on 2.38.0) | as above | as above | as above | as above |
 | Any ≥ 2.26.0 behind a custom-header proxy | Direct play via resource loader | Direct play via resource loader | Error (needs transcode) | Direct play via resource loader |
 
-**Server side observed.** `StreamingFormatContractTests` ([server contracts](../testing/server-contracts.md#streaming-formats)) checks the server's half of this matrix against real 2.26.0, 2.37.2 and 2.38.0 servers, using the app's play request as built on the macOS test host: the play method, track order, `Content-Type` and `206` ranges for direct play, and for Opus and a forced m4b transcode, a playlist and first segment fetched without `Authorization`. The results match this matrix. One thing differs from "relative segment URIs `output-N.ts`" above: every release before 2.29.0 adds `?token=` with the user's legacy, non-expiring token to every segment URI (removed upstream by `2cc6e56b`, "remove token from hls url", 2025-08-19). The suite observes this on 2.26.0, and 2.37.2 and 2.38.0 don't add it. The device checks and the proxy row are still manual (#49). Recorded for the owner's sign-off (#48, #662); decision 1 stays provisional.
+**Server side observed.** `StreamingFormatContractTests` ([server contracts](../testing/server-contracts.md#streaming-formats)) checks the server's half of this matrix against real 2.26.0, 2.37.2 and 2.38.0 servers, using the app's play request as built on the macOS test host: the play method, track order, `Content-Type` and `206` ranges for direct play, and for Opus and a forced m4b transcode, a playlist and first segment fetched without `Authorization`. The results match this matrix. One thing differs from "relative segment URIs `output-N.ts`" above: every release before 2.29.0 adds `?token=` with the user's legacy, non-expiring token to every segment URI (removed upstream by `2cc6e56b`, "remove token from hls url", 2025-08-19). The suite observes this on 2.26.0, and 2.37.2 and 2.38.0 don't add it. Device checks and the proxy row remain manual (#210); the HLS segment-token question remains open (#662).
 
 **Logs and exports (#662).** Whatever #662 decides, the app keeps tokens in stream URLs out of its logs and exports. The app never reads segment URIs itself: `AVPlayer` fetches the playlist, and `PlaybackFailure` keeps an error log entry's domain, status and comment but not its `uri`. `PlayableTrack` descriptions drop the query. `PlaybackFailure` passes AVFoundation's error text through `Log.redact` before the engine logs it publicly. The Logs screen and `audiobookshelf-logs.txt` read through `LogExporter`, whose `Redactor` replaces `token`, `access_token` and `refresh_token` query values, any JWT, and the string values of JSON credential keys (`token`, `accessToken`, `refreshToken`, `apiKey`, their snake_case forms, `password`, `secret`), also when an error's description escapes that JSON again, with `<redacted>`. `RedactorTests`, `LogExporterTests`, `PlaybackFailureTests` and `TrackURLResolverTests` cover an HLS segment URL and the direct-play `?token=` fallback URL. This doesn't choose an option for #662.
 
