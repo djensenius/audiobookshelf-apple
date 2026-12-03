@@ -35,9 +35,11 @@ private final class SwitchableWidgetCovers: DownloadedCoverLookup, Sendable {
 @MainActor
 private final class FakeReloader: WidgetTimelineReloading {
     private(set) var kinds: [String] = []
+    var onReload: (() -> Void)?
 
     func reloadTimelines(ofKind kind: String) {
         kinds.append(kind)
+        onReload?()
     }
 }
 
@@ -548,12 +550,11 @@ private func context(_ server: UUID) -> SessionContext {
         first.cover = CoverLocator(key)
         writer.update(first, coverKey: key)
         #expect(await eventually { covers.requests == 1 })
-        // Let the offline failure finish; position ticks cannot cause an unbounded retry loop.
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await eventually { sleeper.sleeping == 1 })
         var moved = first
         moved.currentTime = 20
         writer.update(moved, coverKey: key)
-        #expect(await eventually { sleeper.sleeping == 1 })
+        #expect(await eventually { sleeper.sleeping == 2 })
         #expect(covers.requests == 1)
 
         covers.makeAvailable()
@@ -562,6 +563,87 @@ private func context(_ server: UUID) -> SessionContext {
         #expect(await eventually { self.onDisk == moved && self.reloader.kinds.count == 3 })
         #expect(covers.requests == 2)
         #expect(CoverFileStore.cachedFile(for: CoverLocator(key), in: images) != nil)
+    }
+
+    @Test func pausedCoverRetriesWithoutPlayerUpdates() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let covers = SwitchableWidgetCovers(file: try makeCover())
+        let images = directory.appending(path: "Images")
+        let pipeline = ImagePipeline(
+            limits: .iPhone, fileStore: CoverFileStore(directory: images, limit: 1_000_000),
+            downloadedCovers: covers, isOnline: { false })
+        let sleeper = self.sleeper
+        let writer = WidgetSnapshotWriter(
+            fileURL: file, reloader: reloader, pipeline: pipeline, sleep: { try await sleeper.sleep($0) })
+        await writer.sessionDidStart(context(serverA))
+        let key = ImageKey(serverID: serverA, kind: .itemCover, entityID: "li_1", updatedAt: 7, bucket: .small)
+        writer.update(snapshot(playing: false), coverKey: key)
+        #expect(await eventually { sleeper.sleeping == 1 })
+        #expect(sleeper.waits == [30])
+        sleeper.wake()
+        #expect(await eventually { sleeper.waits.count == 2 && sleeper.sleeping == 1 })
+        #expect(sleeper.waits == [30, 60])
+        covers.makeAvailable()
+        sleeper.wake()
+        #expect(await eventually { self.reloader.kinds.count == 2 })
+        #expect(covers.requests == 3)
+        #expect(CoverFileStore.cachedFile(for: CoverLocator(key), in: images) != nil)
+    }
+
+    @Test func changingItemAndClearingCancelCoverRetries() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let covers = SwitchableWidgetCovers(file: try makeCover())
+        let pipeline = ImagePipeline(
+            limits: .iPhone,
+            fileStore: CoverFileStore(directory: directory.appending(path: "Images"), limit: 1_000_000),
+            downloadedCovers: covers, isOnline: { false })
+        let sleeper = self.sleeper
+        let writer = WidgetSnapshotWriter(
+            fileURL: file, reloader: reloader, pipeline: pipeline, sleep: { try await sleeper.sleep($0) })
+        await writer.sessionDidStart(context(serverA))
+        let a = ImageKey(serverID: serverA, kind: .itemCover, entityID: "li_1", updatedAt: 7, bucket: .small)
+        let b = ImageKey(serverID: serverA, kind: .itemCover, entityID: "li_2", updatedAt: 7, bucket: .small)
+        writer.update(snapshot(playing: false), coverKey: a)
+        #expect(await eventually { sleeper.sleeping == 1 })
+        writer.update(snapshot(item: "li_2", playing: false), coverKey: b)
+        #expect(await eventually { covers.requests == 2 && sleeper.sleeping == 1 })
+        writer.clear()
+        #expect(await eventually { sleeper.sleeping == 0 })
+        sleeper.wake()
+        for _ in 0..<100 { await Task.yield() }
+        #expect(covers.requests == 2)
+        #expect(onDisk == nil)
+    }
+
+    /// Run eviction at publication while the main actor cannot execute any queued tasks.
+    @Test func publishedCoverIsProtectedFromCompetingEviction() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let images = directory.appending(path: "Images")
+        let seed = ImagePipeline(
+            limits: .iPhone, fileStore: CoverFileStore(directory: images, limit: 1_000_000),
+            downloadedCovers: WidgetTestCovers(file: try makeCover()), isOnline: { false })
+        let a = ImageKey(serverID: serverA, kind: .itemCover, entityID: "li_1", updatedAt: 7, bucket: .small)
+        let b = ImageKey(serverID: serverA, kind: .itemCover, entityID: "li_2", updatedAt: 7, bucket: .small)
+        let aURL = try await seed.ensureCoverFile(for: a)
+        let bURL = try await seed.ensureCoverFile(for: b)
+        try snapshot().write(to: file)
+        let store = CoverFileStore(directory: images, limit: 1, exemptLocators: [CoverLocator(a)])
+        let pipeline = ImagePipeline(limits: .iPhone, fileStore: store, isOnline: { false })
+        let writer = WidgetSnapshotWriter(fileURL: file, reloader: reloader, pipeline: pipeline)
+        await writer.sessionDidStart(context(serverA))
+        reloader.onReload = {
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                await store.fullPass()
+                done.signal()
+            }
+            #expect(done.wait(timeout: .now() + 10) == .success)
+        }
+        writer.update(snapshot(item: "li_2"), coverKey: b)
+        reloader.onReload = nil
+        #expect(onDisk?.cover == CoverLocator(b))
+        #expect(!FileManager.default.fileExists(atPath: aURL.path))
+        #expect(FileManager.default.fileExists(atPath: bURL.path))
     }
 
     /// A file the OS purges is re-created on the next position tick (#729).

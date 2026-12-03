@@ -142,7 +142,7 @@ public actor CoverFileStore {
     /// once whenever it runs.
     private var folderMoves: [UUID: Int] = [:]
     /// The `<serverID>/<fileStem>` of every key passed to ``exemptFromEviction(_:)``.
-    private var exemptStems: Set<String> = []
+    private nonisolated let exemptStems: Mutex<Set<String>>
     /// The write each path holds, by lease key; absent (`0`) for files from an earlier launch.
     private var versions: [String: Int] = [:]
     private var nextVersion = 1
@@ -185,7 +185,7 @@ public actor CoverFileStore {
         self.directory = directory
         root = directory.standardizedFileURL.path
         self.limit = limit
-        exemptStems = Set(exemptLocators.map { "\($0.serverID.uuidString)/\($0.fileStem)" })
+        exemptStems = Mutex(Set(exemptLocators.map { "\($0.serverID.uuidString)/\($0.fileStem)" }))
         self.now = now
         self.listingHook = listingHook
         self.deletionHook = deletionHook
@@ -273,8 +273,8 @@ public actor CoverFileStore {
     }
 
     /// Exempts persisted widget locators, including those whose external URLs are unavailable (#729).
-    public func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) {
-        exemptStems = Set(locators.map { "\($0.serverID.uuidString)/\($0.fileStem)" })
+    public nonisolated func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) {
+        exemptStems.withLock { $0 = Set(locators.map { "\($0.serverID.uuidString)/\($0.fileStem)" }) }
     }
 
     /// The current generation of `serverID`'s folder; pass it to ``insert(moving:for:pathExtension:generation:)``.
@@ -450,10 +450,11 @@ public actor CoverFileStore {
             // Read after the listing, so leases taken while it ran are kept.
             let leased = leases.leasedPaths
             for file in files.sorted(by: { $0.modified < $1.modified }) where totalBytes > limit * 9 / 10 {
-                guard !leased.contains(file.key), !exemptStems.contains(Self.stem(ofLeaseKey: file.key)) else {
-                    continue
+                guard !leased.contains(file.key) else { continue }
+                // Serialize the exemption change with the actual deletion, not just its check.
+                exemptStems.withLock { stems in
+                    if !stems.contains(Self.stem(ofLeaseKey: file.key)) { remove(file) }
                 }
-                remove(file)
             }
         }
         // Folders a removal moved aside but was terminated before deleting. Last, so nothing

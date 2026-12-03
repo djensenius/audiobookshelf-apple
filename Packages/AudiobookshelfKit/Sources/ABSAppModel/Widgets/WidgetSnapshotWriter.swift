@@ -37,9 +37,6 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     private var coverTask: Task<Void, Never>?
     private var preparingCover: ImageKey?
     private var preparedCover: (key: ImageKey, url: URL)?
-    private var failedCover: (key: ImageKey, at: Date)?
-    /// Exemption changes must reach the store in snapshot order (#729).
-    private var exemptionTask: Task<Void, Never>?
     private let now: () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// The running session's connection; `nil` when none runs.
@@ -122,12 +119,11 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         coverTask = nil
         preparingCover = nil
         preparedCover = nil
-        failedCover = nil
-        setExemption(nil)
         if let fileURL {
             try? FileManager.default.removeItem(at: fileURL)
         }
         written = nil
+        setExemptions([])
         lastWrite = nil
         cancelTrailingWrite()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
@@ -246,45 +242,54 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     // MARK: - Writing
 
     private func write(_ snapshot: WidgetSnapshot) {
+        // Keep both covers protected until the new snapshot is on disk. A failed write keeps
+        // the old exemption; eviction and exemption changes are serialized by the store.
+        let oldCover = written?.cover
+        setExemptions(Set([oldCover, snapshot.cover].compactMap { $0 }))
         if let fileURL {
             do {
                 try snapshot.write(to: fileURL)
             } catch {
+                setExemptions(Set(oldCover.map { [$0] } ?? []))
                 let reason = Log.redact(String(describing: error))
                 Log.data.error("The widget snapshot couldn't be written: \(reason, privacy: .public)")
                 return
             }
         }
-        if written?.cover != snapshot.cover { setExemption(snapshot.cover) }
+        setExemption(snapshot.cover)
         written = snapshot
         lastWrite = now()
         cancelTrailingWrite()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
     }
 
-    /// Changes are serialized, including clearing, so a cancelled older fetch cannot restore an
-    /// obsolete exemption after a newer snapshot (#729).
     private func setExemption(_ locator: CoverLocator?) {
+        setExemptions(Set(locator.map { [$0] } ?? []))
+    }
+
+    private func setExemptions(_ locators: Set<CoverLocator>) {
         guard let pipeline, fileURL != nil else { return }
-        let previous = exemptionTask
-        exemptionTask = Task {
-            await previous?.value
-            await pipeline.exemptLocatorsFromEviction(Set(locator.map { [$0] } ?? []))
-        }
+        pipeline.exemptLocatorsFromEviction(locators)
     }
 
     /// The locator omits external URLs, so use the player's full key for the fetch (#729).
-    /// Reload once the file is ready without holding up snapshot and play-state updates.
+    /// Reload once the file is ready without holding up snapshot and play-state updates. Failures
+    /// retry with backoff even while paused. After success, an OS purge is unobservable here:
+    /// the next player update detects it, but a paused item without updates cannot.
     private func prepareCover(_ key: ImageKey?) {
         guard let pipeline, fileURL != nil else { return }
-        if key == nil, written?.cover != nil { return }
+        if key == nil, written?.cover != nil,
+            preparingCover.map(CoverLocator.init) == written?.cover
+                || preparedCover.map({ CoverLocator($0.key) }) == written?.cover
+        {
+            return
+        }
         let key = key?.with(bucket: .small)
         guard let key, written?.cover == CoverLocator(key) else {
             coverTask?.cancel()
             coverTask = nil
             preparingCover = nil
             preparedCover = nil
-            failedCover = nil
             return
         }
         guard key != preparingCover else { return }
@@ -293,27 +298,27 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         {
             return
         }
-        // Retry an offline or failed fetch on a later update, at most once every 30 seconds.
-        if let failedCover, failedCover.key == key, now().timeIntervalSince(failedCover.at) < 30 { return }
         coverTask?.cancel()
         preparingCover = key
         preparedCover = nil
-        let exemption = exemptionTask
+        let sleep = self.sleep
         coverTask = Task { [weak self] in
-            await exemption?.value
-            guard !Task.isCancelled else { return }
-            let url = try? await pipeline.ensureCoverFile(for: key)
-            guard !Task.isCancelled, let self else { return }
-            self.coverTask = nil
-            self.preparingCover = nil
-            guard self.written?.cover == CoverLocator(key) else { return }
-            guard let url else {
-                self.failedCover = (key, self.now())
-                return
+            // At most one attempt per five minutes after the initial exponential backoff.
+            var delay: TimeInterval = 30
+            while !Task.isCancelled {
+                let url = try? await pipeline.ensureCoverFile(for: key)
+                guard !Task.isCancelled, self?.written?.cover == CoverLocator(key) else { return }
+                if let url {
+                    guard let self else { return }
+                    self.coverTask = nil
+                    self.preparingCover = nil
+                    self.preparedCover = (key, url)
+                    self.reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
+                    return
+                }
+                do { try await sleep(delay) } catch { return }
+                delay = min(delay * 2, 300)
             }
-            self.failedCover = nil
-            self.preparedCover = (key, url)
-            self.reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
         }
     }
 

@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 /// affecting the others, and work is cancelled once nobody waits for it.
 public actor ImagePipeline {
     private let limits: ImageCacheLimits
-    private let fileStore: CoverFileStore
+    private nonisolated let fileStore: CoverFileStore
     private let downloadedCovers: (any DownloadedCoverLookup)?
     private let isOnline: @Sendable () -> Bool
     private let session: URLSession
@@ -178,8 +178,8 @@ public actor ImagePipeline {
     }
 
     /// Exempts persisted widget locators without needing their original external URLs (#729).
-    public func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) async {
-        await fileStore.exemptLocatorsFromEviction(locators)
+    public nonisolated func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) {
+        fileStore.exemptLocatorsFromEviction(locators)
     }
 
     /// Evicts memory LRU entries until it holds at most `fraction` of the cap: 0 on a memory
