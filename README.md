@@ -34,8 +34,8 @@ mise run lint          # ShellCheck, actionlint, swift format
 
 This repository started from
 [advplyr/audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app) and keeps
-its full history. The legacy Nuxt, Capacitor, and Android sources remain in the
-tree only as a porting reference and will be removed in a later phase. New
+its full history. The legacy Nuxt, Capacitor, and Android sources have been removed from the
+tree; they remain available in git history. New
 upstream changes are tracked and ported as described in
 [docs/upstream-sync.md](docs/upstream-sync.md).
 

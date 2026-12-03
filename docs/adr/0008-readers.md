@@ -12,13 +12,13 @@ format needs a rendering engine on iOS, iPadOS, iPhone Duo and **native macOS (n
 Catalyst)**. Reading position must sync with the Audiobookshelf web reader through
 `PATCH /api/me/progress/:id` using `{ ebookLocation, ebookProgress }`.
 
-The legacy app ([`components/readers/`](../../components/readers)) and the web client
+The legacy app ([`components/readers/`](https://github.com/djensenius/audiobookshelf-apple/tree/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers)) and the web client
 (`advplyr/audiobookshelf`, `client/components/readers/`, read on 2026-11-09, when v2.37.2 was the
 latest release; unchanged in v2.38.0) use the same readers:
 
 | Format | Legacy app and web client | `ebookLocation` written |
 | --- | --- | --- |
-| EPUB | epub.js (`epubjs` 0.3.88 in the [legacy `package.json`](../../package.json); 0.3.93 in the web client lockfile). Uses `flow: 'paginated'`, `manager: 'continuous'` and `spread: 'auto'` | `location.start.cfi`, e.g. `epubcfi(/6/6!/4/40[c3p19]/1:747)`. Readers ignore any saved value that doesn't start with `epubcfi` |
+| EPUB | epub.js (`epubjs` 0.3.88 in the [legacy `package.json`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/package.json); 0.3.93 in the web client lockfile). Uses `flow: 'paginated'`, `manager: 'continuous'` and `spread: 'auto'` | `location.start.cfi`, e.g. `epubcfi(/6/6!/4/40[c3p19]/1:747)`. Readers ignore any saved value that doesn't start with `epubcfi` |
 | MOBI/AZW3 | `assets/ebooks/mobi.js` ("borrowed from koodo-reader"), rendered as one long scrolling HTML iframe | **None.** Neither the legacy app nor the web client saves MOBI progress |
 | PDF | `@teckel/vue-pdf` (pdf.js) | 1-based page number. The web client sends a number and the legacy app sends `String(page)` |
 | CBZ/CBR | `libarchive.js` (WASM) | 1-based page number. Pages are images (`.jpeg .jpg .png .webp`) sorted by the **last number in the basename**, with unnumbered images appended |
@@ -369,13 +369,13 @@ run in the spike. They are acceptance criteria of the issues below:
 
 ## References
 
-- Legacy readers: [`components/readers/Reader.vue`](../../components/readers/Reader.vue),
-  [`EpubReader.vue`](../../components/readers/EpubReader.vue),
-  [`MobiReader.vue`](../../components/readers/MobiReader.vue),
-  [`ComicReader.vue`](../../components/readers/ComicReader.vue),
-  [`PdfReader.vue`](../../components/readers/PdfReader.vue),
-  [`assets/ebooks/mobi.js`](../../assets/ebooks/mobi.js), and
-  [`package.json`](../../package.json).
+- Legacy readers: [`components/readers/Reader.vue`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers/Reader.vue),
+  [`EpubReader.vue`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers/EpubReader.vue),
+  [`MobiReader.vue`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers/MobiReader.vue),
+  [`ComicReader.vue`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers/ComicReader.vue),
+  [`PdfReader.vue`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers/PdfReader.vue),
+  [`assets/ebooks/mobi.js`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/assets/ebooks/mobi.js), and
+  [`package.json`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/package.json).
 - Platform research: [`docs/research/platform-apis.md` §7 Zip / CBZ extraction](../research/platform-apis.md).
 - Audiobookshelf web client and server (read-only):
   [`client/components/readers/`](https://github.com/advplyr/audiobookshelf/tree/master/client/components/readers),
