@@ -26,6 +26,7 @@ import Synchronization
 ///
 /// Names, units and defaults follow the legacy app (`pages/settings.vue`,
 /// `DeviceSettings.swift`, `PlayerSettings.swift`). Dropped legacy settings:
+/// `enableAltView` (the native app has one card style),
 /// `lockOrientation` (the native app follows the system's orientation and
 /// multitasking behaviour), `languageCode` (the system's per-app language is used) and
 /// the Android Auto options (no Android app).
@@ -38,7 +39,6 @@ public final class AppSettings {
     /// Stable `UserDefaults` keys. Keys contain no dots, so key-value observing and
     /// `@AppStorage` treat each one as a single key.
     public enum Key: String, CaseIterable, Sendable {
-        case enableAltView = "settings_enableAltView"
         case theme = "settings_theme"
         case hapticFeedback = "settings_hapticFeedback"
         case jumpForwardTime = "settings_jumpForwardTime"
@@ -84,7 +84,6 @@ public final class AppSettings {
 
     /// Default values, for `@AppStorage` declarations that need one.
     public enum Default {
-        public static let enableAltView = true
         public static let theme = AppTheme.system
         public static let hapticFeedback = HapticFeedback.light
         public static let jumpForwardTime = 10
@@ -119,7 +118,6 @@ public final class AppSettings {
 
     // MARK: Display
 
-    public var enableAltView = Default.enableAltView { didSet { persist(.enableAltView, enableAltView) } }
     public var theme = Default.theme { didSet { persist(.theme, theme.rawValue) } }
     public var hapticFeedback = Default.hapticFeedback {
         didSet { persist(.hapticFeedback, hapticFeedback.rawValue) }
@@ -497,7 +495,6 @@ public final class AppSettings {
         isReloading = true
         defer { isReloading = false }
         let snapshot = Snapshot(defaults: defaults)
-        update(\.enableAltView, snapshot.enableAltView)
         update(\.theme, snapshot.theme)
         update(\.hapticFeedback, snapshot.hapticFeedback)
         update(\.jumpForwardTime, snapshot.jumpForwardTime)
@@ -545,7 +542,6 @@ extension AppSettings {
     /// actor, such as widgets and App Intents. Uses the same defaults and validation as
     /// ``AppSettings``.
     public struct Snapshot: Sendable, Equatable {
-        public let enableAltView: Bool
         public let theme: AppTheme
         public let hapticFeedback: HapticFeedback
         public let jumpForwardTime: Int
@@ -580,7 +576,6 @@ extension AppSettings {
 
         init(defaults: UserDefaults) {
             let store = Reader(defaults: defaults)
-            enableAltView = store.bool(.enableAltView, Default.enableAltView)
             theme = store.enumValue(.theme, Default.theme)
             hapticFeedback = store.enumValue(.hapticFeedback, Default.hapticFeedback)
             jumpForwardTime = store.int(.jumpForwardTime, Default.jumpForwardTime, where: isJumpInterval)

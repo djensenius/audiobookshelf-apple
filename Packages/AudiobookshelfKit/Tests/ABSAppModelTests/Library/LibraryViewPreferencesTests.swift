@@ -73,7 +73,7 @@ private func usableValue(for group: LibraryFilterGroup) -> String? {
     }
 
     @MainActor
-    @Test func defaultsFollowLegacyAndAreGridWhateverEnableAltViewSays() async throws {
+    @Test func defaultsFollowLegacyAndAreGrid() {
         let preferences = LibraryViewPreferences()
         #expect(preferences.sort == .addedAt)
         #expect(preferences.descending)
@@ -81,14 +81,6 @@ private func usableValue(for group: LibraryFilterGroup) -> String? {
         #expect(!preferences.collapseSeries)
         #expect(preferences.viewMode == .grid)
 
-        try await withLibrarySettings { settings in
-            let key = LibraryConnectionKey(connectionID: UUID(), userID: "u")
-            for altView in [true, false] {
-                settings.enableAltView = altView
-                #expect(settings.libraryViewPreferences(for: key, libraryID: "books") == nil)
-                #expect(LibraryViewPreferences().viewMode == .grid)
-            }
-        }
     }
 
     @MainActor

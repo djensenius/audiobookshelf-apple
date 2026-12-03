@@ -23,4 +23,14 @@ final class FixtureSmokeTests: XCTestCase {
             app.buttons["item.download"].firstMatch.waitForExistence(timeout: Self.fixtureTimeout),
             "Pride and Prejudice has no Download button")
     }
+
+    @MainActor
+    func testSettingsOmitsBookshelfViewToggle() {
+        let app = signIn(launchArguments: ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
+        let settings = open(.settings, in: app)
+        let theme = settings.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Theme")).firstMatch
+        XCTAssertTrue(theme.waitForExistence(timeout: Self.fixtureTimeout), "Display settings didn't load")
+        XCTAssertFalse(settings.switches["Use bookshelf view"].exists)
+    }
 }

@@ -612,15 +612,15 @@ struct KnownAuditIssue {
                 // (`AccessibilityAuditTests.audit`, `topTabBarButtonCount`). #698
                 //
                 // "Dynamic Type font sizes are partially unsupported" on Settings' toggle and menu
-                // picker rows at AX5 on a 13-inch iPad, every full walk: the toggles' titles ("Use
-                // bookshelf view", "Disable auto rewind") and the pickers' values ("System", "10s"),
-                // whichever rows are in view; none on the iPhone Duo. They're the system's `Toggle`
-                // and `Picker` rows with no font of the app's, and they scale at every size: "Use
-                // bookshelf view" is 27.5, 33.5, 39.5, 48, 56.5 and 63.5 points tall from XXXL to AX5
+                // picker rows at AX5 on a 13-inch iPad, every full walk: the toggle title ("Disable
+                // auto rewind") and the pickers' values ("System", "10s"), whichever rows are in
+                // view; none on the iPhone Duo. They're the system's `Toggle` and `Picker` rows
+                // with no font of the app's, and they scale at every size: the former bookshelf
+                // toggle was 27.5, 33.5, 39.5, 48, 56.5 and 63.5 points tall from XXXL to AX5
                 // (probed), the values likewise, and AX5 shows them whole. An audit of only Dynamic
                 // Type on Settings at AX5 reports none of them, and at XXXL or AX1 it reports the
                 // rows in view, so it's the audit's measurement, as for the cards (#622). Only
-                // "partially" (a fixed font size is "unsupported", and fails), only those four rows'
+                // "partially" (a fixed font size is "unsupported", and fails), only those three rows'
                 // title or value (`isScaledSettingsRowText`), only with the iPad's top tab bar (the
                 // iPhone's AX5 audit is unchanged), and only while it's one AX5 body line (63.5
                 // points) tall, so text drawn at another size or wrapped still fails. #698
@@ -954,7 +954,7 @@ struct KnownAuditIssue {
 
     /// The Settings toggles whose titles the AX5 audit misreports on a 13-inch iPad, by their
     /// (English) titles. #698
-    private static let scaledSettingsToggles: Set<String> = ["Use bookshelf view", "Disable auto rewind"]
+    private static let scaledSettingsToggles: Set<String> = ["Disable auto rewind"]
 
     /// The Settings menu pickers whose values the AX5 audit misreports on a 13-inch iPad, by their
     /// (English) titles: the row's button is labelled "<title>, <value>", the value spoken in full

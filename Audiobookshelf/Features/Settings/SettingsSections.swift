@@ -7,14 +7,12 @@ import SwiftUI
     import UIKit
 #endif
 
-/// Bookshelf view, theme and, on devices that can play them, haptics.
+/// Theme and, on supported devices, the app icon and haptics.
 struct DisplaySettingsSection: View {
     @Bindable var settings: AppSettings
-    @Bindable var viewModel: SettingsViewModel
 
     var body: some View {
         Section {
-            SettingToggle("LabelUseBookshelfView", isOn: $viewModel.useBookshelfView)
             SettingPicker(
                 titleKey: "LabelTheme", options: AppTheme.allCases, label: \.settingsLabel, selection: $settings.theme)
             #if os(iOS)
