@@ -23,6 +23,26 @@ private var utcCalendar: Calendar {
 
 @MainActor
 @Suite struct SettingsViewModelTests {
+    // The Settings rows are SwiftUI views, not a model list; guard their source and the
+    // view model against restoring the removed toggle using its old label or bindings.
+    @Test func removedBookshelfViewToggleIsNotExposed() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let settingsDirectory = root.appendingPathComponent("Audiobookshelf/Features/Settings")
+        let settingsFiles = try FileManager.default.contentsOfDirectory(
+            at: settingsDirectory, includingPropertiesForKeys: nil
+        ).filter { $0.pathExtension == "swift" }
+        #expect(!settingsFiles.isEmpty)
+        let modelFile = root.appendingPathComponent(
+            "Packages/AudiobookshelfKit/Sources/ABSAppModel/Settings/SettingsViewModel.swift")
+        for file in settingsFiles + [modelFile] {
+            let source = try String(contentsOf: file, encoding: .utf8).lowercased()
+            for removedName in ["LabelUseBookshelfView", "useBookshelfView", "enableAltView"] {
+                #expect(!source.contains(removedName.lowercased()), "\(file.lastPathComponent): \(removedName)")
+            }
+        }
+    }
+
     // MARK: Live binding
 
     @Test func writesGoToAppSettingsAndItsStore() throws {
