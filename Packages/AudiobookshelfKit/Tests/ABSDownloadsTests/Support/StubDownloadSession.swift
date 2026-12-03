@@ -91,6 +91,8 @@ final class StubDownloadProtocol: URLProtocol {
     }
 
     private func startRequest(_ request: URLRequest, url: URL, host: String) {
+        // A request cancelled while held never reached the server.
+        guard !isStopped.withLock({ $0 }) else { return }
         guard
             let handler = Self.routes.withLock({ routes -> Handler? in
                 routes[host]?.requests.append(request)

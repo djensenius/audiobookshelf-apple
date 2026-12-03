@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ABSDownloads
@@ -38,6 +39,43 @@ import Testing
             }
         }
         return Outcome(result: result, moved: try? Data(contentsOf: destination))
+    }
+
+    /// A request held before the stub sees it, then cancelled, is neither recorded nor
+    /// answered once its hold is released.
+    @Test func aCancelledHeldRequestIsNotRecorded() async {
+        let host = "\(UUID().uuidString.lowercased()).stub.test"
+        let held = StubGate()
+        defer { held.open() }
+        let (started, signalStarted) = AsyncStream<Void>.makeStream()
+        let answered = Mutex(false)
+        StubDownloadProtocol.register(
+            host: host,
+            before: { _ in
+                signalStarted.yield()
+                return held
+            }
+        ) { _ in
+            answered.withLock { $0 = true }
+            return .status(200)
+        }
+        let (completed, signalCompleted) = AsyncStream<URLError.Code?>.makeStream()
+        let session = StubDownloadSession(delegate: DownloadSessionDelegate()) {
+            signalCompleted.yield(($0 as? URLError)?.code)
+        }
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(
+            with: URLRequest(url: URL(string: "https://\(host)/abs/api/items/li_1/file/1/download")!))
+        task.taskDescription = UUID().uuidString
+        task.resume()
+        _ = await started.first { _ in true }
+
+        task.cancel()
+        #expect(await completed.first { _ in true } == .cancelled)
+        held.open()
+
+        #expect(StubDownloadProtocol.requests(host: host).isEmpty)
+        #expect(!answered.withLock { $0 })
     }
 
     @Test func movesTheFile() async {

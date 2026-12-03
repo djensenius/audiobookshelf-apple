@@ -505,7 +505,11 @@ import Testing
         let gate = StubGate()
         let never = StubGate()
         let held = StubGate()
-        defer { held.open() }
+        // Releases the stub's held callbacks; a stopped request answers nothing.
+        defer {
+            held.open()
+            never.open()
+        }
         let (retryStarted, signalRetryStarted) = AsyncStream<Void>.makeStream()
         let harness = try await DownloadHarness(beforeRequest: { request in
             if delayRetryRequest, request.authorization == "Bearer token-2" {
@@ -573,10 +577,18 @@ import Testing
         #expect(harness.credentials.calls.count == 2)
         held.open()
         await harness.waitForRequests(3)
+        let requests = harness.requests
+        try #require(requests.count == 3)
         if delayRetryRequest {
-            #expect(harness.requests[1].value(forHTTPHeaderField: "X-Test-Relaunch") == "true")
-            #expect(harness.requests[2].authorization == "Bearer token-2")
+            #expect(requests[1].value(forHTTPHeaderField: "X-Test-Relaunch") == "true")
+            #expect(requests[2].authorization == "Bearer token-2")
         }
+
+        // The first engine's replacement waits on `never`; stopping it cancels it without
+        // another attempt.
+        await engine.stop(partIDs: [partID], keepingResumeData: false)
+        await harness.waitForCompletions(3)
+        #expect(harness.completionErrors.withLock { $0.last } == .cancelled)
         #expect(harness.requests.count == 3)
     }
 
