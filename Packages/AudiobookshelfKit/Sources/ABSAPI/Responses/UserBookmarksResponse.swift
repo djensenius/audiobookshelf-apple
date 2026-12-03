@@ -1,7 +1,7 @@
 import ABSCore
 import Foundation
 
-/// `GET /api/me` reduced to the user's bookmarks; every other field is ignored. A missing
+/// The user's bookmarks, with every other field ignored. A missing
 /// `bookmarks` decodes as empty and malformed entries are skipped, but a `bookmarks` that isn't a
 /// list throws, so a broken payload can't read as "no bookmarks".
 public struct UserBookmarksResponse: Decodable, Sendable, Hashable {

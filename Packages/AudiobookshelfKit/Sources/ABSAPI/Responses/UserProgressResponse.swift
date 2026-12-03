@@ -1,7 +1,7 @@
 import ABSCore
 import Foundation
 
-/// `GET /api/me` reduced to the user's full progress list, to seed the library's progress cache.
+/// The user's full progress list, used to seed the library's progress cache.
 /// A malformed row is skipped and counted in ``skippedRows``, but a missing `mediaProgress`, or
 /// one that isn't a list, throws: seeding replaces the cache, so an absent list must never read
 /// as "no progress". A row with `libraryItemId: null` (an old row whose item is gone, see

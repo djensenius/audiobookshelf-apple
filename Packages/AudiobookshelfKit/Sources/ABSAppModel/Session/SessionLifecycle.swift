@@ -29,7 +29,7 @@ public struct ReadySession: Hashable, Sendable {
 ///    ``SessionSeeding`` seeder always first (the library connects).
 /// 2. ``SessionSeeding/beginSeed(_:)``.
 /// 3. ``SessionStage/progressSource`` participants, in registration order.
-/// 4. ``SessionSeeding/seed(_:)`` (fetch `/api/me`, then seed), in its own task.
+/// 4. ``SessionSeeding/seed(_:)`` (fetch progress, then seed), in its own task.
 ///
 /// A participant's ``SessionStage`` is the only way into the pipeline, so anything that applies
 /// progress is registered as ``SessionStage/progressSource`` and can't start before the seed

@@ -19,7 +19,7 @@ public enum BookmarkStoreError: Error, Sendable, Hashable {
 /// whole seconds (D10), so two bookmarks within the same second at different fractions are
 /// different bookmarks.
 ///
-/// Loading: ``refresh()`` fetches the list (`GET /api/me`) and ``replaceAll(from:)`` takes the
+/// Loading: ``refresh()`` fetches the list and ``replaceAll(from:)`` takes the
 /// user from the login response or the socket's `user_updated`. Each load takes a seed token
 /// first. A response is dropped when a response to a later load was already applied or
 /// ``clear()`` ran since, and it doesn't undo a write that finished after the load started.
