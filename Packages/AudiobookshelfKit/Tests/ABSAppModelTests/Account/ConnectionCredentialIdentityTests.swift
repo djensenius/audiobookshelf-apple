@@ -310,6 +310,52 @@ private final class IdentityKeychain: KeychainStoring {
         )
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func readOrSignInStartsWhileMigrationWriteIsHeld(signingIn: Bool) async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: nil)
+        let credentials = provider(keychain, id)
+        let gate = keychain.holdNextWrite()
+        defer { gate.open() }
+        let migrating = Task { try await credentials.loadIdentifiedSession() }
+        await gate.arrived()
+
+        let progress = Mutex((started: false, finished: false))
+        // Both this test and the closure run on MainActor, so immediate runs synchronously
+        // until its first suspension: the sign-in or read's hop to the blocked credential
+        // actor. No gate before an ordinary Task's actor call could establish that overlap.
+        // This proves an in-flight call, not the actor mailbox's submission order.
+        let overlapping = Task.immediate { @MainActor in
+            progress.withLock { $0.started = true }
+            if signingIn {
+                _ = try await credentials.signIn(
+                    StoredSession(tokens: second, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
+            }
+            let loaded = try await credentials.loadIdentifiedSession()
+            progress.withLock { $0.finished = true }
+            return loaded
+        }
+        #expect(progress.withLock { $0.started && !$0.finished })
+        let held = try stored(keychain, id)
+        #expect(held.session?.tokens == first && held.sessionInstanceID == nil)
+        #expect(keychain.writes.isEmpty)
+
+        gate.open()
+        let migrated = try await migrating.value
+        let observed = try await overlapping.value
+        #expect(progress.withLock { $0.finished })
+        let identity = try #require(migrated.sessionInstanceID)
+        #expect(migrated.session?.tokens == first)
+        #expect(observed.session?.tokens == (signingIn ? second : first))
+        #expect(observed.sessionInstanceID != nil)
+        #expect((observed.sessionInstanceID != identity) == signingIn)
+        let committed = try stored(keychain, id)
+        #expect(committed.session == observed.session && committed.sessionInstanceID == observed.sessionInstanceID)
+        #expect(committed.customHeaders == (signingIn ? ["X-Proxy": "new"] : headers))
+        #expect(keychain.writes.count == (signingIn ? 2 : 1))
+    }
+
     @Test(arguments: [false, true])
     func expiryAndRemovalClearThePersistedIdentity(removing: Bool) async throws {
         let keychain = IdentityKeychain()
