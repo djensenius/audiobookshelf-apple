@@ -525,10 +525,13 @@ public actor APIClient {
         _ current: TokenSnapshot, of rejected: TokenSnapshot, allowDifferentTokenReplacement: Bool = false
     ) -> Bool {
         guard current.sessionGeneration != rejected.sessionGeneration else { return false }
-        if !allowDifferentTokenReplacement, current.sessionGeneration != nil, rejected.sessionGeneration != nil {
-            return true
+        if allowDifferentTokenReplacement {
+            // External callers only rejected the access token; an initial-pair overlap doesn't
+            // make a different current access token unusable for their recovery.
+            return current.accessToken == rejected.accessToken
         }
-        // Preserve pair-based behavior for external callers and when either identity is unavailable.
+        if current.sessionGeneration != nil && rejected.sessionGeneration != nil { return true }
+        // Preserve pair-based behavior when either identity is unavailable.
         let oldPairs = [rejected.tokens, rejected.sessionInitialTokens].compactMap { $0 }
         return oldPairs.contains(current.tokens)
             || current.sessionInitialTokens.map { oldPairs.contains($0) } == true
