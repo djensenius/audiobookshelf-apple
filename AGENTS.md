@@ -69,9 +69,6 @@ not built:
 
 | Path | What it is |
 | --- | --- |
-| `pages/`, `components/`, `layouts/` | Vue screens and components (UI behavior to port to SwiftUI) |
-| `store/`, `plugins/`, `mixins/`, `utils/` | App state, server/API helpers, shared logic |
-| `android/` | Android app — ignore |
 | `strings/` | Translations for 42 locales — the source for localization |
 
 Repository tooling lives in `scripts/`, `fastlane/` (TestFlight releases), `ci_scripts/`
