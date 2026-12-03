@@ -26,29 +26,52 @@ extension StoredSession: CustomStringConvertible, CustomDebugStringConvertible, 
 }
 
 /// One connection's credentials, in one Keychain item under account `connectionID.uuidString`
-/// (ADR 0003): the session, and the custom headers (names and values, since values may be proxy
-/// credentials). One item makes each change a single Keychain call that succeeds or changes
-/// nothing, so a failed sign-in can't leave its headers next to the previous session, and a
-/// failed removal can't leave half. The item is JSON and `AfterFirstUnlock`, so refreshes work
-/// while the device is locked; one that doesn't decode reads as missing.
+/// (ADR 0003): the session, its opaque instance identity, and the custom headers (names and
+/// values, since values may be proxy credentials). One item makes each change a single Keychain
+/// call that succeeds or changes nothing, so a failed sign-in can't leave its headers next to the
+/// previous session, and a failed removal can't leave half. The item is JSON and
+/// `AfterFirstUnlock`, so refreshes work while the device is locked; one that doesn't decode
+/// reads as missing.
 struct CredentialVault: Sendable {
     static let service = "org.davidjensenius.Audiobookshelf.credentials"
 
     private struct Stored: Codable {
         var session: StoredSession?
         var customHeaders: [String: String]
+        var sessionInstanceID: UUID?
+
+        init(session: StoredSession?, customHeaders: [String: String], sessionInstanceID: UUID?) {
+            self.session = session
+            self.customHeaders = customHeaders
+            self.sessionInstanceID = session == nil ? nil : sessionInstanceID
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case session, customHeaders, sessionInstanceID
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            session = try container.decodeIfPresent(StoredSession.self, forKey: .session)
+            customHeaders = try container.decode([String: String].self, forKey: .customHeaders)
+            // Identity metadata is additive: a missing or malformed field must not hide valid
+            // credentials. Such a session needs a new, persisted identity before it exposes one.
+            sessionInstanceID = session == nil ? nil : try? container.decode(UUID.self, forKey: .sessionInstanceID)
+        }
     }
 
     let keychain: any KeychainStoring
 
-    func credentials(for id: UUID) throws(KeychainError) -> (session: StoredSession?, customHeaders: [String: String]) {
+    func credentials(for id: UUID) throws(KeychainError)
+        -> (session: StoredSession?, customHeaders: [String: String], sessionInstanceID: UUID?)
+    {
         let item = Self.item(id)
-        guard let data = try keychain.data(for: item) else { return (nil, [:]) }
+        guard let data = try keychain.data(for: item) else { return (nil, [:], nil) }
         guard let stored = try? JSONDecoder().decode(Stored.self, from: data) else {
             Log.auth.error("Ignoring an unreadable Keychain item in \(item.service, privacy: .public)")
-            return (nil, [:])
+            return (nil, [:], nil)
         }
-        return (stored.session, stored.customHeaders)
+        return (stored.session, stored.customHeaders, stored.sessionInstanceID)
     }
 
     func session(for id: UUID) throws(KeychainError) -> StoredSession? {
@@ -59,13 +82,16 @@ struct CredentialVault: Sendable {
         try credentials(for: id).customHeaders
     }
 
-    /// Stores both in one write, or deletes the item when there's neither.
+    /// Stores the session, headers and identity in one write, or deletes an empty item.
     func setCredentials(
-        session: StoredSession?, customHeaders: [String: String], for id: UUID
+        session: StoredSession?, customHeaders: [String: String], sessionInstanceID: UUID?, for id: UUID
     ) throws(KeychainError) {
         guard session != nil || !customHeaders.isEmpty else { return try removeAll(for: id) }
         // Encoding strings and dictionaries of strings can't fail.
-        guard let data = try? JSONEncoder().encode(Stored(session: session, customHeaders: customHeaders)) else {
+        guard
+            let data = try? JSONEncoder().encode(
+                Stored(session: session, customHeaders: customHeaders, sessionInstanceID: sessionInstanceID))
+        else {
             throw KeychainError(status: errSecParam)
         }
         try keychain.set(data, for: Self.item(id), accessibility: .afterFirstUnlock)
@@ -108,9 +134,13 @@ actor ConnectionCredentials: TokenProvider {
     /// failed, which leaves the rejected tokens stored.
     private let onExpire: @MainActor @Sendable (UUID, Int, Bool) async -> Void
     private var session: StoredSession?
+    /// A fresh opaque identity for every successful sign-in, retained across token refreshes.
+    /// Legacy sessions get a candidate on load, but it is not exposed until a write succeeds.
+    private var sessionInstanceID: UUID?
+    private var persistedSessionInstanceID: UUID?
     private var customHeaders: [String: String] = [:]
     private var isLoaded = false
-    /// `session` hasn't been written to the Keychain yet.
+    /// The session or its identity hasn't been written to the Keychain yet.
     private var needsWrite = false
     /// Bumped by every sign-in, sign-out, expiry and removal, so ``AccountManager`` can ignore an
     /// expiry, or skip a delete, that a newer sign-in has already replaced.
@@ -142,6 +172,15 @@ actor ConnectionCredentials: TokenProvider {
         return (session, customHeaders)
     }
 
+    /// Reads the session and its persisted identity together, retrying pending writes.
+    /// A failed identity migration leaves usable credentials but returns no identity. Only the
+    /// identity is known to be durable: refreshed tokens may still have a pending write.
+    /// This metadata does not yet guard authentication or identify existing external requests.
+    func loadIdentifiedSession() throws(KeychainError) -> (session: StoredSession?, sessionInstanceID: UUID?) {
+        let loaded = try load()
+        return (loaded.session, persistedSessionInstanceID)
+    }
+
     /// The stored session, as ``load()`` returns it, its ``generation``, for a delete with
     /// ``signOut(ifGeneration:savedBefore:)`` that mustn't end a session stored after this read,
     /// and whether a sign-in in this process stored it.
@@ -163,8 +202,12 @@ actor ConnectionCredentials: TokenProvider {
         _ new: StoredSession, customHeaders headers: [String: String], operation: Int = 1
     ) throws(KeychainError) -> (generation: Int, replaced: StoredSession?) {
         let replaced = try? load().session
-        try vault.setCredentials(session: new, customHeaders: headers, for: connectionID)
+        let identity = UUID()
+        try vault.setCredentials(
+            session: new, customHeaders: headers, sessionInstanceID: identity, for: connectionID)
         session = new
+        sessionInstanceID = identity
+        persistedSessionInstanceID = identity
         customHeaders = headers
         isLoaded = true
         needsWrite = false
@@ -201,6 +244,8 @@ actor ConnectionCredentials: TokenProvider {
         let loaded = (try? load()) ?? (session, customHeaders)
         try vault.removeAll(for: connectionID)
         session = nil
+        sessionInstanceID = nil
+        persistedSessionInstanceID = nil
         customHeaders = [:]
         isLoaded = true
         needsWrite = false
@@ -289,6 +334,8 @@ actor ConnectionCredentials: TokenProvider {
     @discardableResult
     private func clearSession() -> KeychainError? {
         session = nil
+        sessionInstanceID = nil
+        persistedSessionInstanceID = nil
         generation += 1
         sessionOperation = 0
         needsWrite = true
@@ -299,7 +346,12 @@ actor ConnectionCredentials: TokenProvider {
         guard !isLoaded else { return }
         let stored = try vault.credentials(for: connectionID)
         // A sign-out whose delete failed is still pending; the Keychain copy is stale.
-        if !needsWrite { session = stored.session }
+        if !needsWrite {
+            session = stored.session
+            persistedSessionInstanceID = stored.sessionInstanceID
+            sessionInstanceID = session == nil ? nil : stored.sessionInstanceID ?? UUID()
+            needsWrite = sessionInstanceID != persistedSessionInstanceID
+        }
         customHeaders = stored.customHeaders
         isLoaded = true
     }
@@ -310,7 +362,9 @@ actor ConnectionCredentials: TokenProvider {
         do {
             // The custom headers are written with the session, so they must be read first.
             try readIfNeeded()
-            try vault.setCredentials(session: session, customHeaders: customHeaders, for: connectionID)
+            try vault.setCredentials(
+                session: session, customHeaders: customHeaders, sessionInstanceID: sessionInstanceID, for: connectionID)
+            persistedSessionInstanceID = sessionInstanceID
             needsWrite = false
             return nil
         } catch {
