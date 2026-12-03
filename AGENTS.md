@@ -180,8 +180,7 @@ tests, including the partial UIKit image-hosting and network-policy branches.
 ## Legacy code and upstream
 
 - Never modify legacy reference code (the paths above) except in the dedicated
-  legacy-removal phase, or for the translation exceptions listed in
-  [docs/localization.md](docs/localization.md#local-divergences-from-upstream).
+  legacy-removal phase.
 - Upstream [advplyr/audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app)
   is still active. Port its changes by following
   [docs/upstream-sync.md](docs/upstream-sync.md).

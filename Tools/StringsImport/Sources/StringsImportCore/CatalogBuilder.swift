@@ -77,6 +77,39 @@ public struct LocaleFile: Sendable, Equatable {
         }
         return merged.values.sorted { $0.name < $1.name }
     }
+
+    /// Applies explicit local corrections to legacy translations after native duplicate validation.
+    public static func applyingOverrides(
+        _ overrides: [LocaleFile], to files: [LocaleFile], legacy: [LocaleFile]
+    ) throws(ImportError) -> [LocaleFile] {
+        guard let source = legacy.first(where: { $0.name == CatalogBuilder.sourceFileName }) else {
+            throw .missingSource(fileName: CatalogBuilder.sourceFileName)
+        }
+        var merged = Dictionary(uniqueKeysWithValues: files.map { ($0.name, $0) })
+        let legacyLocales = Set(legacy.map(\.name))
+        for file in overrides {
+            guard file.name != CatalogBuilder.sourceFileName, legacyLocales.contains(file.name) else {
+                throw .invalidFile(
+                    fileName: file.name, reason: "override must target an existing non-source legacy locale")
+            }
+            guard file.plurals.isEmpty else {
+                throw .invalidFile(fileName: file.name, reason: "overrides must be strings, not plurals")
+            }
+            for key in file.strings.keys.sorted() {
+                guard let sourceValue = source.strings[key], let value = file.strings[key] else {
+                    throw .invalidFile(fileName: file.name, reason: "override \(key) is not a legacy source string")
+                }
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw .invalidFile(fileName: file.name, reason: "override \(key) is empty")
+                }
+                if let problem = StringConverter.problem(translation: value, source: sourceValue) {
+                    throw .invalidFile(fileName: file.name, reason: "override \(key) \(problem)")
+                }
+                merged[file.name]?.strings[key] = value
+            }
+        }
+        return merged.values.sorted { $0.name < $1.name }
+    }
 }
 
 /// The generated catalog and what went into it.
