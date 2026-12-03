@@ -12,7 +12,7 @@ Store Connect's.
 
 | Field | Value |
 | --- | --- |
-| Name (30 characters) | Audiobookshelf |
+| Name (30 characters) | ABookShelf |
 | Subtitle (30 characters) | Your self-hosted audiobooks |
 | Primary category | Books (matches `LSApplicationCategoryType` `public.app-category.books` in `project.xcproj`) |
 | Secondary category | Entertainment (optional) |
@@ -25,7 +25,7 @@ Store Connect's.
 
 ### Description
 
-> Audiobookshelf plays the audiobooks and podcasts on your own Audiobookshelf server.
+> ABookShelf plays the audiobooks and podcasts on your own Audiobookshelf server.
 > It's a native app for iPhone, iPad and Mac.
 >
 > - Browse your libraries, series, authors, collections and playlists.
@@ -138,7 +138,7 @@ key and the answer have to be reviewed.
 The reviewer can't use the app without a server. Paste this into App Review
 Information › Notes, filled in:
 
-> Audiobookshelf is a client for Audiobookshelf, a free, open-source media server that
+> ABookShelf is a client for Audiobookshelf, a free, open-source media server that
 > people run themselves (https://www.audiobookshelf.org). The app has no content or
 > account system of its own: everything comes from the user's server.
 >
