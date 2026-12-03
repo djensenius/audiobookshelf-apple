@@ -576,6 +576,23 @@ Model notes:
 - **Downloaded files live in the app container, not the App Group.** Widgets never
   read downloaded media files; they get covers through the image cache
   ([ADR 0005](0005-images.md), #89 (P5-11b)).
+- **Downloaded covers publish by same-volume `rename(2)`** (#760), in both
+  foreground and background completion callbacks, before record finalization.
+  The completed transfer first moves into a private, unique staging directory
+  beside its destination. Foundation's cross-volume move may copy then remove;
+  that partial copy is never the published cover. Staging and its completed file
+  receive the usual best-effort `completeUntilFirstUserAuthentication` protection
+  before publication. POSIX rename atomically replaces the directory entry
+  without modifying the old inode or first unlinking the destination. A failed
+  stage or rename leaves an existing cover unchanged; owned staging is removed
+  on every handled exit (cleanup errors are logged). As specified by `rename(2)`
+  and `unlink(2)`, already-open descriptors retain their old file even after
+  replacement or deletion, until their last reference closes. This is not a
+  power-loss durability guarantee: process termination can leave staging for the
+  existing age-gated orphan sweep. Other download kinds retain their existing
+  mover. This prerequisite alone does not establish descriptor-backed cache
+  coherence (#753), certify external lookup implementations, or prevent future
+  in-place writers.
 - **Pending sessions** store `startTime` (the legacy app didn't send it; the
   `local-all` DTO in #33 (P1-10) decides whether the upload includes it). The
   `deviceInfo` object (device id, model, client version) is not stored; it is
