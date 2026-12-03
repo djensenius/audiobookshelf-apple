@@ -62,7 +62,7 @@ approval. Once granted, add it to `Audiobookshelf/Audiobookshelf-iOS.entitlement
 (used for the `iphoneos` and `iphonesimulator` SDKs), not to the macOS
 `Audiobookshelf/Audiobookshelf.entitlements`.
 
-`strings/` contains upstream-synced translations; see
+`strings/` is read-only except for upstream sync; see
 [docs/localization.md](docs/localization.md) for the import flow.
 Repository tooling lives in `scripts/`, `fastlane/` (TestFlight releases), `ci_scripts/`
 (legacy Xcode Cloud scripts), `Tools/` (Swift tool
@@ -158,8 +158,6 @@ tests, including the partial UIKit image-hosting and network-policy branches.
   and deletions excluded).
 - Fill in [the PR template](.github/pull_request_template.md), including the exact
   commands you ran and their results.
-- Each issue and PR has one type label (`feature`, `infra`, `research`, or
-  `tracking`) and one or two area labels; upstream ports also use `upstream-port`.
 - Merge commits only: no squash or rebase merges, and never rewrite published
   history.
 - Copilot review runs on every push; address its comments.

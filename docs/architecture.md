@@ -257,16 +257,12 @@ Use Swift Testing (`import Testing`, `@Test`, `#expect`) everywhere.
   `#if os(iOS)`, and cover behaviour that needs a device (CarPlay, iPhone Duo) in
   the PR's manual test notes.
 
-## Pull requests and labels
+## Pull requests
 
 The limits are in [AGENTS.md](../AGENTS.md#pull-requests); in short:
 
 - One issue per PR, at most 20 files and 2,000 hand-written lines (generated
   files and deletions excluded). Split larger work into more issues.
-- Each issue and its PR have exactly one **type** label (`feature`, `infra`,
-  `research`, or `tracking`) and one or two **area** labels (`area:core`,
-  `area:api`, `area:playback`, `area:carplay`, and so on). Upstream ports also
-  carry `upstream-port` (see [upstream-sync.md](upstream-sync.md)).
 - Decisions that affect more than one feature, or that change this document, go in
   an [ADR](adr/README.md) first.
 
