@@ -274,5 +274,5 @@ The limits are in [AGENTS.md](../AGENTS.md#pull-requests); in short:
   playback, SwiftData, OIDC, String Catalogs, zip, Socket.IO.
 - [Xcode project and CI research](research/xcode-project-and-ci.md): JSON project
   format, xcprojformatter, CI, Xcode Cloud.
-- Legacy references for porting: `ios/App/Shared/` (player, API client, storage),
-  `plugins/`, and `store/`.
+- Legacy references for porting (removed from the tree; kept in history):
+  [`ios/App/Shared/`](https://github.com/djensenius/audiobookshelf-apple/tree/f9f623582a55daeaddd02a90d380c243a86aa322/ios/App/Shared/) (player, API client, storage).
