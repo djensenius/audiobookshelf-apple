@@ -1,7 +1,7 @@
 import ABSCore
 import Foundation
 
-/// `GET /api/me` reduced to the media of each progress row, whether it is finished and when. Rows
+/// The user progress response reduced to each row's media, whether it is finished and when. Rows
 /// without a usable item ID are skipped, a missing or malformed `isFinished` reads as not
 /// finished, a missing or malformed `finishedAt` as unknown, and a `mediaProgress` that isn't a
 /// list throws; every other field is ignored.

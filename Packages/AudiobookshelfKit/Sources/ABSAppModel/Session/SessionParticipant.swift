@@ -99,7 +99,7 @@ extension SessionParticipant {
 public protocol SessionSeeding: SessionParticipant {
     /// Marks the seed boundary. Progress applied after it survives the seed.
     func beginSeed(_ context: SessionContext) async
-    /// Fetches the user's progress (`/api/me`) and seeds the library with it. Runs in its own
+    /// Fetches the user's progress and seeds the library with it. Runs in its own
     /// task, cancelled when the session ends or reconnects. Cancellation can arrive after the
     /// fetch returned, so the seeder must drop a seed whose session ended or reseeded since,
     /// by a generation or the token from ``beginSeed(_:)``, not only by `Task.isCancelled`.

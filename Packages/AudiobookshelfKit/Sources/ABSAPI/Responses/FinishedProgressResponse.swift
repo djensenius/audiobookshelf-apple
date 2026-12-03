@@ -1,7 +1,7 @@
 import ABSCore
 import Foundation
 
-/// `GET /api/me`, decoded only for what the stats page's Items Finished tile needs.
+/// The user progress response, decoded only for what the stats page's Items Finished tile needs.
 /// ``User/mediaProgress`` drops rows that aren't full ``MediaProgress`` values, such as old rows
 /// with a null `libraryItemId`; the legacy page counted every finished row, so this keeps any
 /// row with an `isFinished` flag.
