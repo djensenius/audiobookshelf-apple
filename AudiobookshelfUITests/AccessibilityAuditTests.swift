@@ -691,16 +691,15 @@ struct KnownAuditIssue {
             // of glass, still fails; without the expected colour, or with over a quarter of its
             // pixels unmeasurable, the issue fails, unfiltered. #641
             //
-            // The same in light on a 13-inch iPad, every run: the author ("Jane Austen") on Settings,
-            // whose rgb(91,99,108) measured 6.0:1 on the floating mini player's light glass, before
-            // #705 darkened it to rgb(71,78,86). In light only at regular width, with the tab bar
-            // along the top (`topTabBarButtonCount`), so compact light runs keep the check they
-            // had. #698
+            // The same in light, every run: the author ("Jane Austen") on Settings. On a 13-inch iPad
+            // its rgb(91,99,108) measured 6.0:1 on the floating mini player's light glass, before
+            // #705 darkened it to rgb(71,78,86). The iPhone Duo (compact width) now reports
+            // it in light too, though a screenshot measures 8.2:1 (rgb(71,78,86) on about
+            // rgb(250,252,253)), so the measurement below decides, not the layout. #698, #742
             all.append(
                 KnownAuditIssue(type: .contrast) { element, app in
                     guard let element, isMiniPlayerText(element, in: app) else { return false }
                     let theme = FixtureTheme(launchArguments: app.launchArguments)
-                    guard theme != nil || topTabBarButtonCount(in: app) > 0 else { return false }
                     let text =
                         element.identifier == "player.mini.title"
                         ? FixtureTheme.miniPlayerTitle(theme) : FixtureTheme.miniPlayerSecondaryText(theme)

@@ -6,8 +6,8 @@ Instructions for coding agents (and humans) working in this repository.
 
 Build a native SwiftUI client for self-hosted [Audiobookshelf](https://www.audiobookshelf.org)
 servers that runs on iPhone, iPad, iPhone Duo (foldable), Mac, and CarPlay,
-replacing the Nuxt/Capacitor app this repository was forked from. Track work on the
-[roadmap board](https://github.com/users/djensenius/projects/15).
+replacing the Nuxt/Capacitor app this repository was forked from. Track work in the
+[issue tracker](https://github.com/djensenius/audiobookshelf-apple/issues).
 
 ## Layout today
 
@@ -22,7 +22,7 @@ replacing the Nuxt/Capacitor app this repository was forked from. Track work on 
 | `AudiobookshelfTests/` | App tests (Swift Testing), hosted in the app |
 | `AudiobookshelfUITests/` | UI tests (XCTest) against the Debug-only fixture server; see [docs/testing/ui-tests.md](docs/testing/ui-tests.md) |
 | `Localization/native/` | Native-only string keys merged into the String Catalog ([docs/localization.md](docs/localization.md)) |
-| `Packages/AudiobookshelfKit/` | Local Swift package with all feature code; one `AudiobookshelfKit` library product exposes every module |
+| `Packages/AudiobookshelfKit/` | Local Swift package: `AudiobookshelfKit` exposes the app modules; `AudiobookshelfWidgetKit` exposes only `ABSCore` and `ABSUI` |
 
 `AudiobookshelfKit` modules (all are declared in `Package.swift` already; add source
 files, don't add targets without need):
@@ -62,15 +62,8 @@ approval. Once granted, add it to `Audiobookshelf/Audiobookshelf-iOS.entitlement
 (used for the `iphoneos` and `iphonesimulator` SDKs), not to the macOS
 `Audiobookshelf/Audiobookshelf.entitlements`.
 
-### Legacy reference
-
-Everything else is **legacy reference code** — read it to port behavior, but it is
-not built:
-
-| Path | What it is |
-| --- | --- |
-| `strings/` | Translations for 42 locales — the source for localization |
-
+`strings/` is read-only except for upstream sync; see
+[docs/localization.md](docs/localization.md) for the import flow.
 Repository tooling lives in `scripts/`, `fastlane/` (TestFlight releases), `ci_scripts/`
 (legacy Xcode Cloud scripts), `Tools/` (Swift tool
 packages, e.g. the strings importer), `.github/workflows/`, and `mise.toml`.
@@ -177,10 +170,8 @@ tests, including the partial UIKit image-hosting and network-policy branches.
   result in the PR's checks. Other PRs may skip it and rely on the nightly run. See
   [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci).
 
-## Legacy code and upstream
+## Upstream
 
-- Never modify legacy reference code (the paths above) except in the dedicated
-  legacy-removal phase.
 - Upstream [advplyr/audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app)
   is still active. Port its changes by following
   [docs/upstream-sync.md](docs/upstream-sync.md).

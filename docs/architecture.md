@@ -13,6 +13,9 @@ are listed in the [ADR index](adr/README.md).
 - Almost all logic lives in the local Swift package
   [`Packages/AudiobookshelfKit`](../Packages/AudiobookshelfKit/Package.swift), split
   into modules that build and test with `swift test` (no simulator needed).
+- The widget extension uses the package's narrower `AudiobookshelfWidgetKit`
+  product (`ABSCore` and `ABSUI`); `AudiobookshelfShared/` holds system-framework-only
+  sources compiled into both app and extension.
 - The app target is thin: SwiftUI feature views, scene setup, the CarPlay
   templates, and the `AppEnvironment` that wires services together.
 - The server holds all user progress. The app has no data migration from the
@@ -141,8 +144,8 @@ advancer and freezes the queue (`editQueue` does nothing after it), so a later
 scope of the connection loads exactly what was saved. `PlaybackSessionParticipant`
 publishes it per session as `PlaybackQueueControl` (read-only `items` plus play
 next, add last, remove, move and clear), `nil` between sessions. App wiring
-(`UIApplication.beginBackgroundTask`, progress and connection hooks),
-account-removal composition and queue UI are not built yet.
+(`SystemBackgroundActivity`, progress and connection hooks) wires the scope;
+account removal clears its saved queue, and the player and CarPlay expose queue UI.
 The queue makes no progress-sync or exactly-once delivery guarantee.
 
 ## App target layout
@@ -151,7 +154,8 @@ The queue makes no progress-sync or exactly-once delivery guarantee.
 Audiobookshelf/
 ├── AudiobookshelfApp.swift      # @main, scenes, environment injection
 ├── AppEnvironment.swift         # composition root (see below)
-├── CarPlay/                     # CarPlaySceneDelegate and template builders
+├── CarPlaySceneDelegate.swift   # CarPlay scene and templates
+├── CarPlayNowPlayingController.swift
 ├── Navigation/                  # RouteDestination: the one navigationDestination(for: Route.self)
 ├── Shell/                       # a window scene's shell: RootView, SceneRouterHost, MainTabView, PlayerSlot
 └── Features/
@@ -253,17 +257,12 @@ Use Swift Testing (`import Testing`, `@Test`, `#expect`) everywhere.
   `#if os(iOS)`, and cover behaviour that needs a device (CarPlay, iPhone Duo) in
   the PR's manual test notes.
 
-## Pull requests and labels
+## Pull requests
 
 The limits are in [AGENTS.md](../AGENTS.md#pull-requests); in short:
 
 - One issue per PR, at most 20 files and 2,000 hand-written lines (generated
-  files and deletions excluded). Split larger work into more issues. The Phase 7
-  legacy-removal deletions are exempt from the file limit but are split by area.
-- Each issue and its PR have exactly one **type** label (`feature`, `infra`,
-  `research`, or `tracking`) and one or two **area** labels (`area:core`,
-  `area:api`, `area:playback`, `area:carplay`, and so on). Upstream ports also
-  carry `upstream-port` (see [upstream-sync.md](upstream-sync.md)).
+  files and deletions excluded). Split larger work into more issues.
 - Decisions that affect more than one feature, or that change this document, go in
   an [ADR](adr/README.md) first.
 
@@ -274,5 +273,3 @@ The limits are in [AGENTS.md](../AGENTS.md#pull-requests); in short:
   playback, SwiftData, OIDC, String Catalogs, zip, Socket.IO.
 - [Xcode project and CI research](research/xcode-project-and-ci.md): JSON project
   format, xcprojformatter, CI, Xcode Cloud.
-- Legacy references for porting (removed from the tree; kept in history):
-  [`ios/App/Shared/`](https://github.com/djensenius/audiobookshelf-apple/tree/f9f623582a55daeaddd02a90d380c243a86aa322/ios/App/Shared/) (player, API client, storage).

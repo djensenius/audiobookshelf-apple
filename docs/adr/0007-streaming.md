@@ -173,7 +173,7 @@ Cons:
 
 ## Decision
 
-1. **Minimum server version: 2.26.0.** **Provisional: pending owner (@djensenius) sign-off, tracked in #48.** Implementation proceeds against 2.26.0, because lowering the floor later only adds code paths; it removes none. The rest of this ADR (the streaming and auth design) is Accepted. 2.26.0 includes:
+1. **Minimum server version: 2.26.0.** The owner approved this floor in #48. The streaming and auth design is also accepted. 2.26.0 includes:
    - the public session track route (≥ 2.22.0)
    - unauthenticated HLS (≥ 2.22.0)
    - JWT access and refresh tokens (≥ 2.26.0), which the auth design relies on
@@ -334,7 +334,7 @@ Cons:
    - Then apply a **denylist** owned by this ADR. It starts with `audio/ogg` and `audio/amr-wb`:
      - `audio/ogg` covers both Vorbis and Opus, and progressive Ogg seeking over HTTP in `AVPlayer` is unproven.
      - AMR-WB is not in `AVURLAsset.audiovisualMIMETypes()`.
-   - Remove a denylist entry only when the validation matrix in #49 shows it passes on both iOS and macOS.
+   - Remove a denylist entry only when the validation matrix in #210 shows it passes on both iOS and macOS.
    - Expected result on OS 27: `audio/mpeg`, `audio/mp4`, `audio/aac`, `audio/flac`, `audio/x-caf`, `audio/x-aiff`. A runtime probe on macOS 27.2 returned `true` for all six, and `false` for webm, matroska and wma.
    - A multi-file book with any denied file is transcoded as a whole, because `Book.checkCanDirectPlay` uses `every`.
 5. **Multi-track books** use one `AVPlayerItem` per track in an `AVQueuePlayer` (`actionAtItemEnd = .advance`).
@@ -374,7 +374,7 @@ Cons:
      - Refresh the access token before **creating** each background `URLSession` task, because a task can sit queued longer than the 1-hour token lifetime.
      - **Resume data keeps the old request.** `downloadTask(withResumeData:)` restores the original request, including its old `Authorization` header, and cannot take a replacement `URLRequest`. Resume data is therefore only usable while the credentials it was created with are still valid.
      - **On HTTP 401 or a credential change** (token refresh, re-login, edited custom headers), discard any stale resume data. Recreate the task from a fresh `URLRequest` that carries the current headers.
-     - This is a **full restart** of that file. A `Range`-based partial restart is not adopted, because range support on the `/download` route was not verified. Revisit it if #49 or the downloads work proves `206` responses there.
+     - This is a **full restart** of that file. Server contract tests verify `206` byte ranges on `/download`, including through a header gate ([server contracts](../testing/server-contracts.md#custom-header-downloads-467)). A `Range`-based partial restart is not adopted; its end-to-end behaviour remains to be validated (#210).
      - An already-running task is not cancelled when the token refreshes. The server authenticates a request once, when it starts.
      - Store only token-free server paths and local file paths in SwiftData. Never store signed or tokenised URLs.
 8. **Streaming sessions:**
@@ -412,8 +412,8 @@ Cons:
 - **Old servers are refused. This is a deliberate compatibility break with the legacy app.**
   - **Who:** users on servers below 2.26.0. The legacy app still supports them with the old non-expiring token and only a soft warning.
   - **What they see:** a blocking "This server runs Audiobookshelf X. Version 2.26.0 or newer is required." message at sign-in, with upgrade guidance.
-  - **What they must do:** upgrade the server (2.26.0 shipped 2025-07-12; the latest release is v2.38.0, 2026-11-17).
-  - **Not yet settled:** the floor is provisional until the owner signs off (#48).
+  - **What they must do:** upgrade the server (2.26.0 shipped 2025-07-12; v2.38.0, released 2026-11-17, was the latest server release checked in #723).
+  - **Version terminology:** v3 refers to a web-client rewrite and Docker tag on the 2.x server, not a server v3 API (#723).
 - **New failure mode.** Expired access tokens can no longer cause mid-playback 401s from Audiobookshelf, because streaming URLs carry no user access token. (Before 2.29.0, HLS segment URIs carry the legacy, non-expiring token; see #662.) Losing the session (restart, 36-hour idle, same-device takeover) is now the main failure mode. The engine handles it with the bounded recovery in Decision 3, so the engine carries more state: the saved position, the per-session listening deltas, and a persisted sync queue.
 - **Session ids are capabilities.** Never log full track URLs, HLS playlist or segment URIs, or the URIs in an `AVPlayerItem`'s access and error logs at info level. Before 2.29.0 the segment URIs also carry the user's legacy token (#662).
 - **Header-gated proxies.** Users get direct play through a resource loader that we must maintain and test, but no transcode. This is a documented limitation, and still better than the legacy app, whose streaming ignored custom headers entirely.
@@ -423,11 +423,9 @@ Cons:
 ## Validation
 
 **Acceptance.**
-- **Accepted:** the streaming and auth design (decisions 2–8).
-- **Provisional:** the minimum server version (decision 1, 2.26.0), pending the owner's (@djensenius) sign-off, tracked in #48. Issue #48 requires that sign-off, and coordinator approval does not replace it.
-- **Meanwhile:** implementation targets 2.26.0. If the owner chooses a lower floor, a follow-up ADR adds the older code paths (`?token=` streaming, the old non-expiring token); nothing built against 2.26.0 has to be removed.
+- **Accepted:** the streaming and auth design (decisions 2–8) and the minimum server version (decision 1, 2.26.0), approved by the owner in #48.
 
-**Device validation is performed in #49 (P2-03).** It is part of that issue's acceptance criteria. The matrix below is the expected behaviour, derived from the server source. #49 records the observed results on a physical iPhone (iOS 27) and a Mac (macOS 27) against real servers. For each cell, #49 checks:
+**Device validation remains manual in #210.** The matrix below is the expected behaviour, derived from the server source. For each cell, the device checks cover:
   - start
   - seek ±1 h
   - seek into an unbuffered range
@@ -443,21 +441,21 @@ Cons:
 | ≥ 2.28.0 (test on 2.38.0) | as above | as above | as above | as above |
 | Any ≥ 2.26.0 behind a custom-header proxy | Direct play via resource loader | Direct play via resource loader | Error (needs transcode) | Direct play via resource loader |
 
-**Server side observed.** `StreamingFormatContractTests` ([server contracts](../testing/server-contracts.md#streaming-formats)) checks the server's half of this matrix against real 2.26.0, 2.37.2 and 2.38.0 servers, using the app's play request as built on the macOS test host: the play method, track order, `Content-Type` and `206` ranges for direct play, and for Opus and a forced m4b transcode, a playlist and first segment fetched without `Authorization`. The results match this matrix. One thing differs from "relative segment URIs `output-N.ts`" above: every release before 2.29.0 adds `?token=` with the user's legacy, non-expiring token to every segment URI (removed upstream by `2cc6e56b`, "remove token from hls url", 2025-08-19). The suite observes this on 2.26.0, and 2.37.2 and 2.38.0 don't add it. The device checks and the proxy row are still manual (#49). Recorded for the owner's sign-off (#48, #662); decision 1 stays provisional.
+**Server side observed.** `StreamingFormatContractTests` ([server contracts](../testing/server-contracts.md#streaming-formats)) checks the server's half of this matrix against real 2.26.0, 2.37.2 and 2.38.0 servers, using the app's play request as built on the macOS test host: the play method, track order, `Content-Type` and `206` ranges for direct play, and for Opus and a forced m4b transcode, a playlist and first segment fetched without `Authorization`. The results match this matrix. One thing differs from "relative segment URIs `output-N.ts`" above: every release before 2.29.0 adds `?token=` with the user's legacy, non-expiring token to every segment URI (removed upstream by `2cc6e56b`, "remove token from hls url", 2025-08-19). The suite observes this on 2.26.0, and 2.37.2 and 2.38.0 don't add it. Device checks and the proxy row remain manual (#210); the HLS segment-token question remains open (#662).
 
 **Logs and exports (#662).** Whatever #662 decides, the app keeps tokens in stream URLs out of its logs and exports. The app never reads segment URIs itself: `AVPlayer` fetches the playlist, and `PlaybackFailure` keeps an error log entry's domain, status and comment but not its `uri`. `PlayableTrack` descriptions drop the query. `PlaybackFailure` passes AVFoundation's error text through `Log.redact` before the engine logs it publicly. The Logs screen and `audiobookshelf-logs.txt` read through `LogExporter`, whose `Redactor` replaces `token`, `access_token` and `refresh_token` query values, any JWT, and the string values of JSON credential keys (`token`, `accessToken`, `refreshToken`, `apiKey`, their snake_case forms, `password`, `secret`), also when an error's description escapes that JSON again, with `<redacted>`. `RedactorTests`, `LogExporterTests`, `PlaybackFailureTests` and `TrackURLResolverTests` cover an HLS segment URL and the direct-play `?token=` fallback URL. This doesn't choose an option for #662.
 
 The realtime socket, progress sync, local session uploads, playback, CarPlay, the offline notice and download pausing pass an error's text through `Log.redacted(_:)` (or a `localizedDescription` or server message through `Log.redact(_:)`) before logging it publicly, so a URL, request or response quoted in it loses its token. Public error logs of local failures (SwiftData, Keychain, audio session, sleep timer chime, Now Playing, the EPUB reader) and the error case names that playback, progress sync and the ebook reader log are redacted the same way. The socket's URL never carries the token, which goes in the `auth` event; `SocketEndpoint` drops an address's query, fragment and user info (`SocketEndpointTests`). The Logs screen also removes every saved custom header value, which no pattern can recognise: it reads them with `AccountManager.customHeaderValuesForLogs()` and passes them to `LogExporter` (`LogExporterTests`, `LogsModelTests`, `AccountConnectBackendTests`). `Redactor` also removes each value's escaped forms: JSON (with or without `\/` and with or without non-ASCII as `\uXXXX`, in every combination), Swift's `debugDescription`, and percent-encoding, plus each of those escaped once more. That covers a server echoing a value in a JSON error body that an error's description then quotes (`RedactorTests`). This has limits. Values shorter than four characters are skipped, and values from a connection removed earlier in the same launch aren't known. Call sites log through `Log.redact`, which has no secrets, so a custom header value that reaches a public log still shows in Console and sysdiagnose; only the in-app Logs screen and its export remove it. As a fail-safe trade-off, a common value such as `true`, `https` or `application/json` is replaced wherever it appears in that screen and export.
 
-**Additional checks in #49,** on one supported server:
+**Additional server and device checks in #210,** on one supported server:
 - `forceTranscode: true` on an m4b returns `playMethod 2`, and `/hls/…/output.m3u8` plays without any `Authorization` header.
 - `forceDirectPlay: true` on a `.wma` returns `playMethod 0`, and `AVPlayer` fails. This confirms the app must never send `forceDirectPlay: true` blindly.
 - `curl -r 1000-1999` on the public track URL returns `206` with `Content-Range`, both with and without X-Accel (nginx).
 - After a server restart, the track URL returns 404, and the app re-opens the session.
 - Uploading the same local session (same UUID) twice does not create a duplicate.
 
-**Recovery and position tests.** These are engine unit tests with a stubbed player and API client. Where marked, #49 also runs them on a device.
-- **Playlist 404 mid-play:** a 404 on the HLS playlist with the session gone (`GET /api/session/{id}` → 404) recovers through one rebuild. A new `/play` session is opened and the old id is never reused. Playback resumes within ≤ 0.5 s of the saved position at the same rate. On a device (#49), restart the server mid-play.
+**Recovery and position tests.** These are engine unit tests with a stubbed player and API client. Where marked, device checks remain in #210.
+- **Playlist 404 mid-play:** a 404 on the HLS playlist with the session gone (`GET /api/session/{id}` → 404) recovers through one rebuild. A new `/play` session is opened and the old id is never reused. Playback resumes within ≤ 0.5 s of the saved position at the same rate. On a device (#210), restart the server mid-play.
 - **Segment 404 with the session alive:** re-seeks without opening a new session. A failed item is recreated with the same playlist URL.
 - **`/sync` 404 while the session is loaded (#184):** the account's `PlaybackScope` opens a new session for the same media at the current position (`PlaybackCoordinator.replaceGoneSession`), playing only if playback was requested, and the 404'd report's listening time joins the new session (#383). Nothing happens if the session is no longer the loaded one or the scope retired (`PlaybackScopeSyncTests`).
 - **401 on media or on `GET /api/session/{id}`:** the token is refreshed exactly once and recovery happens once. A second 401 in the same episode stops with an error and makes no further refresh or rebuild calls.

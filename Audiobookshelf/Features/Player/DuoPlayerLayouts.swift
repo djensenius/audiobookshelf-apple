@@ -164,65 +164,34 @@
         }
     }
 
-    /// The column layout's toolbar while the toolbar is a vertical bar (the iPhone Duo's outer
-    /// display): the full transport (``TransportToolbarItems``), preferring the vertical bar and
-    /// kept visible, with the other actions in the overflow menu. Their sheets open on the
-    /// trailing edge (``PlayerSheet``).
-    @available(iOS 27.1, *)
-    struct PlayerVerticalToolbar: ToolbarContent {
-        let model: PlayerViewModel
-        @Binding var sheet: PlayerSheet?
-        @Environment(\.locale) private var locale
-        @Environment(AppSettings.self) private var settings: AppSettings?
-
-        var body: some ToolbarContent {
-            TransportToolbarItems(
-                showsPause: model.showsPause, isBuffering: model.isBuffering,
-                jumpBackwardSeconds: model.jumpBackwardSeconds, jumpForwardSeconds: model.jumpForwardSeconds,
-                hasPreviousChapter: model.hasPreviousChapter, hasNextChapter: model.hasNextChapter,
-                showsSkipControls: model.displayOptions.showsSkipControls,
-                haptic: settings?.hapticFeedback ?? .off, locale: locale
-            ) { action in
-                Task { await model.perform(action) }
-            }
-            ToolbarOverflowMenu {
-                ChaptersSlot(model: model, sheet: $sheet)
-                BookmarksSlot(model: model, sheet: $sheet)
-                SleepTimerSlot(model: model, sheet: $sheet)
-                QueueSlot(sheet: $sheet)
-                PlayerOptionsMenu(model: model)
-            }
-        }
-    }
-
     @available(iOS 27.1, *)
     #Preview("Split") {
         NowPlayingView(
             model: .preview(at: 9_500, playing: true),
-            forcedLayout: .init(arrangement: .split, transportInToolbar: false))
+            forcedLayout: .init(arrangement: .split))
     }
 
     @available(iOS 27.1, *)
     #Preview("Tabletop") {
         NowPlayingView(
             model: .preview(at: 9_500, playing: true),
-            forcedLayout: .init(arrangement: .tabletop, transportInToolbar: false))
+            forcedLayout: .init(arrangement: .tabletop))
     }
 
     @available(iOS 27.1, *)
     #Preview("Tabletop, accessibility size") {
         NowPlayingView(
             model: .preview(at: 9_500, playing: true),
-            forcedLayout: .init(arrangement: .tabletop, transportInToolbar: false)
+            forcedLayout: .init(arrangement: .tabletop)
         )
         .dynamicTypeSize(.accessibility3)
     }
 
     @available(iOS 27.1, *)
-    #Preview("Column, vertical toolbar") {
+    #Preview("Column") {
         NowPlayingView(
             model: .preview(at: 9_500, playing: true),
-            forcedLayout: .init(arrangement: .column, transportInToolbar: true))
+            forcedLayout: .init(arrangement: .column))
     }
 
     #Preview("Details pane") {
