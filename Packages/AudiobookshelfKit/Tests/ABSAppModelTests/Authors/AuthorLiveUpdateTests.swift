@@ -71,6 +71,7 @@ private struct AuthorLibraryClient: LibraryService, SeriesAuthorsService {
                 libraryID: "lib1", authors: [.init(id: "a1", numBooks: 3), .init(id: "hidden", numBooks: 4)]))
         visible.value = [Author(id: "a1", name: "Asimov", numBooks: 2)]
         model.apply(.authorCounts(update))
+        model.apply(updated(Author(id: "a1", name: "Asimov", numBooks: 99)))
         #expect(model.authors.first?.bookCount == 1)
         await model.countRefreshTask?.value
         #expect(requests.value == 2)
@@ -91,7 +92,8 @@ private struct AuthorLibraryClient: LibraryService, SeriesAuthorsService {
         await first.value
         let refresh = try #require(model.countRefreshTask)
         let secondCall = try #require(await calls.next())
-        #expect(model.authors.first?.bookCount == 1)
+        #expect(!model.hasLoaded)
+        #expect(model.authors.isEmpty)
         model.apply(.authorCounts(update))
         model.apply(.authorCounts(update))
         secondCall.reply.resume(returning: [Author(id: "a1", name: "Asimov", numBooks: 2)])
@@ -102,6 +104,139 @@ private struct AuthorLibraryClient: LibraryService, SeriesAuthorsService {
         await finalRefresh.value
         #expect(model.authors.first?.bookCount == 3)
         #expect(model.countRefreshTask == nil)
+    }
+
+    @Test func authorChangesDuringScanRefreshSurviveStaleResponseAndCoalesce() async throws {
+        let gate = GatedCalls<String, [Author]>()
+        let model = AuthorsModel(
+            libraryID: "lib1", service: FakeSeriesAuthorsService(authorListHandler: { try await gate.call($0) }))
+        var calls = gate.calls.makeAsyncIterator()
+        let initial = Task { await model.load() }
+        let first = try #require(await calls.next())
+        let old = [Author(id: "a1", name: "Old", numBooks: 1), Author(id: "a2", name: "Removed", numBooks: 1)]
+        first.reply.resume(returning: old)
+        await initial.value
+        let scan = try #require(AuthorCountUpdate(libraryID: "lib1", authors: [.init(id: "a1", numBooks: 99)]))
+        model.apply(.authorCounts(scan))
+        let refresh = try #require(model.countRefreshTask)
+        let second = try #require(await calls.next())
+        model.apply(added(Author(id: "a3", name: "Added", numBooks: 99)))
+        model.apply(updated(Author(id: "a1", name: "New", numBooks: 99)))
+        model.apply(removed("a2"))
+        model.apply(.authorCounts(scan))
+        #expect(model.authors.map(\.name) == ["New", "Added"])
+        #expect(model.authors.map(\.bookCount) == [1, nil])
+        second.reply.resume(returning: old)
+        await refresh.value
+        #expect(model.authors.map(\.name) == ["New", "Added"])
+        let followup = try #require(model.countRefreshTask)
+        let third = try #require(await calls.next())
+        third.reply.resume(returning: [
+            Author(id: "a1", name: "New", numBooks: 2), Author(id: "a3", name: "Added", numBooks: 1),
+        ])
+        await followup.value
+        #expect(model.authors.map(\.name) == ["New", "Added"])
+        #expect(model.authors.first?.bookCount == 2)
+        #expect(model.countRefreshTask == nil)
+    }
+
+    @Test func authorChangeDuringInitialLoadInvalidatesItsSnapshot() async throws {
+        let gate = GatedCalls<String, [Author]>()
+        let model = AuthorsModel(
+            libraryID: "lib1", service: FakeSeriesAuthorsService(authorListHandler: { try await gate.call($0) }))
+        var calls = gate.calls.makeAsyncIterator()
+        let initial = Task { await model.load() }
+        let first = try #require(await calls.next())
+        model.apply(removed("a1"))
+        first.reply.resume(returning: [Author(id: "a1", name: "Old", numBooks: 1)])
+        await initial.value
+        #expect(!model.hasLoaded)
+        #expect(model.authors.isEmpty)
+        let refresh = try #require(model.countRefreshTask)
+        let second = try #require(await calls.next())
+        second.reply.resume(returning: [])
+        await refresh.value
+        #expect(model.hasLoaded)
+        #expect(model.isEmpty)
+    }
+
+    @Test func failedScanRefreshStillFollowsAnAuthorInvalidation() async throws {
+        let gate = GatedCalls<String, [Author]>()
+        let model = AuthorsModel(
+            libraryID: "lib1", service: FakeSeriesAuthorsService(authorListHandler: { try await gate.call($0) }))
+        var calls = gate.calls.makeAsyncIterator()
+        let initial = Task { await model.load() }
+        let first = try #require(await calls.next())
+        first.reply.resume(returning: [Author(id: "a1", name: "Old", numBooks: 1)])
+        await initial.value
+        let scan = try #require(AuthorCountUpdate(libraryID: "lib1", authors: [.init(id: "a1", numBooks: 99)]))
+        model.apply(.authorCounts(scan))
+        let refresh = try #require(model.countRefreshTask)
+        let second = try #require(await calls.next())
+        model.apply(updated(Author(id: "a1", name: "New")))
+        second.reply.resume(throwing: TestError.offline)
+        await refresh.value
+        #expect(model.authors.first?.name == "New")
+        #expect(model.error is TestError)
+        let followup = try #require(model.countRefreshTask)
+        let third = try #require(await calls.next())
+        third.reply.resume(returning: [Author(id: "a1", name: "New", numBooks: 2)])
+        await followup.value
+        #expect(model.authors.first?.bookCount == 2)
+        #expect(model.error == nil)
+    }
+
+    @Test func failedFollowupPreservesAuthorChangesWithoutRetryLoop() async throws {
+        let gate = GatedCalls<String, [Author]>()
+        let model = AuthorsModel(
+            libraryID: "lib1", service: FakeSeriesAuthorsService(authorListHandler: { try await gate.call($0) }))
+        var calls = gate.calls.makeAsyncIterator()
+        let initial = Task { await model.load() }
+        let first = try #require(await calls.next())
+        first.reply.resume(returning: [Author(id: "a1", name: "Old", numBooks: 1)])
+        await initial.value
+        let scan = try #require(AuthorCountUpdate(libraryID: "lib1", authors: [.init(id: "a1", numBooks: 99)]))
+        model.apply(.authorCounts(scan))
+        let refresh = try #require(model.countRefreshTask)
+        let second = try #require(await calls.next())
+        model.apply(updated(Author(id: "a1", name: "New")))
+        second.reply.resume(returning: [Author(id: "a1", name: "Old", numBooks: 1)])
+        await refresh.value
+        let followup = try #require(model.countRefreshTask)
+        let third = try #require(await calls.next())
+        third.reply.resume(throwing: TestError.offline)
+        await followup.value
+        #expect(model.authors == [AuthorSummary(id: "a1", name: "New", bookCount: 1)])
+        #expect(model.error is TestError)
+        #expect(model.countRefreshTask == nil)
+    }
+
+    @Test func supersededLoadsDoNotDiscardTheInvalidation() async throws {
+        let gate = GatedCalls<String, [Author]>()
+        let model = AuthorsModel(
+            libraryID: "lib1", service: FakeSeriesAuthorsService(authorListHandler: { try await gate.call($0) }))
+        var calls = gate.calls.makeAsyncIterator()
+        let initial = Task { await model.load() }
+        let first = try #require(await calls.next())
+        first.reply.resume(returning: [Author(id: "a1", name: "Old", numBooks: 1)])
+        await initial.value
+        let scan = try #require(AuthorCountUpdate(libraryID: "lib1", authors: [.init(id: "a1", numBooks: 99)]))
+        model.apply(.authorCounts(scan))
+        let refresh = try #require(model.countRefreshTask)
+        let second = try #require(await calls.next())
+        let manual = Task { await model.load() }
+        let third = try #require(await calls.next())
+        model.apply(updated(Author(id: "a1", name: "New")))
+        second.reply.resume(returning: [Author(id: "a1", name: "Stale", numBooks: 9)])
+        await refresh.value
+        third.reply.resume(returning: [Author(id: "a1", name: "Old", numBooks: 1)])
+        await manual.value
+        #expect(model.authors.first?.name == "New")
+        let followup = try #require(model.countRefreshTask)
+        let fourth = try #require(await calls.next())
+        fourth.reply.resume(returning: [Author(id: "a1", name: "New", numBooks: 2)])
+        await followup.value
+        #expect(model.authors.first?.bookCount == 2)
     }
 
     @Test func failedRefreshKeepsSafeCountsAndTheNextEventCanRetry() async throws {
@@ -148,11 +283,16 @@ private struct AuthorLibraryClient: LibraryService, SeriesAuthorsService {
             model.apply(.authorCounts(update))
             let refresh = try #require(model.countRefreshTask)
             let second = try #require(await calls.next())
+            model.apply(updated(Author(id: "a1", name: "New")))
             store.attach(client: FakeLibraryService(), connectionKey: accountB)
+            // Even a new session of the same identity must not retry the old request.
+            store.attach(client: client, connectionKey: accountA)
             second.reply.resume(returning: [Author(id: "a1", name: "Asimov", numBooks: 4)])
             await refresh.value
             #expect(model.authors.first?.bookCount == 1)
+            #expect(model.authors.first?.name == "New")
             #expect(model.error == nil)
+            #expect(model.countRefreshTask == nil)
 
             store.attach(client: nil, connectionKey: accountA, isOffline: true)
             model.apply(.authorCounts(update))

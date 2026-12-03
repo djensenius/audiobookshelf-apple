@@ -25,7 +25,8 @@ public final class AuthorsModel {
 
     @ObservationIgnored private let service: any SeriesAuthorsService
     @ObservationIgnored private var sequence = 0
-    /// Scan counts are not permission-filtered. Coalesce their invalidations into a list reload.
+    /// Scan counts are not permission-filtered. Coalesce scan and in-flight author changes into
+    /// a permission-filtered list reload.
     @ObservationIgnored private var needsCountRefresh = false
     @ObservationIgnored private(set) var countRefreshTask: Task<Void, Never>?
 
@@ -59,11 +60,20 @@ public final class AuthorsModel {
         isLoading = false
         switch result {
         case .success(let loaded):
-            authors = loaded.map(AuthorSummary.init(author:))
-            hasLoaded = true
-            error = nil
+            // A live change arrived after this request began: don't undo it with this snapshot,
+            // even temporarily or when the subsequent refresh fails.
+            if !needsCountRefresh {
+                authors = loaded.map(AuthorSummary.init(author:))
+                hasLoaded = true
+                error = nil
+            }
         case .failure(let error):
-            if !(error is CancellationError) { self.error = error }
+            if error is CancellationError {
+                // The session or its request ended. Don't retry on a later session's client.
+                needsCountRefresh = false
+            } else {
+                self.error = error
+            }
         }
         scheduleCountRefresh()
     }
@@ -72,7 +82,8 @@ public final class AuthorsModel {
     /// appended, or replaces the one with its ID; an update replaces it in place; a removal drops
     /// it. A payload without a book count keeps the shown one. Scan counts are only invalidations:
     /// reload the server's permission-filtered list, including after any load already in flight.
-    /// Other changes before the first load and changes in other libraries are ignored.
+    /// Author changes during a load invalidate its snapshot; other changes before the first load
+    /// and changes in other libraries are ignored.
     public func apply(_ change: LibraryChange) {
         guard change.libraryID == libraryID else { return }
         if case .authorCounts(let update) = change {
@@ -81,10 +92,12 @@ public final class AuthorsModel {
             scheduleCountRefresh()
             return
         }
-        guard hasLoaded, case .author(let change) = change else { return }
+        guard case .author(let change) = change else { return }
+        if isLoading { needsCountRefresh = true }
+        guard hasLoaded else { return }
         switch change {
         case .added(let author, _):
-            if !replace(author) { authors.append(AuthorSummary(author: author)) }
+            if !replace(author) { authors.append(summary(author)) }
         case .updated(let author, _):
             replace(author)
         case .removed(let id, _):
@@ -108,10 +121,19 @@ public final class AuthorsModel {
     @discardableResult
     private func replace(_ author: Author) -> Bool {
         guard let index = authors.firstIndex(where: { $0.id == author.id }) else { return false }
-        let summary = AuthorSummary(author: author)
+        let summary = summary(author)
         authors[index] = AuthorSummary(
             id: summary.id, name: summary.name, bookCount: summary.bookCount ?? authors[index].bookCount,
             hasImage: summary.hasImage, imageUpdatedAt: summary.imageUpdatedAt)
         return true
+    }
+
+    /// Author events may also contain unfiltered totals. While reconciling a live change, keep
+    /// the last filtered count (or none for an addition) until the server-filtered reload.
+    private func summary(_ author: Author) -> AuthorSummary {
+        let summary = AuthorSummary(author: author)
+        guard isLoading || needsCountRefresh else { return summary }
+        return AuthorSummary(
+            id: summary.id, name: summary.name, hasImage: summary.hasImage, imageUpdatedAt: summary.imageUpdatedAt)
     }
 }
