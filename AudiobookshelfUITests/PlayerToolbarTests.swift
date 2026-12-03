@@ -47,5 +47,26 @@ final class PlayerToolbarTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+
+        /// The transport (#736) is inline in the player's column, not a toolbar item: the play or pause
+        /// button is hittable and isn't inside any toolbar.
+        @MainActor
+        func testTransportIsInlineNotInTheToolbar() throws {
+            let app = signIn(launchArguments: Self.launchArguments)
+            open(.player, in: app)
+
+            // The mini player's play/pause sits under the full player, so pick the hittable one.
+            let transport = app.buttons.matching(
+                NSPredicate(format: "identifier IN {'player.play', 'player.pause'}"))
+            XCTAssertTrue(
+                transport.firstMatch.waitForExistence(timeout: Self.fixtureTimeout),
+                "The player has no play or pause button")
+            XCTAssertTrue(
+                transport.allElementsBoundByIndex.contains(where: \.isHittable),
+                "The play or pause button isn't hittable")
+            let inToolbar = app.toolbars.buttons.matching(
+                NSPredicate(format: "identifier IN {'player.play', 'player.pause'}"))
+            XCTAssertEqual(inToolbar.count, 0, "The transport is in a toolbar")
+        }
     #endif
 }
