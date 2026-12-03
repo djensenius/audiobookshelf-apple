@@ -130,6 +130,36 @@ private final class IdentityKeychain: KeychainStoring {
         #expect(keychain.writes.count == 1)
     }
 
+    @Test func legacyOpenIDCookiesSurviveMigrationAndReconstruction() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let legacy = #"""
+            {
+                "session": {
+                    "accessToken": "access-1",
+                    "refreshToken": "refresh-1",
+                    "openIDSession": {"authMethod": "openid-mobile", "idToken": "legacy-id-token"}
+                },
+                "customHeaders": {"X-Proxy": "old"}
+            }
+            """#
+        try keychain.backing.set(
+            Data(legacy.utf8), for: CredentialVault.item(id), accessibility: .afterFirstUnlock)
+        #expect(try stored(keychain, id).sessionInstanceID == nil)
+        let cookies = try #require(OpenIDSessionCookies(authMethod: "openid-mobile", idToken: "legacy-id-token"))
+        let expected = StoredSession(tokens: first, openIDSession: cookies)
+
+        let migrated = try await provider(keychain, id).loadIdentifiedSession()
+        let identity = try #require(migrated.sessionInstanceID)
+        #expect(migrated.session == expected)
+        let envelope = try stored(keychain, id)
+        #expect(envelope.session == expected && envelope.customHeaders == headers)
+        #expect(envelope.sessionInstanceID == identity)
+        let reconstructed = try await provider(keychain, id).loadIdentifiedSession()
+        #expect(reconstructed.session == expected && reconstructed.sessionInstanceID == identity)
+        #expect(keychain.writes.count == 1)
+    }
+
     @Test func failedMigrationKeepsCredentialsAndRetriesWithoutPublishingIdentity() async throws {
         let keychain = IdentityKeychain()
         let id = UUID()
@@ -218,7 +248,7 @@ private final class IdentityKeychain: KeychainStoring {
     }
 
     @Test(arguments: [false, true])
-    func readersCannotObserveAHalfCommittedSignInOrRefresh(signingIn: Bool) async throws {
+    func storageBeforeCommitAndSessionReadsAfterCommitStayConsistent(signingIn: Bool) async throws {
         let keychain = IdentityKeychain()
         let id = UUID()
         let credentials = provider(keychain, id)
@@ -238,15 +268,11 @@ private final class IdentityKeychain: KeychainStoring {
         let during = try stored(keychain, id)
         #expect(during.session == original.session && during.sessionInstanceID == original.sessionInstanceID)
         #expect(during.customHeaders == headers && keychain.writes.count == 1)
-        let attempted = StubGate()
-        let reading = Task {
-            attempted.reach()
-            return try await credentials.loadIdentifiedSession()
-        }
-        await attempted.arrived()
         gate.open()
+        // Awaiting the writer establishes the read's ordering. A signal before an actor call
+        // would not prove the call was queued, so this test makes no mailbox-ordering claim.
         try await writing.value
-        let observed = try await reading.value
+        let observed = try await credentials.loadIdentifiedSession()
         let committed = try stored(keychain, id)
         #expect(observed.session?.tokens == second && observed.session == committed.session)
         #expect(observed.sessionInstanceID != nil && observed.sessionInstanceID == committed.sessionInstanceID)
@@ -255,7 +281,7 @@ private final class IdentityKeychain: KeychainStoring {
         #expect(keychain.writes.count == 2)
     }
 
-    @Test func signInQueuedDuringMigrationReplacesItsIdentityAndCredentials() async throws {
+    @Test func signInAfterMigrationReplacesItsIdentityAndCredentials() async throws {
         let keychain = IdentityKeychain()
         let id = UUID()
         try seed(keychain, id, identityJSON: nil)
@@ -265,16 +291,12 @@ private final class IdentityKeychain: KeychainStoring {
         let migrating = Task { try await credentials.loadIdentifiedSession() }
         await gate.arrived()
         #expect(try stored(keychain, id).sessionInstanceID == nil)
-        let attempted = StubGate()
-        let signingIn = Task {
-            attempted.reach()
-            return try await credentials.signIn(
-                StoredSession(tokens: second, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
-        }
-        await attempted.arrived()
         gate.open()
         let migrated = try await migrating.value
-        _ = try await signingIn.value
+        // Complete migration before submitting sign-in; do not infer actor submission order
+        // from work a different task performs before its actor call.
+        _ = try await credentials.signIn(
+            StoredSession(tokens: second, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
         let current = try await credentials.loadIdentifiedSession()
         let committed = try stored(keychain, id)
         #expect(migrated.session?.tokens == first && migrated.sessionInstanceID != nil)
@@ -282,6 +304,10 @@ private final class IdentityKeychain: KeychainStoring {
         #expect(current.sessionInstanceID != migrated.sessionInstanceID)
         #expect(committed.session == current.session && committed.sessionInstanceID == current.sessionInstanceID)
         #expect(committed.customHeaders == ["X-Proxy": "new"] && keychain.writes.count == 2)
+        let migrationWrite = try JSONDecoder().decode(Envelope.self, from: #require(keychain.writes.first ?? nil))
+        #expect(
+            migrationWrite.session == migrated.session && migrationWrite.sessionInstanceID == migrated.sessionInstanceID
+        )
     }
 
     @Test(arguments: [false, true])
