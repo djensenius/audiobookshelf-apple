@@ -180,6 +180,28 @@ import Testing
         #expect(ImageStubProtocol.route(host)?.requests.count == 2)
     }
 
+    @Test func aLeasedCorruptCopyDoesNotHideTheRecoveredWidgetCover() async throws {
+        let (pipeline, store) = await harness.make(downloaded: try downloaded(updatedAt: 2), isOnline: { false })
+        let key = key()
+        let corrupt = harness.directory.url.appending(path: "corrupt")
+        try Data("truncated".utf8).write(to: corrupt)
+        var otherConsumer: LeasedFile? = try await store.insert(
+            moving: corrupt, for: key, pathExtension: "webp", generation: 0)
+        let oldURL = try #require(otherConsumer?.url)
+
+        let recovered = try await pipeline.ensureCoverFile(for: key)
+        let candidates = CoverFileStore.cachedFiles(for: CoverLocator(key), in: store.directory)
+        #expect(candidates == [oldURL, recovered])
+        #expect(try Data(contentsOf: oldURL) == Data("truncated".utf8))
+        let image = try #require(
+            ImageThumbnail.cachedCover(for: CoverLocator(key), in: store.directory, maxPixelSize: 600))
+        #expect(image.width == 300 && image.height == 480)
+        #expect(await store.isLeased(oldURL))
+        otherConsumer = nil
+        #expect(!FileManager.default.fileExists(atPath: oldURL.path))
+        #expect(CoverFileStore.cachedFiles(for: CoverLocator(key), in: store.directory) == [recovered])
+    }
+
     @Test func anOlderDownloadedCoverIsFetchedInsteadOfStoredUnderANewerKey() async throws {
         let host = PipelineHarness.pngRoute(width: 300, height: 480)
         let (pipeline, store) = await harness.make(host: host, downloaded: try downloaded(updatedAt: 1))

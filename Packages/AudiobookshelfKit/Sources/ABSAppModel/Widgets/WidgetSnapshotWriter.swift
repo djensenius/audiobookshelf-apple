@@ -24,6 +24,8 @@ public protocol WidgetTimelineReloading: AnyObject {
 ///   connection does (``followRejectedSwitches(of:)``), since then no session starts or ends,
 ///   and when its connection's credentials expire while it isn't the running session's
 ///   (``connectionExpired(_:)``), or its running session ends as a switch after they did.
+/// - A failed publication retries five times with backoff, retaining the latest snapshot;
+///   a later update can start another retry sequence after that.
 /// - It ignores snapshots for any connection but the running session's, so a tick from the
 ///   ending session can't write the snapshot back after a sign-out cleared it.
 @MainActor
@@ -68,6 +70,9 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     private var pending: WidgetSnapshot?
     private var pendingCoverKey: ImageKey?
     private var trailing: Task<Void, Never>?
+    /// The latest snapshot whose immediate publication failed.
+    private var publicationPending: (snapshot: WidgetSnapshot, coverKey: ImageKey?)?
+    private var publicationRetry: Task<Void, Never>?
     private var following: Task<Void, Never>?
     private var removals: Task<Void, Never>?
     private var launch: Task<Void, Never>?
@@ -103,6 +108,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         launch?.cancel()
         rejectedSwitches?.cancel()
         trailing?.cancel()
+        publicationRetry?.cancel()
     }
 
     /// Records the current item's snapshot, subject to the rules above. `nil` (no item, as after
@@ -113,7 +119,18 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         guard snapshot != written else {
             // Back where it was written: a throttled position mustn't overwrite it later.
             cancelTrailingWrite()
+            cancelPublicationRetry()
             prepareCover(coverKey)
+            return
+        }
+        if publicationPending != nil {
+            if publicationRetry != nil {
+                // Keep the latest state without retrying on every playback tick.
+                publicationPending = (snapshot, coverKey)
+            } else {
+                // A new observation can restart recovery after the bounded retries ended.
+                publish(snapshot, coverKey: coverKey)
+            }
             return
         }
         if let written, let lastWrite, Self.positionOnly(written, snapshot) {
@@ -126,7 +143,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
                 return
             }
         }
-        if write(snapshot) { prepareCover(coverKey) }
+        publish(snapshot, coverKey: coverKey)
     }
 
     /// Deletes the snapshot, so the widget shows its empty state.
@@ -142,6 +159,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         setExemptions([])
         lastWrite = nil
         cancelTrailingWrite()
+        cancelPublicationRetry()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
     }
 
@@ -237,9 +255,13 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     /// isn't suspended before the trailing write (a seek while paused, then leaving the app).
     /// Nothing is pending after ``sessionWillEnd(_:)``, so a late flush writes nothing.
     public func flush() async {
+        if let publicationPending, publicationPending.snapshot.serverID == connectionID {
+            publish(publicationPending.snapshot, coverKey: publicationPending.coverKey)
+            return
+        }
         guard let pending, pending.serverID == connectionID else { return }
         let key = pendingCoverKey
-        if write(pending) { prepareCover(key) }
+        publish(pending, coverKey: key)
     }
 
     public func sessionWillEnd(_ reason: SessionEndReason) async {
@@ -247,6 +269,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         connectionID = nil
         runningSessionExpired = false
         cancelTrailingWrite()
+        cancelPublicationRetry()
         switch reason {
         case .signOut, .removed, .expired: clear()
         // Its credentials expired while the switch began: it's signed out now.
@@ -255,6 +278,48 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     }
 
     // MARK: - Writing
+
+    private func publish(_ snapshot: WidgetSnapshot, coverKey: ImageKey?) {
+        if write(snapshot) {
+            prepareCover(coverKey)
+        } else {
+            // A stale position must not overwrite a failed item transition.
+            cancelTrailingWrite()
+            publicationPending = (snapshot, coverKey)
+            if publicationRetry == nil { schedulePublicationRetry() }
+        }
+    }
+
+    /// Retry a bounded number of times without requiring a new player observation.
+    private func schedulePublicationRetry() {
+        let sleep = self.sleep
+        publicationRetry = Task { [weak self] in
+            var delay: TimeInterval = 30
+            for _ in 0..<5 {
+                do {
+                    try await sleep(delay)
+                } catch {
+                    if !Task.isCancelled { self?.publicationRetry = nil }
+                    return
+                }
+                guard !Task.isCancelled, let self, let pending = self.publicationPending,
+                    pending.snapshot.serverID == self.connectionID
+                else { return }
+                if self.write(pending.snapshot) {
+                    self.prepareCover(pending.coverKey)
+                    return
+                }
+                delay = min(delay * 2, 300)
+            }
+            self?.publicationRetry = nil
+        }
+    }
+
+    private func cancelPublicationRetry() {
+        publicationRetry?.cancel()
+        publicationRetry = nil
+        publicationPending = nil
+    }
 
     private func write(_ snapshot: WidgetSnapshot) -> Bool {
         // Keep both covers protected until the new snapshot is on disk. A failed write keeps
@@ -275,6 +340,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         written = snapshot
         lastWrite = now()
         cancelTrailingWrite()
+        cancelPublicationRetry()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
         return true
     }

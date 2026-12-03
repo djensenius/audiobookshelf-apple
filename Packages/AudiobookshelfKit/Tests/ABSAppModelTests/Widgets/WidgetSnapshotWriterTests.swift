@@ -141,6 +141,19 @@ private func context(_ server: UUID) -> SessionContext {
 
     private var onDisk: WidgetSnapshot? { WidgetSnapshot.read(from: file) }
 
+    /// Simulates an unwritable destination while preserving the published bytes for restoration.
+    private func blockWrites() throws -> URL {
+        let saved = directory.appending(path: "saved.json")
+        try FileManager.default.moveItem(at: file, to: saved)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        return saved
+    }
+
+    private func restoreWrites(from saved: URL) throws {
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: saved, to: file)
+    }
+
     // MARK: Encoding
 
     @Test func writesTheSnapshotWithoutTokensAndReloadsTheWidget() async throws {
@@ -223,6 +236,95 @@ private func context(_ server: UUID) -> SessionContext {
     }
 
     // MARK: Throttling
+
+    @Test func failedPausedPublicationRetriesAndKeepsThePublishedSnapshot() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = await writer()
+        let old = snapshot(playing: false)
+        let next = snapshot(item: "li_2", playing: false)
+        writer.update(old)
+        let saved = try blockWrites()
+        writer.update(next)
+        #expect(WidgetSnapshot.read(from: saved) == old)
+        #expect(reloader.kinds.count == 1)
+        #expect(await eventually { sleeper.sleeping == 1 })
+        try restoreWrites(from: saved)
+        sleeper.wake()
+        #expect(await eventually { onDisk == next })
+        #expect(reloader.kinds.count == 2)
+    }
+
+    @Test func failedTransitionSupersedesAnOlderPendingPositionAndKeepsTheLatestPosition() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = await writer()
+        writer.update(snapshot(playing: false))
+        writer.update(snapshot(at: 20, playing: false))
+        #expect(await eventually { sleeper.sleeping == 1 })
+        let saved = try blockWrites()
+        writer.update(snapshot(item: "li_2", at: 30, playing: false))
+        writer.update(snapshot(item: "li_2", at: 40, playing: false))
+        #expect(await eventually { sleeper.waits.count == 2 && sleeper.sleeping == 1 })
+        try restoreWrites(from: saved)
+        sleeper.wake()
+        #expect(await eventually { onDisk == snapshot(item: "li_2", at: 40, playing: false) })
+        await writer.flush()
+        #expect(onDisk == snapshot(item: "li_2", at: 40, playing: false))
+        #expect(reloader.kinds.count == 2)
+    }
+
+    @Test func newerItemSupersedesFailedPublication() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = await writer()
+        writer.update(snapshot(playing: false))
+        let saved = try blockWrites()
+        writer.update(snapshot(item: "li_2", playing: false))
+        #expect(await eventually { sleeper.sleeping == 1 })
+        writer.update(snapshot(item: "li_3", playing: false))
+        try restoreWrites(from: saved)
+        sleeper.wake()
+        #expect(await eventually { onDisk == snapshot(item: "li_3", playing: false) })
+        #expect(reloader.kinds.count == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func clearingOrStoppingCancelsPublicationRecovery(clear: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = await writer()
+        let old = snapshot(playing: false)
+        writer.update(old)
+        let saved = try blockWrites()
+        writer.update(snapshot(item: "li_2", playing: false))
+        #expect(await eventually { sleeper.sleeping == 1 })
+        try restoreWrites(from: saved)
+        if clear {
+            writer.clear()
+        } else {
+            await writer.sessionWillEnd(.switch)
+        }
+        #expect(await eventually { sleeper.sleeping == 0 })
+        sleeper.wake()
+        await writer.flush()
+        for _ in 0..<100 { await Task.yield() }
+        #expect(onDisk == (clear ? nil : old))
+    }
+
+    @Test func publicationRecoveryStopsAfterBoundedBackoff() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = await writer()
+        writer.update(snapshot(playing: false))
+        let saved = try blockWrites()
+        writer.update(snapshot(item: "li_2", playing: false))
+        for count in 1...5 {
+            #expect(await eventually { sleeper.waits.count == count && sleeper.sleeping == 1 })
+            sleeper.wake()
+        }
+        #expect(await eventually { sleeper.sleeping == 0 })
+        #expect(sleeper.waits == [30, 60, 120, 240, 300])
+        for _ in 0..<100 { await Task.yield() }
+        try restoreWrites(from: saved)
+        writer.update(snapshot(item: "li_2", playing: false))
+        #expect(onDisk == snapshot(item: "li_2", playing: false))
+    }
 
     @Test func positionTicksWaitForTheMinimumInterval() async {
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -652,6 +754,8 @@ private func context(_ server: UUID) -> SessionContext {
         try FileManager.default.removeItem(at: file)
         try FileManager.default.moveItem(at: saved, to: file)
         #expect(onDisk == snapshot(playing: false))
+        // The player returned to the published item, superseding the failed transition.
+        writer.update(snapshot(playing: false), coverKey: a)
 
         covers.makeAvailable()
         sleeper.wake()

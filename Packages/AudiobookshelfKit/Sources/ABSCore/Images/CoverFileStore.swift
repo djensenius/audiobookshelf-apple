@@ -255,13 +255,20 @@ public actor CoverFileStore {
     /// it neither leases nor touches the file, so the app may evict or replace it meanwhile:
     /// a reader that can't open it shows its placeholder.
     public static func cachedFile(for locator: CoverLocator, in directory: URL) -> URL? {
+        cachedFiles(for: locator, in: directory).first
+    }
+
+    /// All copies available to a read-only consumer. A replaced copy can remain until its
+    /// leases end, so a reader that cannot decode one should try the others.
+    public static func cachedFiles(for locator: CoverLocator, in directory: URL) -> [URL] {
         let folder = directory.appending(path: locator.serverID.uuidString, directoryHint: .isDirectory)
         let stem = locator.fileStem
+        var files: [URL] = []
         for ext in extensions {
             let url = folder.appending(path: "\(stem).\(ext)")
-            if (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { return url }
+            if (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { files.append(url) }
         }
-        return nil
+        return files
     }
 
     /// Keeps the files of `keys`, whatever their extension, out of LRU eviction, replacing the
