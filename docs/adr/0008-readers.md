@@ -375,7 +375,7 @@ run in the spike. They are acceptance criteria of the issues below:
   [`ComicReader.vue`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers/ComicReader.vue),
   [`PdfReader.vue`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/components/readers/PdfReader.vue),
   [`assets/ebooks/mobi.js`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/assets/ebooks/mobi.js), and
-  [`package.json`](../../package.json).
+  [`package.json`](https://github.com/djensenius/audiobookshelf-apple/blob/f9f623582a55daeaddd02a90d380c243a86aa322/package.json).
 - Platform research: [`docs/research/platform-apis.md` §7 Zip / CBZ extraction](../research/platform-apis.md).
 - Audiobookshelf web client and server (read-only):
   [`client/components/readers/`](https://github.com/advplyr/audiobookshelf/tree/master/client/components/readers),
