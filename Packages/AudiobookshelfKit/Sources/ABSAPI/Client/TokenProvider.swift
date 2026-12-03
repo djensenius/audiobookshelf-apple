@@ -77,7 +77,8 @@ public protocol TokenProvider: Sendable {
     /// Reads the pair, session identity and initial pair atomically. The initial pair is the pair
     /// saved by sign-in, or first loaded in this process; it does not change on refresh. Providers
     /// that can replace a session with identical tokens must implement all snapshot operations
-    /// atomically. Identity values are scoped to this provider and need not survive process exit.
+    /// atomically. Non-`nil` identities strictly increase for each replacement or expiry, are
+    /// scoped to this provider, and need not survive process exit.
     func tokenSnapshot() async -> TokenSnapshot?
     func replaceTokens(expected: TokenSnapshot, with new: AuthTokens) async -> Bool
     func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool

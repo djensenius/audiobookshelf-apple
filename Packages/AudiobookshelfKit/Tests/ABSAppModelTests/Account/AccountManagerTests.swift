@@ -1133,6 +1133,85 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
     }
 
+    /// A→B belongs to the old session; a later sign-in starts again at A.
+    @Test(arguments: [0, 1, 2], [false, true])
+    func rejectionOfRotatedOldSessionCannotExpireIdenticalSignIn(
+        rejectionPoint: Int, refreshNewSession: Bool
+    ) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        let original = try #require(try harness.session(id))
+        server.expireAccessToken()
+
+        let oldRequest: Task<AuthResponse, any Error>
+        let oldRejection: StubGate
+        if rejectionPoint == 2 {
+            let firstRefresh = server.hold("/auth/refresh", answeringOnArrival: true)
+            oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+            await firstRefresh.arrived()
+            server.update { $0.authorizeStatus = 401 }
+            oldRejection = server.hold("/api/authorize", answeringOnArrival: true)
+            firstRefresh.open()
+            await oldRejection.arrived()
+        } else {
+            _ = try await client.send(AuthEndpoints.authorize())
+            server.revokeSession()
+            oldRejection = server.hold(
+                rejectionPoint == 0 ? "/api/authorize" : "/auth/refresh", answeringOnArrival: true)
+            oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+            await oldRejection.arrived()
+        }
+        #expect(try harness.session(id)?.tokens != original.tokens)
+        _ = try await manager.credentials(for: id).signIn(original, customHeaders: [:])
+        server.update { $0.authorizeStatus = nil }
+        if refreshNewSession {
+            server.update {
+                $0.accessToken = "expired"
+                $0.refreshToken = original.refreshToken
+            }
+            _ = try await client.send(AuthEndpoints.authorize())
+        }
+        let newSession = try #require(try harness.session(id))
+        server.revokeSession()
+        oldRejection.open()
+        await #expect(throws: CancellationError.self) { try await oldRequest.value }
+        #expect(try harness.session(id) == newSession)
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func retainedClientBoundsReceiptStatesAcrossSignInsWithAnOldRequestInFlight(reuseTokens: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        server.expireAccessToken()
+        _ = try await client.send(AuthEndpoints.authorize())
+        let held = server.hold("/api/authorize", answeringOnArrival: true)
+        let oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+        await held.arrived()
+
+        for n in 0..<40 {
+            let seed = reuseTokens ? 0 : n
+            let tokens = AuthTokens(accessToken: "seed-access-\(seed)", refreshToken: "seed-refresh-\(seed)")
+            _ = try await manager.credentials(for: id).signIn(
+                StoredSession(tokens: tokens, openIDSession: nil), customHeaders: [:])
+            server.update {
+                $0.accessToken = "expired"
+                $0.refreshToken = tokens.refreshToken
+            }
+            _ = try await client.send(AuthEndpoints.authorize())
+            #expect(await client.pairStateCount <= 2)
+        }
+        held.open()
+        _ = try await oldRequest.value
+        #expect(await client.pairStateCount <= 1)
+    }
+
     /// A reconnect is bound to its connection: while the offline account's server is back but a
     /// cancelled sign-in has marked another connection used, reconnecting signs the offline one in
     /// (control: `restoreSession()` takes the other account).

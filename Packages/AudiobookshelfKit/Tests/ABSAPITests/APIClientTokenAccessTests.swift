@@ -1142,7 +1142,139 @@ private final class HeldTaggedReadProvider: TokenProvider {
     }
 }
 
+/// A session-aware provider that can delay a captured read or a committed swap.
+private actor GatedSessionProvider: TokenProvider {
+    private var current: AuthTokens?
+    private var initial: AuthTokens
+    private var generation = 1
+    private var holdRead = false
+    private var holdSwap = false
+    private let readEntered = Checkpoint()
+    private let readReleased = Checkpoint()
+    private let swapEntered = Checkpoint()
+    private let swapReleased = Checkpoint()
+
+    init(_ tokens: AuthTokens) {
+        current = tokens
+        initial = tokens
+    }
+
+    func signIn(_ tokens: AuthTokens) {
+        generation += 1
+        current = tokens
+        initial = tokens
+    }
+
+    func holdNextRead() { holdRead = true }
+    func holdNextSwap() { holdSwap = true }
+    nonisolated func readHeld() async { await readEntered.reached() }
+    nonisolated func releaseRead() { readReleased.pass() }
+    nonisolated func swapHeld() async { await swapEntered.reached() }
+    nonisolated func releaseSwap() { swapReleased.pass() }
+
+    func tokens() -> AuthTokens? { current }
+
+    func tokenSnapshot() async -> TokenSnapshot? {
+        let snapshot = current.map {
+            TokenSnapshot(tokens: $0, sessionGeneration: generation, sessionInitialTokens: initial)
+        }
+        if holdRead {
+            holdRead = false
+            readEntered.pass()
+            await readReleased.reached()
+        }
+        return snapshot
+    }
+
+    func replaceTokens(expected: AuthTokens, with new: AuthTokens) -> Bool {
+        guard current == expected else { return false }
+        current = new
+        return true
+    }
+
+    func replaceTokens(expected: TokenSnapshot, with new: AuthTokens) async -> Bool {
+        guard expected.sessionGeneration == generation, replaceTokens(expected: expected.tokens, with: new) else {
+            return false
+        }
+        if holdSwap {
+            holdSwap = false
+            swapEntered.pass()
+            await swapReleased.reached()
+        }
+        return true
+    }
+
+    func expireSession(ifCurrent rejected: AuthTokens) -> Bool {
+        guard current == rejected else { return false }
+        current = nil
+        generation += 1
+        return true
+    }
+}
+
 @Suite struct APIClientPairStateTests {
+    /// An older snapshot can return after a newer session has refreshed. Its receipt must stay
+    /// until that read finishes, then be removed without disturbing the current session's.
+    @Test func delayedSessionReadKeepsItsReceiptUntilItReturns() async throws {
+        let t = Int(now.timeIntervalSince1970)
+        let oldToken = makeJWT(claims: #"{"n":"old","iat":\#(t - 3600),"exp":\#(t)}"#)
+        let server = StubServer { request in
+            if request.url?.path == refreshPath {
+                if request.value(forHTTPHeaderField: "x-refresh-token") == "refresh-1" {
+                    return .json(#"{"user":{"accessToken":"\#(oldToken)","refreshToken":"refresh-2"}}"#)
+                }
+                return .json(#"{"user":{"accessToken":"new-access","refreshToken":"new-refresh"}}"#)
+            }
+            return request.value(forHTTPHeaderField: "Authorization") == "Bearer new-access"
+                ? .json(#"{"ok":true}"#) : .text("Unauthorized", status: 401)
+        }
+        let tokens = GatedSessionProvider(AuthTokens(accessToken: expiringToken, refreshToken: "refresh-1"))
+        let client = try makeClient(server, tokens: tokens)
+        await client.setNow { now }
+        #expect(try await client.accessToken(replacing: nil) == oldToken)
+        await tokens.holdNextRead()
+        let stale = Task { try await client.accessToken(replacing: nil) }
+        await tokens.readHeld()
+
+        await tokens.signIn(AuthTokens(accessToken: "new-seed", refreshToken: "new-seed"))
+        _ = try await client.send(Endpoint<OK>(.get, "/api/me"))
+        #expect(await client.pairStateCount == 2)
+        tokens.releaseRead()
+        #expect(try await stale.value == oldToken)
+        #expect(server.requests(path: refreshPath).count == 2)
+        #expect(await client.pairStateCount == 1)
+    }
+
+    /// A swap may commit before replacement but return after the newer session has refreshed.
+    @Test func lateOldSessionSwapKeepsNewSessionsReceipt() async throws {
+        let t = Int(now.timeIntervalSince1970)
+        let oldToken = makeJWT(claims: #"{"n":"old","iat":\#(t - 3600),"exp":\#(t)}"#)
+        let newToken = makeJWT(claims: #"{"n":"new","iat":\#(t - 3600),"exp":\#(t)}"#)
+        let server = StubServer { request in
+            if request.url?.path == refreshPath {
+                let old = request.value(forHTTPHeaderField: "x-refresh-token") == "refresh-1"
+                return .json(
+                    #"{"user":{"accessToken":"\#(old ? oldToken : newToken)","refreshToken":"rotated"}}"#)
+            }
+            return request.value(forHTTPHeaderField: "Authorization") == "Bearer \(newToken)"
+                ? .json(#"{"ok":true}"#) : .text("Unauthorized", status: 401)
+        }
+        let tokens = GatedSessionProvider(AuthTokens(accessToken: expiringToken, refreshToken: "refresh-1"))
+        let client = try makeClient(server, tokens: tokens)
+        await client.setNow { now }
+        await tokens.holdNextSwap()
+        let old = Task { try await client.accessToken(replacing: nil) }
+        await tokens.swapHeld()
+
+        await tokens.signIn(AuthTokens(accessToken: "new-seed", refreshToken: "new-seed"))
+        _ = try await client.send(Endpoint<OK>(.get, "/api/me"))
+        tokens.releaseSwap()
+        #expect(try await old.value == newToken)
+        #expect(try await client.accessToken(replacing: nil) == newToken)
+        #expect(server.requests(path: refreshPath).count == 2)
+        #expect(await client.pairStateCount == 1)
+    }
+
     /// A delayed read returns pair A after a sign-in stored B and B's early refresh failed
     /// transiently. B keeps its retry pause, so the next caller gets B without a refresh.
     @Test func staleReadDoesNotDropCurrentPairsRetryPause() async throws {
