@@ -275,6 +275,68 @@ import Testing
     }
 }
 
+@Suite struct OverrideTests {
+    @Test func changesOnlyTheSelectedLocaleAndKey() throws {
+        let legacy = [
+            LocaleFile(name: "en-us", strings: ["A": "A", "B": "B"]),
+            LocaleFile(name: "de", strings: ["A": "alt", "B": "unverändert"]),
+            LocaleFile(name: "fr", strings: ["A": "ancien"]),
+        ]
+        let merged = try LocaleFile.merging(legacy: legacy, native: [])
+        let result = try LocaleFile.applyingOverrides(
+            [LocaleFile(name: "de", strings: ["A": "neu"])], to: merged, legacy: legacy)
+        #expect(
+            result == [
+                LocaleFile(name: "de", strings: ["A": "neu", "B": "unverändert"]),
+                legacy[0],
+                legacy[2],
+            ])
+    }
+
+    @Test func repositoryOverridesProduceCorrectCatalog() throws {
+        let root = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let legacy = try LocaleFile.load(directory: root.appending(path: ImportCommand.legacyPath))
+        let native = try LocaleFile.load(directory: root.appending(path: ImportCommand.nativePath))
+        let overrides = try LocaleFile.load(directory: root.appending(path: ImportCommand.overridesPath))
+        let files = try LocaleFile.applyingOverrides(
+            overrides, to: LocaleFile.merging(legacy: legacy, native: native), legacy: legacy)
+        let result = try CatalogBuilder.build(files: files)
+        let catalog = try #require(JSONSerialization.jsonObject(with: Data(result.json.utf8)) as? [String: Any])
+        let strings = try #require(catalog["strings"] as? [String: [String: Any]])
+        for (key, locale, value) in [
+            ("LabelContinueSeries", "et", "Jätka sarja"),
+            ("ButtonSwitchServerUser", "lt", "Keisti serverį/vartotoją"),
+        ] {
+            let localizations = strings[key]?["localizations"] as? [String: [String: [String: String]]]
+            #expect(localizations?[locale]?["stringUnit"] == ["state": "translated", "value": value])
+        }
+        let checkedIn = try String(contentsOf: root.appending(path: ImportCommand.catalogPath), encoding: .utf8)
+        #expect(result.json == checkedIn)
+    }
+
+    @Test func rejectsInvalidOverrides() throws {
+        let legacy = [
+            LocaleFile(name: "en-us", strings: ["A": "Hello {0}"]),
+            LocaleFile(name: "de", strings: ["A": "Hallo {0}"]),
+        ]
+        let invalid = [
+            LocaleFile(name: "en-us", strings: ["A": "Hello"]),
+            LocaleFile(name: "fr", strings: ["A": "Bonjour"]),
+            LocaleFile(name: "de", strings: ["Missing": "Hallo"]),
+            LocaleFile(name: "de", strings: ["A": " "]),
+            LocaleFile(name: "de", strings: ["A": "Hallo {1}"]),
+            LocaleFile(name: "de", strings: [:], plurals: ["A": ["other": "{0}"]]),
+        ]
+        for file in invalid {
+            #expect(throws: ImportError.self) {
+                try LocaleFile.applyingOverrides([file], to: legacy, legacy: legacy)
+            }
+        }
+    }
+}
+
 @Suite struct ImportCommandTests {
     let root: URL
 
@@ -316,6 +378,31 @@ import Testing
         #expect(run().status == 0)
         #expect(run().status == 0)
         #expect(run("--check").status == 0)
+    }
+
+    @Test func overridesSurviveUpstreamChangesAndPreserveDuplicateValidation() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(#"{"ButtonCancel": "Lokal"}"#, to: "Localization/overrides/de.json")
+        #expect(run().status == 0)
+        let url = root.appending(path: ImportCommand.catalogPath)
+        let original = try String(contentsOf: url, encoding: .utf8)
+        #expect(original.contains(#""value" : "Lokal""#))
+
+        try write(#"{"ButtonCancel": "Updated upstream"}"#, to: "strings/de.json")
+        #expect(run("--check").status == 0)
+        try write("{}", to: "strings/de.json")
+        #expect(run("--check").status == 0)
+        #expect(try String(contentsOf: url, encoding: .utf8) == original)
+
+        try write(#"{"ButtonCancel": "Native duplicate"}"#, to: "Localization/native/de.json")
+        let duplicate = run("--check")
+        #expect(duplicate.status == 1)
+        #expect(duplicate.log.contains { $0.contains("native de.json defines ButtonCancel") })
+        try write("{}", to: "Localization/native/de.json")
+        try write("{}", to: "strings/en-us.json")
+        let removed = run("--check")
+        #expect(removed.status == 1)
+        #expect(removed.log.contains { $0.contains("override ButtonCancel is not a legacy source string") })
     }
 
     @Test func infoPlistMismatchFailsBothModes() throws {

@@ -3,7 +3,7 @@ import Foundation
 /// The `import-strings` command:
 /// `import-strings [--check] [--root <repository root>] [--baseline-base <git ref>]`.
 ///
-/// Reads `strings/*.json` and `Localization/native/*.json` under the root, writes ABSUI's
+/// Reads `strings/*.json`, `Localization/native/*.json`, and `Localization/overrides/*.json` under the root, writes ABSUI's
 /// `Localizable.xcstrings`, and verifies the app's `CFBundleLocalizations`. With `--check`
 /// it writes nothing and fails if either is out of date. Both modes also check the Swift
 /// sources (``SourceScanner``): they fail on a key missing from `en-us.json` or a hard-coded
@@ -16,6 +16,7 @@ public enum ImportCommand {
     public static let infoPlistPath = "Audiobookshelf/Info.plist"
     public static let legacyPath = "strings"
     public static let nativePath = "Localization/native"
+    public static let overridesPath = "Localization/overrides"
 
     /// Runs the command and returns the process exit status.
     public static func run(arguments: [String], root defaultRoot: URL, log: (String) -> Void = { print($0) }) -> Int32 {
@@ -51,10 +52,11 @@ public enum ImportCommand {
         let files: [LocaleFile]
         let native: [LocaleFile]
         do {
+            let legacy = try LocaleFile.load(directory: root.appending(path: legacyPath))
             native = try LocaleFile.load(directory: root.appending(path: nativePath))
-            files = try LocaleFile.merging(
-                legacy: LocaleFile.load(directory: root.appending(path: legacyPath)),
-                native: native
+            let merged = try LocaleFile.merging(legacy: legacy, native: native)
+            files = try LocaleFile.applyingOverrides(
+                LocaleFile.load(directory: root.appending(path: overridesPath)), to: merged, legacy: legacy
             )
             result = try CatalogBuilder.build(files: files)
         } catch {

@@ -365,7 +365,7 @@ append_section() {
   echo
   echo "- [ ] Triage each change: port / not applicable / already covered"
   if ((area_counts[7] > 0)); then
-    echo "- [ ] Run \`mise run strings\` and \`mise run strings:check\` for the changed translations"
+    echo "- [ ] Check local divergences in docs/localization.md; run \`mise run strings\`, \`mise run strings:check\`, and \`mise run test:tools\` for the changed translations"
   fi
   echo "- [ ] Link porting PRs here"
   echo "- [ ] Close when triaged and ported"

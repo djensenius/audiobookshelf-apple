@@ -3,11 +3,11 @@
 The flat JSON files in `strings/` are translation data synced from upstream
 ([advplyr/audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app)), where
 translators edit them in Weblate. Update them here through upstream sync, not direct
-translation edits. Keys only the native app needs live in `Localization/native/`. `mise run strings`
-merges both into the String Catalog the native app uses:
+translation edits. Keys only the native app needs live in `Localization/native/`; local corrections to
+upstream translations live in `Localization/overrides/`. `mise run strings` builds the catalog:
 
 ```
-strings/*.json + Localization/native/*.json
+strings/*.json + Localization/native/*.json + Localization/overrides/*.json
   ── mise run strings ──▶  Packages/AudiobookshelfKit/Sources/ABSUI/Resources/Localizable.xcstrings
 ```
 
@@ -25,6 +25,28 @@ never edit the catalog by hand or in Xcode's catalog editor: the next import ove
 
 The importer is the local package `Tools/StringsImport` (library `StringsImportCore`, executable
 `import-strings`). It is not part of the app or `AudiobookshelfKit`.
+
+## Local divergences from upstream
+
+Until these regressions are fixed upstream, the importer applies these overrides after merging
+legacy and native strings:
+
+| File | Key | Local value | Reason |
+| --- | --- | --- | --- |
+| `Localization/overrides/et.json` | `LabelContinueSeries` | `Jätka sarja` | Upstream says leave/skip rather than continue. |
+| `Localization/overrides/lt.json` | `ButtonSwitchServerUser` | `Keisti serverį/vartotoją` | The button navigates to the server list, not just user switching. |
+
+Override files use the legacy locale filenames and may contain only nonempty string values for
+keys in the legacy English source; the locale must exist upstream and cannot be English. Native
+keys still cannot duplicate legacy keys. Overrides take precedence even when upstream changes or
+removes a translation, and use the normal placeholder checks and conversion.
+
+When syncing upstream translations, re-check these values against upstream. Once upstream is
+corrected, remove the corresponding override and documentation row, but retain the catalog-value
+regression test. If upstream removes or changes the source key, the importer fails for review
+instead of silently ignoring it.
+Run `mise run strings`, `mise run strings:check`, and `mise run test:tools` after syncing.
+See [issue #720](https://github.com/djensenius/audiobookshelf-apple/issues/720).
 
 ## Adding a string
 
