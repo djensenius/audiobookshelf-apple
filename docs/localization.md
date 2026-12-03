@@ -3,8 +3,8 @@
 The flat JSON files in `strings/` are legacy data synced from upstream
 ([advplyr/audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app)), where
 translators edit them in Weblate. They are read-only here, like the rest of the legacy
-code. Keys only the native app needs live in `Localization/native/`. `mise run strings`
-merges both into the String Catalog the native app uses:
+code, except for the documented local divergences below. Keys only the native app needs live in
+`Localization/native/`. `mise run strings` merges both into the String Catalog the native app uses:
 
 ```
 strings/*.json + Localization/native/*.json
@@ -25,6 +25,21 @@ never edit the catalog by hand or in Xcode's catalog editor: the next import ove
 
 The importer is the local package `Tools/StringsImport` (library `StringsImportCore`, executable
 `import-strings`). It is not part of the app or `AudiobookshelfKit`.
+
+## Local divergences from upstream
+
+Until these regressions are fixed upstream, preserve these exceptions when syncing `strings/`:
+
+| File | Key | Local value | Reason |
+| --- | --- | --- | --- |
+| `strings/et.json` | `LabelContinueSeries` | `Jätka sarja` | Upstream says leave/skip rather than continue. |
+| `strings/lt.json` | `ButtonSwitchServerUser` | `Keisti serverį/vartotoją` | The button navigates to the server list, not just user switching. |
+
+When porting upstream translations, re-check these values against upstream and preserve them
+unless the regressions have been resolved. Run `mise run strings`, `mise run strings:check`,
+and `mise run test:tools`; the importer tests guard these local values even if a sync also
+regenerates the catalog. Once upstream is corrected, remove the corresponding exception and test.
+See [issue #720](https://github.com/djensenius/audiobookshelf-apple/issues/720).
 
 ## Adding a string
 

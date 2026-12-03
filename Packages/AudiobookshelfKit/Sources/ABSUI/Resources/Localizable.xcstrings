@@ -28537,7 +28537,7 @@
         "lt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keisti vartotoją"
+            "value" : "Keisti serverį/vartotoją"
           }
         },
         "lv" : {
@@ -57575,7 +57575,7 @@
         "et" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Jäta sarja"
+            "value" : "Jätka sarja"
           }
         },
         "fa" : {

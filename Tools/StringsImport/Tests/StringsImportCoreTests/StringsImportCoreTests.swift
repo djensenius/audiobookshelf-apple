@@ -88,6 +88,16 @@ import Testing
         #expect(throws: ImportError.self) { try LocaleMapping.appleIdentifier(forFileName: fileName) }
     }
 
+    @Test func preservesLocalTranslationDivergences() throws {
+        let directory = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "strings")
+        let files = try LocaleFile.load(directory: directory)
+        #expect(files.first { $0.name == "et" }?.strings["LabelContinueSeries"] == "Jätka sarja")
+        #expect(files.first { $0.name == "lt" }?.strings["ButtonSwitchServerUser"] == "Keisti serverį/vartotoją")
+    }
+
     @Test func mapsEveryRepositoryStringsFile() throws {
         let directory = URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
