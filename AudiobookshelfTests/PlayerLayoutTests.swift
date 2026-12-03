@@ -4,16 +4,13 @@ import Testing
 
 @testable import Audiobookshelf
 
-/// The full player's layout selection (#84): from size classes, the fold and the toolbar's vertical
-/// bar, never the device model.
+/// The full player's layout selection (#84): from size classes and the fold, never the device model.
 @Suite struct PlayerLayoutTests {
     private func resolve(
-        supported: Bool = true, regularWidth: Bool, regularHeight: Bool, fold: PlayerFold? = PlayerFold.flat,
-        verticalToolbar: Bool = false
+        supported: Bool = true, regularWidth: Bool, regularHeight: Bool, fold: PlayerFold? = PlayerFold.flat
     ) -> PlayerLayout {
         PlayerLayout.resolve(
-            supportsArrangements: supported, regularWidth: regularWidth, regularHeight: regularHeight, fold: fold,
-            verticalToolbar: verticalToolbar)
+            supportsArrangements: supported, regularWidth: regularWidth, regularHeight: regularHeight, fold: fold)
     }
 
     /// Before iOS 27.1 and on macOS the player keeps its column, whatever the display.
@@ -21,41 +18,34 @@ import Testing
         for fold in [nil, PlayerFold.flat, .vertical, .horizontal] {
             for regular in [false, true] {
                 let layout = resolve(
-                    supported: false, regularWidth: regular, regularHeight: regular, fold: fold, verticalToolbar: true)
+                    supported: false, regularWidth: regular, regularHeight: regular, fold: fold)
                 #expect(layout == .fallback)
             }
         }
-        #expect(PlayerLayout.fallback == PlayerLayout(arrangement: .column, transportInToolbar: false))
+        #expect(PlayerLayout.fallback == PlayerLayout(arrangement: .column))
     }
 
     /// The inner display, flat or in book pose, splits the controls and the details half and half.
     @Test func aRegularDisplaySplits() {
         #expect(resolve(regularWidth: true, regularHeight: true).arrangement == .split)
         #expect(resolve(regularWidth: true, regularHeight: true, fold: .vertical).arrangement == .split)
-        #expect(!resolve(regularWidth: true, regularHeight: true, verticalToolbar: true).transportInToolbar)
     }
 
     /// Laptop pose puts the controls on the bottom half, even on a regular display, instead of
     /// splitting them onto the top half.
     @Test func aHorizontalFoldIsTabletop() {
         for regular in [false, true] {
-            let layout = resolve(
-                regularWidth: regular, regularHeight: regular, fold: .horizontal, verticalToolbar: true)
-            #expect(layout == PlayerLayout(arrangement: .tabletop, transportInToolbar: false))
+            let layout = resolve(regularWidth: regular, regularHeight: regular, fold: .horizontal)
+            #expect(layout == PlayerLayout(arrangement: .tabletop))
         }
     }
 
-    /// Compact sizes (the outer display, an iPhone) keep the column; the transport moves to the
-    /// toolbar only when the toolbar is a vertical bar, so an iPhone keeps its bottom bar.
+    /// Compact sizes (the outer display, an iPhone) keep the column, transport included, even
+    /// when the toolbar is a vertical bar (#736).
     @Test func compactSizesKeepTheColumn() {
         let sizes = [(false, false), (false, true), (true, false)]
         for (width, height) in sizes {
-            #expect(
-                resolve(regularWidth: width, regularHeight: height)
-                    == PlayerLayout(arrangement: .column, transportInToolbar: false))
-            #expect(
-                resolve(regularWidth: width, regularHeight: height, verticalToolbar: true)
-                    == PlayerLayout(arrangement: .column, transportInToolbar: true))
+            #expect(resolve(regularWidth: width, regularHeight: height) == PlayerLayout(arrangement: .column))
         }
     }
 
@@ -63,21 +53,15 @@ import Testing
     /// column's scrubber and transport never cross the hinge; the transport stays in the pane.
     @Test func aVerticalFoldSplitsAtEverySize() {
         for (width, height) in [(false, false), (false, true), (true, false), (true, true)] {
-            for verticalToolbar in [false, true] {
-                let layout = resolve(
-                    regularWidth: width, regularHeight: height, fold: .vertical, verticalToolbar: verticalToolbar)
-                #expect(layout == PlayerLayout(arrangement: .split, transportInToolbar: false))
-            }
+            let layout = resolve(regularWidth: width, regularHeight: height, fold: .vertical)
+            #expect(layout == PlayerLayout(arrangement: .split))
         }
     }
 
     /// Until the fold is first measured the player keeps the column, so laptop pose doesn't build
     /// the split first and then flash to tabletop.
     @Test func anUnmeasuredFoldKeepsTheColumn() {
-        for verticalToolbar in [false, true] {
-            let layout = resolve(regularWidth: true, regularHeight: true, fold: nil, verticalToolbar: verticalToolbar)
-            #expect(layout == PlayerLayout(arrangement: .column, transportInToolbar: verticalToolbar))
-        }
+        #expect(resolve(regularWidth: true, regularHeight: true, fold: nil) == PlayerLayout(arrangement: .column))
     }
 
     /// The fold comes from the first active division's shape; flat without one.

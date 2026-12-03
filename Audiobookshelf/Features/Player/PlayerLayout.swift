@@ -22,9 +22,9 @@ enum PlayerFold: Equatable {
     }
 }
 
-/// How the full player arranges itself (#84). Picked from size classes, the fold and whether
-/// the toolbar is a vertical bar, never from the device model, so an iPhone Duo, an iPad and an
-/// iPhone get the layout their space calls for.
+/// How the full player arranges itself (#84). Picked from size classes and the fold, never from
+/// the device model or the toolbar's orientation, so an iPhone Duo, an iPad and an iPhone get the
+/// layout their space calls for.
 struct PlayerLayout: Equatable {
     enum Arrangement: Equatable, CaseIterable {
         /// One column: the cover, titles, scrubber, transport and secondary controls. The only
@@ -45,34 +45,27 @@ struct PlayerLayout: Equatable {
     }
 
     var arrangement: Arrangement
-    /// Whether the transport buttons are in the toolbar, preferring its vertical bar, with the
-    /// other actions in its overflow menu, instead of in the column. Only for the column, while
-    /// the toolbar is a vertical bar (the Duo's outer display).
-    var transportInToolbar: Bool
-
     /// The layout before iOS 27.1 and on macOS: unchanged.
-    static let fallback = PlayerLayout(arrangement: .column, transportInToolbar: false)
+    static let fallback = PlayerLayout(arrangement: .column)
 
     /// - Parameters:
-    ///   - supportsArrangements: Whether `ArrangementView` and the vertical-bar toolbar APIs are
+    ///   - supportsArrangements: Whether `ArrangementView` is
     ///     available (iOS 27.1 and later); otherwise the layout is ``fallback``.
     ///   - regularWidth, regularHeight: The horizontal and vertical size classes.
     ///   - fold: The display's fold, from its reserved regions; `nil` until it's first measured,
     ///     which keeps the column so laptop pose doesn't flash the split first.
-    ///   - verticalToolbar: Whether the toolbar is a vertical bar (`toolbarVerticalEdge` isn't `nil`).
     static func resolve(
-        supportsArrangements: Bool, regularWidth: Bool, regularHeight: Bool, fold: PlayerFold?,
-        verticalToolbar: Bool
+        supportsArrangements: Bool, regularWidth: Bool, regularHeight: Bool, fold: PlayerFold?
     ) -> PlayerLayout {
         guard supportsArrangements else { return .fallback }
-        guard let fold else { return PlayerLayout(arrangement: .column, transportInToolbar: verticalToolbar) }
-        if fold == .horizontal { return PlayerLayout(arrangement: .tabletop, transportInToolbar: false) }
+        guard let fold else { return PlayerLayout(arrangement: .column) }
+        if fold == .horizontal { return PlayerLayout(arrangement: .tabletop) }
         // An active vertical fold splits at any size: the column would put the scrubber and
         // transport across the hinge.
         if fold == .vertical || (regularWidth && regularHeight) {
-            return PlayerLayout(arrangement: .split, transportInToolbar: false)
+            return PlayerLayout(arrangement: .split)
         }
-        return PlayerLayout(arrangement: .column, transportInToolbar: verticalToolbar)
+        return PlayerLayout(arrangement: .column)
     }
 }
 

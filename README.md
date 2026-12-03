@@ -2,11 +2,16 @@
 
 A native SwiftUI client for a self-hosted [Audiobookshelf](https://www.audiobookshelf.org)
 server, targeting iPhone, iPad, iPhone Duo, Mac, and CarPlay.
+The minimum iOS, iPadOS, and macOS version is 27.0.
+It requires Audiobookshelf server **2.26.0 or newer**
+([ADR 0007](docs/adr/0007-streaming.md)). CarPlay requires an Apple-approved
+entitlement that has not yet been added.
 
 > [!WARNING]
-> **Status: early conversion — not yet usable.** The native app is being built
-> from scratch. Follow progress on the
-> [roadmap board](https://github.com/users/djensenius/projects/15).
+> Follow development and remaining validation on the
+> [issue tracker](https://github.com/djensenius/audiobookshelf-apple/issues).
+> No public TestFlight invitation has been verified; see
+> [TestFlight status](https://github.com/djensenius/audiobookshelf-apple/issues/20).
 
 ## Technical direction
 
@@ -19,16 +24,21 @@ server, targeting iPhone, iPad, iPhone Duo, Mac, and CarPlay.
 
 ## Building
 
-Requires Xcode 27.2 and [mise](https://mise.jdx.dev). Open
-`Audiobookshelf.xcodeproj` in Xcode, or from the command line:
+On an Apple silicon Mac, install Xcode 27.2 at `/Applications/Xcode.app` and
+[mise](https://mise.jdx.dev). Complete Xcode's first-launch setup and install
+the iOS simulator platform in Xcode. From a clone of this repository:
 
 ```sh
 mise install
-mise run build:ios     # or build:macos
-mise run test          # package and macOS app tests
-mise run test:ios      # app tests on the iPhone Duo simulator
-mise run lint          # ShellCheck, actionlint, swift format
+mise run build:ios     # unsigned iOS Simulator build
+# or: mise run build:macos  # unsigned macOS build
 ```
+
+Tasks use `/Applications/Xcode.app` unless `DEVELOPER_DIR` is set. The iOS
+task also builds the package for the arm64 simulator. Alternatively open
+`Audiobookshelf.xcodeproj` in Xcode and build the `Audiobookshelf` scheme;
+device builds require appropriate signing. For tests, lint, and contribution
+guidance see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Relationship to upstream
 
