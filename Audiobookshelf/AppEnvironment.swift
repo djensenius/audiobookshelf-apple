@@ -186,7 +186,7 @@ final class AppEnvironment {
 
         // Widgets (#89).
         let widgetSnapshots = Self.makeWidgetSnapshotWriter(
-            accounts: accounts, lifecycle: lifecycle, storeLocation: storeLocation)
+            accounts: accounts, lifecycle: lifecycle, storeLocation: storeLocation, pipeline: images.pipeline)
         lifecycle.register(widgetSnapshots, stage: .connect)
         // The app's one player, across every account's session: its item and play state.
         widgetSnapshots.follow(playback.player)

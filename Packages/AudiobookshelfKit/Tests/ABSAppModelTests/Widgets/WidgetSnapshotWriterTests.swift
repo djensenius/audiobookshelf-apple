@@ -1,9 +1,19 @@
 import ABSCore
+import CoreGraphics
 import Foundation
+import ImageIO
 import Observation
 import Testing
+import UniformTypeIdentifiers
 
 @testable import ABSAppModel
+
+private struct WidgetTestCovers: DownloadedCoverLookup {
+    let file: URL
+    func downloadedCover(for key: ImageKey) async -> DownloadedCover? {
+        DownloadedCover(fileURL: file, updatedAt: Int.max)
+    }
+}
 
 @MainActor
 private final class FakeReloader: WidgetTimelineReloading {
@@ -500,6 +510,41 @@ private func context(_ server: UUID) -> SessionContext {
     }
 
     // MARK: Player
+
+    /// The player's full cover key populates the file named by the published locator (#729).
+    @Test func playerCoverIsWrittenWhereTheWidgetReadsIt() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appending(path: "download.jpg")
+        let bitmap = try #require(
+            CGContext(
+                data: nil, width: 400, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(bitmap.makeImage())
+        let destination = try #require(
+            CGImageDestinationCreateWithURL(source as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        try #require(CGImageDestinationFinalize(destination))
+        let images = directory.appending(path: "Images")
+        let store = CoverFileStore(directory: images, limit: 1_000_000)
+        let pipeline = ImagePipeline(
+            limits: .iPhone, fileStore: store, downloadedCovers: WidgetTestCovers(file: source), isOnline: { false })
+        let writer = WidgetSnapshotWriter(fileURL: file, reloader: reloader, pipeline: pipeline)
+        await writer.sessionDidStart(context(FakePlaybackControl.serverID))
+        let suite = "WidgetSnapshotWriterTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let playback = FakePlaybackControl()
+        let player = PlayerViewModel(playback: playback, settings: AppSettings(defaults: defaults))
+        writer.follow(player)
+        playback.load(FakePlaybackControl.bookSession(), at: 150, playing: true)
+
+        #expect(await eventually { self.onDisk?.cover != nil && self.reloader.kinds.count >= 2 })
+        let locator = try #require(onDisk?.cover)
+        let cached = try #require(CoverFileStore.cachedFile(for: locator, in: images))
+        #expect(CGImageSourceCreateWithURL(cached as CFURL, nil) != nil)
+        #expect(locator == player.coverKey.map { CoverLocator($0.with(bucket: .small)) })
+    }
 
     @Test func playerSnapshotIsTheLoadedItemWithItsSmallCover() throws {
         let suite = "WidgetSnapshotWriterTests.\(UUID())"
