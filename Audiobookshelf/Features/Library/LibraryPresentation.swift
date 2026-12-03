@@ -34,14 +34,18 @@ enum LibraryPresentation {
         let model = LibraryItemsModel(
             client: services, libraryID: key.libraryID, mediaType: mediaType,
             stored: store.viewPreferences(libraryID: key.libraryID), pinnedFilter: pinnedFilter,
-            connectionKey: connection,
-            persist: { [weak store] libraryID, previous, preferences in
+            connectionKey: connection, features: store.features,
+            persist: { [weak store] libraryID, previous, preferences, forceSort in
                 store?.saveViewPreferences(
-                    preferences, changedFrom: previous, libraryID: libraryID, connectionKey: connection)
+                    preferences, changedFrom: previous, libraryID: libraryID, connectionKey: connection,
+                    forceSort: forceSort)
             },
             map: { ItemSummary(item: $0) })
         store.observeViewPreferences(connectionKey: connection, owner: model) { [weak model] libraryID, preferences in
             model?.applySaved(preferences, libraryID: libraryID)
+        }
+        store.observeService(connectionKey: connection, owner: model) { [weak model] features in
+            model?.reconnect(features: features)
         }
         return model
     }
@@ -131,8 +135,11 @@ struct LibraryFilterValue: Hashable, Identifiable {
 
 extension LibraryPresentation {
     /// The sort menu of a library of `mediaType` (legacy `OrderModal.vue`), the selected key with its direction.
-    static func sortOptions(for mediaType: MediaType, preferences: LibraryViewPreferences) -> [LibrarySortOption] {
-        LibrarySortKey.keys(for: mediaType).map { key in
+    static func sortOptions(
+        for mediaType: MediaType, preferences: LibraryViewPreferences, features: ServerFeatures? = nil
+    ) -> [LibrarySortOption] {
+        let preferences = preferences.effective(for: mediaType, features: features)
+        return LibrarySortKey.keys(for: mediaType, features: features).map { key in
             let isSelected = key == preferences.sort
             return LibrarySortOption(
                 key: key, titleKey: titleKey(for: key), isSelected: isSelected,
@@ -286,6 +293,6 @@ extension LibraryPresentation {
     /// Chooses `key` (legacy `OrderModal.vue`): the selected key flips the direction, another one sets it.
     @MainActor
     static func selectSort(_ key: LibrarySortKey, in model: LibraryItemsModel) {
-        model.update { $0.selectSort(key) }
+        model.selectSort(key)
     }
 }

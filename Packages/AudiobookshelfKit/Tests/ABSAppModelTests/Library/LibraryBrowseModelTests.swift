@@ -37,7 +37,7 @@ private struct Harness {
         })
         model = LibraryBrowseModel(
             client: service, libraryID: libraryID, mediaType: mediaType, stored: stored, pinnedFilter: pinnedFilter,
-            pageSize: pageSize, persist: { id, _, preferences in saved.value[id] = preferences },
+            pageSize: pageSize, persist: { id, _, preferences, _ in saved.value[id] = preferences },
             map: { Slim(id: $0.id) })
     }
 }
@@ -48,6 +48,54 @@ private func page(_ ids: [String], total: Int, page: Int = 0) throws -> PagedRes
 
 @MainActor
 @Suite struct LibraryBrowseModelTests {
+    @Test func unsupportedSortIsPreservedUntilAnExplicitChoice() async throws {
+        let requests = Locked<[LibraryQuery]>([])
+        let saved = Locked<LibraryViewPreferences?>(nil)
+        let service = FakeLibraryService(itemsHandler: { _, query in
+            requests.value.append(query)
+            return try page([], total: 0)
+        })
+        let original = LibraryViewPreferences(sort: .progressFinished, descending: false)
+        let model = LibraryBrowseModel(
+            client: service, libraryID: "books", mediaType: .book, stored: original,
+            persist: { _, _, value, _ in saved.value = value }, map: { Slim(id: $0.id) })
+        await model.load()?.value
+        #expect(requests.value.last?.sort == "addedAt")
+        #expect(requests.value.last?.descending == true)
+        #expect(saved.value == nil)
+        #expect(model.preferences == original)
+        #expect(model.effectivePreferences.sort == .addedAt)
+        await model.update { $0.filter = .init(group: .genres, value: "G") }?.value
+        #expect(saved.value?.sort == .progressFinished)
+        model.update { $0.viewMode = .list }
+        #expect(saved.value?.sort == .progressFinished)
+
+        await model.reconnect(features: ServerFeatures(serverVersion: "2.29.0"))?.value
+        #expect(requests.value.last?.sort == "progress.finishedAt")
+        #expect(requests.value.last?.descending == false)
+        await model.reconnect(features: nil)?.value
+        await model.selectSort(.addedAt)?.value
+        #expect(saved.value?.sort == .addedAt)
+        #expect(saved.value?.descending == false)
+        await model.reconnect(features: ServerFeatures(serverVersion: "2.29.0"))?.value
+        #expect(requests.value.last?.sort == "addedAt")
+    }
+
+    @Test func explicitDirectionReplacesFallbackEvenWhenItMatchesSavedDirection() async throws {
+        let saved = Locked<LibraryViewPreferences?>(nil)
+        let service = FakeLibraryService(itemsHandler: { _, _ in try page([], total: 0) })
+        let model = LibraryBrowseModel(
+            client: service, libraryID: "books", mediaType: .book,
+            stored: LibraryViewPreferences(sort: .progress, descending: false),
+            persist: { _, previous, value, forceSort in
+                saved.value = LibraryViewPreferences(sort: .progress, descending: true)
+                    .merging(value, from: previous, forceSort: forceSort)
+            }, map: { Slim(id: $0.id) })
+        await model.setDescending(false)?.value
+        #expect(saved.value?.sort == .addedAt)
+        #expect(saved.value?.descending == false)
+    }
+
     @Test func loadsSlimValuesWithTheQueryFromThePreferences() async throws {
         let harness = Harness(
             stored: LibraryViewPreferences(sort: .title, descending: false, filter: .init(group: .genres, value: "G")))

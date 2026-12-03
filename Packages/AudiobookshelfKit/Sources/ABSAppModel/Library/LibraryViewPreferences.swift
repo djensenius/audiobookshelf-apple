@@ -37,6 +37,18 @@ public enum LibrarySortKey: String, Sendable, Hashable, CaseIterable {
         mediaType == .podcast ? podcastKeys : bookKeys
     }
 
+    public func isSupported(by features: ServerFeatures?) -> Bool {
+        switch self {
+        case .progress: features?.supportsProgressSort == true
+        case .progressStarted, .progressFinished: features?.supportsProgressDateSorts == true
+        default: true
+        }
+    }
+
+    public static func keys(for mediaType: MediaType, features: ServerFeatures?) -> [LibrarySortKey] {
+        keys(for: mediaType).filter { $0.isSupported(by: features) }
+    }
+
     /// The sort a key of the other library type becomes (legacy `checkUpdateLibrarySortFilter`);
     /// a key with no counterpart becomes the title.
     fileprivate func repaired(for mediaType: MediaType) -> LibrarySortKey {
@@ -152,13 +164,16 @@ public struct LibraryViewPreferences: Sendable, Hashable, Codable {
 
     /// These preferences with each field that differs between `previous` and `changed` taken from
     /// `changed`: a writer's change merged into the latest stored value, so it never overwrites a
-    /// field another writer saved meanwhile.
-    public func merging(_ changed: LibraryViewPreferences, from previous: LibraryViewPreferences)
+    /// field another writer saved meanwhile. An explicit sort choice sets `forceSort` to replace
+    /// both sort and direction even if one of them matches `previous`.
+    public func merging(
+        _ changed: LibraryViewPreferences, from previous: LibraryViewPreferences, forceSort: Bool = false
+    )
         -> LibraryViewPreferences
     {
         var result = self
-        if changed.sort != previous.sort { result.sort = changed.sort }
-        if changed.descending != previous.descending { result.descending = changed.descending }
+        if forceSort || changed.sort != previous.sort { result.sort = changed.sort }
+        if forceSort || changed.descending != previous.descending { result.descending = changed.descending }
         if changed.filter != previous.filter { result.filter = changed.filter }
         if changed.viewMode != previous.viewMode { result.viewMode = changed.viewMode }
         if changed.collapseSeries != previous.collapseSeries { result.collapseSeries = changed.collapseSeries }
@@ -186,6 +201,16 @@ public struct LibraryViewPreferences: Sendable, Hashable, Codable {
             result.filter = nil
         }
         if mediaType == .podcast { result.collapseSeries = false }
+        return result
+    }
+
+    /// The usable sort without changing the saved preference. Unknown capabilities are unsupported.
+    public func effective(for mediaType: MediaType, features: ServerFeatures?) -> LibraryViewPreferences {
+        var result = resolved(for: mediaType)
+        if !result.sort.isSupported(by: features) {
+            result.sort = .addedAt
+            result.descending = true
+        }
         return result
     }
 

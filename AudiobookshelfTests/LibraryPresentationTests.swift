@@ -405,9 +405,23 @@ private func shownIDs(_ host: LibraryModelHost?, for key: BrowseModelKey) -> [St
         for key in [LibrarySortKey.progress, .progressStarted, .progressFinished, .duration] {
             #expect(!podcast.contains(key))
         }
-        let books = LibraryPresentation.sortOptions(for: .book, preferences: LibraryViewPreferences()).map(\.key)
+        let books = LibraryPresentation.sortOptions(
+            for: .book, preferences: LibraryViewPreferences(), features: ServerFeatures(serverVersion: "2.29.0")
+        ).map(\.key)
         #expect(books == LibrarySortKey.bookKeys)
         #expect(!books.contains(.episodeCount) && !books.contains(.podcastAuthor))
+    }
+
+    @Test func progressSortMenuFollowsCapabilitiesAndShowsFallback() {
+        let saved = LibraryViewPreferences(sort: .progressFinished, descending: false)
+        for (version, expected) in [(nil, 0), ("2.26.9", 0), ("2.27.0", 1), ("2.29.0", 3)] {
+            let features = version.flatMap(ServerFeatures.init(serverVersion:))
+            let options = LibraryPresentation.sortOptions(for: .book, preferences: saved, features: features)
+            let keys = options.map(\.key)
+            #expect(keys.filter { [.progress, .progressStarted, .progressFinished].contains($0) }.count == expected)
+            #expect(options.first { $0.isSelected }?.key == (expected == 3 ? .progressFinished : .addedAt))
+            #expect(options.first { $0.isSelected }?.arrowSymbol == (expected == 3 ? "arrow.up" : "arrow.down"))
+        }
     }
 
     @Test func sortMenuMarksTheSelectedKeyWithItsDirection() {
