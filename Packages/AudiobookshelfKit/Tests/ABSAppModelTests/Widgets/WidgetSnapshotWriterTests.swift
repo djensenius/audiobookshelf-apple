@@ -686,10 +686,18 @@ private func context(_ server: UUID) -> SessionContext {
         sleeper.wake()
         #expect(await eventually { sleeper.waits.count == 2 && sleeper.sleeping == 1 })
         #expect(sleeper.waits == [30, 60])
+        for expectedCount in 3...6 {
+            sleeper.wake()
+            #expect(await eventually { sleeper.waits.count == expectedCount && sleeper.sleeping == 1 })
+        }
+        #expect(sleeper.waits == [30, 60, 120, 240, 300, 300])
+        await writer.sessionWillEnd(.switch)
+        await writer.sessionDidStart(context(serverB))
         covers.makeAvailable()
         sleeper.wake()
         #expect(await eventually { self.reloader.kinds.count == 2 })
-        #expect(covers.requests == 3)
+        #expect(covers.requests == 7)
+        #expect(onDisk?.serverID == serverA)
         #expect(CoverFileStore.cachedFile(for: CoverLocator(key), in: images) != nil)
     }
 
