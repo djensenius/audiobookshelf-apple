@@ -25,6 +25,8 @@ public final class AuthorsModel {
 
     @ObservationIgnored private let service: any SeriesAuthorsService
     @ObservationIgnored private var sequence = 0
+    /// Counts received while the current load is in flight, newer than its snapshot.
+    @ObservationIgnored private var pendingCounts: [String: Int] = [:]
 
     public init(libraryID: String, service: any SeriesAuthorsService) {
         self.libraryID = libraryID
@@ -57,20 +59,36 @@ public final class AuthorsModel {
         switch result {
         case .success(let loaded):
             authors = loaded.map(AuthorSummary.init(author:))
+            patchCounts(pendingCounts)
             hasLoaded = true
             error = nil
         case .failure(let error):
             if !(error is CancellationError) { self.error = error }
         }
+        pendingCounts.removeAll()
     }
 
     /// Patches the loaded list with a socket change, as the legacy page did: a new author is
     /// appended, or replaces the one with its ID; an update replaces it in place; a removal drops
-    /// it. A payload without a book count keeps the shown one. Changes in other libraries, and
-    /// any before the first load, are ignored; an update for an author not in the list is too,
-    /// since the server may hide them from this user.
+    /// it. A payload without a book count keeps the shown one. Count events during a load are
+    /// replayed over its response; other changes before the first load are ignored. Changes in
+    /// other libraries and updates for authors not in the list are ignored.
     public func apply(_ change: LibraryChange) {
-        guard hasLoaded, change.libraryID == libraryID, case .author(let change) = change else { return }
+        guard change.libraryID == libraryID else { return }
+        if case .authorCounts(let update) = change {
+            let counts = Dictionary(uniqueKeysWithValues: update.authors.map { ($0.id, $0.numBooks) })
+            if isLoading { pendingCounts.merge(counts) { _, latest in latest } }
+            if hasLoaded { patchCounts(counts) }
+            return
+        }
+        guard case .author(let change) = change else { return }
+        switch change {
+        case .added(let author, _), .updated(let author, _):
+            if isLoading, let count = author.numBooks { pendingCounts[author.id] = count }
+        case .removed(let id, _):
+            pendingCounts.removeValue(forKey: id)
+        }
+        guard hasLoaded else { return }
         switch change {
         case .added(let author, _):
             if !replace(author) { authors.append(AuthorSummary(author: author)) }
@@ -78,6 +96,16 @@ public final class AuthorsModel {
             replace(author)
         case .removed(let id, _):
             authors.removeAll { $0.id == id }
+        }
+    }
+
+    private func patchCounts(_ counts: [String: Int]) {
+        for index in authors.indices {
+            let author = authors[index]
+            guard let count = counts[author.id] else { continue }
+            authors[index] = AuthorSummary(
+                id: author.id, name: author.name, bookCount: count, hasImage: author.hasImage,
+                imageUpdatedAt: author.imageUpdatedAt)
         }
     }
 

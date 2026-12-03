@@ -32,6 +32,57 @@ private func loadedAuthors(_ authors: [Author] = [Author(id: "a1", name: "Asimov
 
 @MainActor
 @Suite struct AuthorLiveUpdateTests {
+    @Test func countsPatchOnlyKnownAuthorsInTheirLibrary() async throws {
+        let model = await loadedAuthors([Author(id: "a1", name: "Asimov", imagePath: "/img", updatedAt: 7, numBooks: 3)]
+        )
+        let elsewhere = try #require(AuthorCountUpdate(libraryID: "other", authors: [.init(id: "a1", numBooks: 1)]))
+        model.apply(.authorCounts(elsewhere))
+        #expect(model.authors.first?.bookCount == 3)
+        let update = try #require(
+            AuthorCountUpdate(
+                libraryID: "lib1", authors: [.init(id: "a1", numBooks: 0), .init(id: "hidden", numBooks: 4)]))
+        model.apply(.authorCounts(update))
+        #expect(
+            model.authors == [AuthorSummary(id: "a1", name: "Asimov", bookCount: 0, hasImage: true, imageUpdatedAt: 7)])
+    }
+
+    @Test func countsDuringOverlappingInitialLoadsSurviveTheLatestSnapshot() async throws {
+        let gate = GatedCalls<String, [Author]>()
+        let model = AuthorsModel(
+            libraryID: "lib1", service: FakeSeriesAuthorsService(authorListHandler: { try await gate.call($0) }))
+        var calls = gate.calls.makeAsyncIterator()
+        let first = Task { await model.load() }
+        let firstCall = try #require(await calls.next())
+        let update = try #require(
+            AuthorCountUpdate(
+                libraryID: "lib1", authors: [.init(id: "a1", numBooks: 5), .init(id: "hidden", numBooks: 9)]))
+        model.apply(.authorCounts(update))
+        let second = Task { await model.load() }
+        let secondCall = try #require(await calls.next())
+        let latest = try #require(AuthorCountUpdate(libraryID: "lib1", authors: [.init(id: "a1", numBooks: 6)]))
+        model.apply(.authorCounts(latest))
+        secondCall.reply.resume(returning: [Author(id: "a1", name: "Asimov", numBooks: 2)])
+        await second.value
+        firstCall.reply.resume(returning: [Author(id: "a1", name: "Old", numBooks: 1)])
+        await first.value
+        #expect(model.authors == [AuthorSummary(id: "a1", name: "Asimov", bookCount: 6)])
+    }
+
+    @Test func laterAuthorUpdateWinsOverBufferedCount() async throws {
+        let gate = GatedCalls<String, [Author]>()
+        let model = AuthorsModel(
+            libraryID: "lib1", service: FakeSeriesAuthorsService(authorListHandler: { try await gate.call($0) }))
+        var calls = gate.calls.makeAsyncIterator()
+        let load = Task { await model.load() }
+        let call = try #require(await calls.next())
+        let update = try #require(AuthorCountUpdate(libraryID: "lib1", authors: [.init(id: "a1", numBooks: 5)]))
+        model.apply(.authorCounts(update))
+        model.apply(updated(Author(id: "a1", name: "Asimov", numBooks: 7)))
+        call.reply.resume(returning: [Author(id: "a1", name: "Asimov", numBooks: 2)])
+        await load.value
+        #expect(model.authors.first?.bookCount == 7)
+    }
+
     @Test func theListPatchesEachChange() async {
         let model = await loadedAuthors([
             Author(id: "a1", name: "Asimov", numBooks: 3), Author(id: "a2", name: "Zelazny", numBooks: 1),
