@@ -47,15 +47,8 @@ import Testing
         let host = "\(UUID().uuidString.lowercased()).stub.test"
         let held = StubGate()
         defer { held.open() }
-        let (started, signalStarted) = AsyncStream<Void>.makeStream()
         let answered = Mutex(false)
-        StubDownloadProtocol.register(
-            host: host,
-            before: { _ in
-                signalStarted.yield()
-                return held
-            }
-        ) { _ in
+        StubDownloadProtocol.register(host: host, before: { _ in held }) { _ in
             answered.withLock { $0 = true }
             return .status(200)
         }
@@ -68,7 +61,8 @@ import Testing
             with: URLRequest(url: URL(string: "https://\(host)/abs/api/items/li_1/file/1/download")!))
         task.taskDescription = UUID().uuidString
         task.resume()
-        _ = await started.first { _ in true }
+        // The request's callback is held, so `open()` below runs it before returning.
+        _ = await held.queued.first { _ in true }
 
         task.cancel()
         #expect(await completed.first { _ in true } == .cancelled)

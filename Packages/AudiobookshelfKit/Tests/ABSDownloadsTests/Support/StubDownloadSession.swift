@@ -6,6 +6,13 @@ import Synchronization
 /// Holds stub replies back until the test opens it.
 final class StubGate: Sendable {
     private let state = Mutex<(isOpen: Bool, pending: [@Sendable () -> Void])>((false, []))
+    /// Yields once for each action ``run(_:)`` holds; ``open()`` then runs it before returning.
+    let queued: AsyncStream<Void>
+    private let queuedContinuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (queued, queuedContinuation) = AsyncStream.makeStream()
+    }
 
     func open() {
         let pending = state.withLock { state in
@@ -23,7 +30,7 @@ final class StubGate: Sendable {
             if !state.isOpen { state.pending.append(action) }
             return state.isOpen
         }
-        if runsNow { action() }
+        if runsNow { action() } else { queuedContinuation.yield() }
     }
 }
 

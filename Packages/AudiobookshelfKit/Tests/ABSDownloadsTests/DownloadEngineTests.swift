@@ -585,7 +585,9 @@ import Testing
         }
 
         // The first engine's replacement waits on `never`; stopping it cancels it without
-        // another attempt.
+        // another attempt. The engine can report the relaunched transfer complete before the
+        // session's completion callback is counted, so that callback is awaited first.
+        await harness.waitForCompletions(2)
         await engine.stop(partIDs: [partID], keepingResumeData: false)
         await harness.waitForCompletions(3)
         #expect(harness.completionErrors.withLock { $0.last } == .cancelled)
