@@ -117,6 +117,42 @@ import Testing
         #expect(await store.size == 0)
     }
 
+    @Test func cancellingAnInFlightInsertDoesNotCancelAnotherKey() async throws {
+        let bothReached = Gate()
+        let proceed = Gate()
+        let count = Mutex(0)
+        let images = harness.directory.url.appending(path: "Images")
+        let store = CoverFileStore(
+            directory: images, limit: 1 << 30, now: Date.init, listingHook: nil,
+            insertHook: {
+                let reachedCount = count.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if reachedCount == 2 { bothReached.open() }
+                await Task { await proceed.wait() }.value
+            })
+        let file = try TestImages.file(width: 600, height: 960, in: harness.directory.url)
+        let cover = DownloadedCover(fileURL: file, updatedAt: 2)
+        let covers = FakeDownloadedCovers(covers: ["item-1": cover, "item-2": cover])
+        let pipeline = ImagePipeline(limits: .iPhone, fileStore: store, downloadedCovers: covers)
+        let a = key()
+        let b = key("item-2")
+        let obsolete = Task { try await pipeline.ensureCoverFile(for: a) }
+        let live = Task { try await pipeline.ensureCoverFile(for: b) }
+        await bothReached.wait()
+
+        obsolete.cancel()
+        proceed.open()
+
+        await #expect(throws: CancellationError.self) { try await obsolete.value }
+        let liveURL = try await live.value
+        #expect(await store.lookup(a) == nil)
+        #expect(await store.lookup(b)?.url == liveURL)
+        _ = try await ImageThumbnail.decode(contentsOf: liveURL, maxPixelSize: 600)
+        _ = try await pipeline.image(for: b, pixelBox: PixelBox(width: 300, height: 300))
+    }
+
     @Test func aStoredFileIsReturnedWithoutFetchingAgain() async throws {
         let host = PipelineHarness.pngRoute(width: 300, height: 480)
         let (pipeline, store) = await harness.make(host: host)
@@ -129,6 +165,19 @@ import Testing
         #expect(await store.lookup(key)?.url == first)
         #expect(ImageStubProtocol.route(host)?.requests.count == 1)
         #expect(ImageStubProtocol.route(host)?.requests.first?.url?.query()?.contains("width=300") == true)
+    }
+
+    @Test func aCorruptStoredFileIsRefetchedAndDecodes() async throws {
+        let host = PipelineHarness.pngRoute(width: 300, height: 480)
+        let (pipeline, _) = await harness.make(host: host)
+        let key = key()
+        let original = try await pipeline.ensureCoverFile(for: key)
+        try Data("truncated".utf8).write(to: original)
+
+        let recovered = try await pipeline.ensureCoverFile(for: key)
+
+        _ = try await ImageThumbnail.decode(contentsOf: recovered, maxPixelSize: 600)
+        #expect(ImageStubProtocol.route(host)?.requests.count == 2)
     }
 
     @Test func anOlderDownloadedCoverIsFetchedInsteadOfStoredUnderANewerKey() async throws {

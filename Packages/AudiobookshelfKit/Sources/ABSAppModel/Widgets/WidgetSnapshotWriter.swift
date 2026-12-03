@@ -36,7 +36,24 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     private let pipeline: ImagePipeline?
     private var coverTask: Task<Void, Never>?
     private var preparingCover: ImageKey?
-    private var preparedCover: (key: ImageKey, url: URL)?
+    private var preparedCover: (key: ImageKey, url: URL, stamp: CoverFileStamp?)?
+    private struct CoverFileStamp: Equatable {
+        let modified: Date
+        let size: Int
+
+        init?(_ url: URL) {
+            var url = url
+            url.removeAllCachedResourceValues()
+            guard
+                let values = try? url.resourceValues(forKeys: [
+                    .isRegularFileKey, .contentModificationDateKey, .fileSizeKey,
+                ]),
+                values.isRegularFile == true, let modified = values.contentModificationDate, let size = values.fileSize
+            else { return nil }
+            self.modified = modified
+            self.size = size
+        }
+    }
     private let now: () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// The running session's connection; `nil` when none runs.
@@ -109,8 +126,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
                 return
             }
         }
-        write(snapshot)
-        prepareCover(coverKey)
+        if write(snapshot) { prepareCover(coverKey) }
     }
 
     /// Deletes the snapshot, so the widget shows its empty state.
@@ -223,8 +239,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     public func flush() async {
         guard let pending, pending.serverID == connectionID else { return }
         let key = pendingCoverKey
-        write(pending)
-        prepareCover(key)
+        if write(pending) { prepareCover(key) }
     }
 
     public func sessionWillEnd(_ reason: SessionEndReason) async {
@@ -241,7 +256,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
 
     // MARK: - Writing
 
-    private func write(_ snapshot: WidgetSnapshot) {
+    private func write(_ snapshot: WidgetSnapshot) -> Bool {
         // Keep both covers protected until the new snapshot is on disk. A failed write keeps
         // the old exemption; eviction and exemption changes are serialized by the store.
         let oldCover = written?.cover
@@ -253,7 +268,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
                 setExemptions(Set(oldCover.map { [$0] } ?? []))
                 let reason = Log.redact(String(describing: error))
                 Log.data.error("The widget snapshot couldn't be written: \(reason, privacy: .public)")
-                return
+                return false
             }
         }
         setExemption(snapshot.cover)
@@ -261,6 +276,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         lastWrite = now()
         cancelTrailingWrite()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
+        return true
     }
 
     private func setExemption(_ locator: CoverLocator?) {
@@ -294,7 +310,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         }
         guard key != preparingCover else { return }
         if let preparedCover, preparedCover.key == key,
-            FileManager.default.fileExists(atPath: preparedCover.url.path)
+            let stamp = preparedCover.stamp, stamp == CoverFileStamp(preparedCover.url)
         {
             return
         }
@@ -312,7 +328,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
                     guard let self else { return }
                     self.coverTask = nil
                     self.preparingCover = nil
-                    self.preparedCover = (key, url)
+                    self.preparedCover = (key, url, CoverFileStamp(url))
                     self.reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
                     return
                 }

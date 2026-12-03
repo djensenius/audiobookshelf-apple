@@ -293,6 +293,7 @@ public actor CoverFileStore {
     ) async throws -> LeasedFile {
         await insertHook?()
         await scanIfNeeded()
+        try Task.checkCancellation()
         // Checked after the scan, which may have let a removal of the server run.
         guard generation == self.generation(for: key.serverID) else { throw CancellationError() }
         let folder = folder(for: key.serverID)
