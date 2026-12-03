@@ -25,7 +25,8 @@ which:
    - the upstream issues and pull requests referenced by commit subjects
      (`#123`, `GH-123`, and `advplyr/audiobookshelf-app#123` in any case),
    - the changed files grouped by area, with porting guidance.
-5. Optionally adds the issue to the [roadmap project](https://github.com/users/djensenius/projects/15).
+5. Optionally adds the issue to the private roadmap project; issues are also in the
+   public [issue tracker](https://github.com/djensenius/audiobookshelf-apple/issues).
 
 Long lists are truncated (`MAX_COMMITS`, `MAX_FILES`, and a 60,000-character
 body cap); the compare link always has the full picture.

@@ -1,9 +1,9 @@
 # Localization
 
-The flat JSON files in `strings/` are legacy data synced from upstream
+The flat JSON files in `strings/` are translation data synced from upstream
 ([advplyr/audiobookshelf-app](https://github.com/advplyr/audiobookshelf-app)), where
-translators edit them in Weblate. They are read-only here, like the rest of the legacy
-code. Keys only the native app needs live in `Localization/native/`. `mise run strings`
+translators edit them in Weblate. Update them here through upstream sync, not direct
+translation edits. Keys only the native app needs live in `Localization/native/`. `mise run strings`
 merges both into the String Catalog the native app uses:
 
 ```
