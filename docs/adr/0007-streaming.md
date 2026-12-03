@@ -374,7 +374,7 @@ Cons:
      - Refresh the access token before **creating** each background `URLSession` task, because a task can sit queued longer than the 1-hour token lifetime.
      - **Resume data keeps the old request.** `downloadTask(withResumeData:)` restores the original request, including its old `Authorization` header, and cannot take a replacement `URLRequest`. Resume data is therefore only usable while the credentials it was created with are still valid.
      - **On HTTP 401 or a credential change** (token refresh, re-login, edited custom headers), discard any stale resume data. Recreate the task from a fresh `URLRequest` that carries the current headers.
-     - This is a **full restart** of that file. A `Range`-based partial restart is not adopted, because range support on the `/download` route was not verified. Revisit it if #210 or the downloads work proves `206` responses there.
+     - This is a **full restart** of that file. Server contract tests verify `206` byte ranges on `/download`, including through a header gate ([server contracts](../testing/server-contracts.md#custom-header-downloads-467)). A `Range`-based partial restart is not adopted; its end-to-end behaviour remains to be validated (#210).
      - An already-running task is not cancelled when the token refreshes. The server authenticates a request once, when it starts.
      - Store only token-free server paths and local file paths in SwiftData. Never store signed or tokenised URLs.
 8. **Streaming sessions:**
