@@ -156,10 +156,8 @@ final class AppEnvironment {
                 mediaLeases: mediaLeases)
         }
         self.library = library
-        let images = ImageServices(
-            accounts: accounts,
-            widgetCover: storeLocation == .appGroup
-                ? WidgetSnapshot.defaultFileURL().flatMap(WidgetSnapshot.read(from:))?.cover : nil,
+        let images = Self.makeImageServices(
+            accounts: accounts, storeLocation: storeLocation,
             sweepsRemovedConnections: dataStack?.resolvedLocation == .appGroup, covers: covers,
             downloadedCovers: downloads?.covers)
         let playback = AppPlayback.make(

@@ -1,11 +1,29 @@
 import ABSAppModel
 import ABSCore
+import ABSData
 import Foundation
 import Synchronization
 
 #if canImport(UIKit)
     import UIKit
 #endif
+
+extension AppEnvironment {
+    /// Read the shared snapshot before constructing services, whose initializer starts maintenance.
+    static func makeImageServices(
+        accounts: AccountManager?, storeLocation: DataStack.Location,
+        snapshotFileURL: URL? = WidgetSnapshot.defaultFileURL(),
+        sweepsRemovedConnections: Bool = false, covers: CoverSource = .app,
+        downloadedCovers: (any DownloadedCoverLookup)? = nil, diskLimit: Int? = nil
+    ) -> ImageServices {
+        let widgetCover =
+            storeLocation == .appGroup
+            ? snapshotFileURL.flatMap(WidgetSnapshot.read(from:))?.cover : nil
+        return ImageServices(
+            accounts: accounts, widgetCover: widgetCover, sweepsRemovedConnections: sweepsRemovedConnections,
+            covers: covers, downloadedCovers: downloadedCovers, diskLimit: diskLimit)
+    }
+}
 
 /// The cover image pipeline shared by every scene, and what keeps it in step with the session
 /// and the system (#182, ADR 0005).
@@ -66,13 +84,14 @@ final class ImageServices {
         sweepsRemovedConnections: Bool = false,
         covers: CoverSource = .app,
         downloadedCovers: (any DownloadedCoverLookup)? = nil,
+        diskLimit: Int? = nil,
         trim: (@Sendable (_ fraction: Double) async -> Void)? = nil,
         notifications: NotificationCenter = .default
     ) {
         let limits = Self.limits
         let online = self.online
         let fileStore = CoverFileStore(
-            directory: covers.directory ?? CoverFileStore.defaultDirectory(), limit: limits.diskBytes,
+            directory: covers.directory ?? CoverFileStore.defaultDirectory(), limit: diskLimit ?? limits.diskBytes,
             exemptLocators: Set(widgetCover.map { [$0] } ?? []))
         self.fileStore = fileStore
         self.sweepsRemovedConnections = sweepsRemovedConnections
@@ -98,6 +117,11 @@ final class ImageServices {
             memoryPressure = Self.observeMemoryPressure(calling: trimmer)
         #endif
         maintainDisk(sweepingRemovalsOf: sweepsRemovedConnections ? accounts : nil, inBackground: false)
+    }
+
+    /// Waits for the current launch or background pass; used by tests.
+    func waitForMaintenance() async {
+        await maintenance?.value
     }
 
     isolated deinit {
