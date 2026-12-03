@@ -29,11 +29,11 @@ public actor APIClient {
     /// Bumped each time a refresh completes. A request only reuses refreshes that completed
     /// after it was sent, so an old refresh never stands in for a new 401.
     private var refreshGeneration = 0
-    /// How many in-flight requests read their tokens at each generation. A refresh is only
-    /// consulted by requests that read before it completed, so `completedRefreshes` keeps every
-    /// refresh newer than the oldest of these and drops the rest (no fixed limit that could drop
-    /// a pair a slow request still needs to trace).
-    private var requestGenerations: [Int: Int] = [:]
+    /// In-flight requests retain only refreshes and expiries of sessions they can consult. A
+    /// pending token read or a legacy provider without session identities conservatively retains
+    /// all sessions until the request ends.
+    private var requests: [Int: RequestUse] = [:]
+    private var nextRequestID = 0
     /// Session generations still used by in-flight requests. Reads in progress may return an
     /// older snapshot, so no session receipts are discarded until those reads have returned.
     private var activeSessions: [Int: Int] = [:]
@@ -86,6 +86,12 @@ public actor APIClient {
         let from: TokenSnapshot
         let to: TokenSnapshot
         let generation: Int
+    }
+
+    private struct RequestUse {
+        let readAt: Int
+        var sessions: Set<Int> = []
+        var needsAllSessions = true
     }
 
     private struct RefreshFlight {
@@ -193,16 +199,16 @@ public actor APIClient {
         // completed after that, including one that finished between the read and the send.
         var tokensGeneration = refreshGeneration
         let readGeneration = tokensGeneration
-        requestGenerations[readGeneration, default: 0] += 1
-        defer { endRequest(readAt: readGeneration) }
-        guard var tokens = await initialSnapshot() else { throw APIError.notAuthenticated }
+        let requestID = beginRequest(readAt: readGeneration)
+        defer { endRequest(requestID) }
+        guard var tokens = await initialSnapshot(for: requestID) else { throw APIError.notAuthenticated }
         var sessions = Set(tokens.sessionGeneration.map { [$0] } ?? [])
         defer { endSessions(sessions) }
         // The pair a refresh produced for this request. That pair being rejected ends the
-        // session; any other pair (for example from a new sign-in) gets its own refresh first.
+        // session; with a legacy provider, another pair can get its own refresh first.
         var refreshedPair: TokenSnapshot?
         // Bounds the sends if the tokens keep changing: the original, the retry after a refresh,
-        // and two more for a session that replaced the first one and needs its own refresh.
+        // and two more when a legacy provider reports a replacement that needs its own refresh.
         var sendsLeft = 4
         while true {
             sendsLeft -= 1
@@ -235,7 +241,7 @@ public actor APIClient {
                     refreshedSinceSend
                     ? await tokenProvider.tokenSnapshot() : await expireSession(rejected: tokens, afterRefreshes: true)
                 guard let current = replacement else { throw APIError.sessionExpired }
-                if isIdenticalReplacement(current, of: tokens) { throw CancellationError() }
+                if isSessionReplacement(current, of: tokens) { throw CancellationError() }
                 // A pair another request refreshed from the rejected one is still this chain's
                 // refreshed session, so its rejection expires too instead of refreshing again.
                 if outcome(current, after: tokens, since: tokensGeneration, sentAt: sendGeneration).didRefresh {
@@ -257,6 +263,11 @@ public actor APIClient {
             guard sendsLeft > 0 else { return try handle(reply.data, reply.http, for: endpoint) }
             if let generation = next.sessionGeneration, sessions.insert(generation).inserted {
                 retainSession(generation)
+            }
+            if let generation = next.sessionGeneration {
+                requests[requestID]?.sessions.insert(generation)
+            } else {
+                requests[requestID]?.needsAllSessions = true
             }
             tokens = next
             tokensGeneration = nextGeneration
@@ -297,9 +308,9 @@ public actor APIClient {
     ///   `CancellationError` on either path.
     public func accessToken(replacing rejected: String?) async throws -> String {
         let readGeneration = refreshGeneration
-        requestGenerations[readGeneration, default: 0] += 1
-        defer { endRequest(readAt: readGeneration) }
-        guard let tokens = await initialSnapshot() else { throw APIError.notAuthenticated }
+        let requestID = beginRequest(readAt: readGeneration)
+        defer { endRequest(requestID) }
+        guard let tokens = await initialSnapshot(for: requestID) else { throw APIError.notAuthenticated }
         defer { endSessions(Set(tokens.sessionGeneration.map { [$0] } ?? [])) }
         if let rejected {
             guard rejected == tokens.accessToken else { return tokens.accessToken }
@@ -447,7 +458,7 @@ public actor APIClient {
             guard let current = await tokenProvider.tokenSnapshot() else { throw APIError.sessionExpired }
             // A refresh may have started during the read above.
             if refreshFlights[rejected] != nil { continue }
-            if isIdenticalReplacement(current, of: rejected) { throw CancellationError() }
+            if isSessionReplacement(current, of: rejected) { throw CancellationError() }
             // Either a completed refresh already produced `current`, or it is a different session.
             let result = outcome(current, after: rejected, since: sent, sentAt: sendGeneration)
             if result.didRefresh || current != rejected { return result }
@@ -489,16 +500,17 @@ public actor APIClient {
         after rejected: TokenSnapshot, since sent: Int, sentAt sendGeneration: Int, waitedForRefresh: Bool
     ) async throws -> RefreshOutcome {
         guard let current = await tokenProvider.tokenSnapshot() else { throw APIError.sessionExpired }
-        if isIdenticalReplacement(current, of: rejected) { throw CancellationError() }
+        if isSessionReplacement(current, of: rejected) { throw CancellationError() }
         var result = outcome(current, after: rejected, since: sent, sentAt: sendGeneration)
         result.waitedForRefresh = waitedForRefresh
         return result
     }
 
-    /// A replacement sharing either session's initial or current pair must not inherit the old
-    /// rejection, even if either session refreshed after signing in.
-    private func isIdenticalReplacement(_ current: TokenSnapshot, of rejected: TokenSnapshot) -> Bool {
+    /// A session-aware provider never carries an old rejection into a different session.
+    private func isSessionReplacement(_ current: TokenSnapshot, of rejected: TokenSnapshot) -> Bool {
         guard current.sessionGeneration != rejected.sessionGeneration else { return false }
+        if current.sessionGeneration != nil && rejected.sessionGeneration != nil { return true }
+        // Preserve the legacy pair-based behavior when either identity is unavailable.
         let oldPairs = [rejected.tokens, rejected.sessionInitialTokens].compactMap { $0 }
         return oldPairs.contains(current.tokens)
             || current.sessionInitialTokens.map { oldPairs.contains($0) } == true
@@ -530,17 +542,26 @@ public actor APIClient {
         return RefreshOutcome(tokens: current, didRefresh: descendants.contains(current))
     }
 
-    private func endRequest(readAt generation: Int) {
-        requestGenerations[generation, default: 1] -= 1
-        if requestGenerations[generation] == 0 { requestGenerations[generation] = nil }
+    private func beginRequest(readAt generation: Int) -> Int {
+        nextRequestID += 1
+        requests[nextRequestID] = RequestUse(readAt: generation)
+        return nextRequestID
+    }
+
+    private func endRequest(_ id: Int) {
+        requests[id] = nil
         pruneCompletedRefreshes()
     }
 
     /// Retains the snapshot before allowing pruning after its potentially stale read.
-    private func initialSnapshot() async -> TokenSnapshot? {
+    private func initialSnapshot(for requestID: Int) async -> TokenSnapshot? {
         pendingSessionReads += 1
         let snapshot = await tokenProvider.tokenSnapshot()
-        if let generation = snapshot?.sessionGeneration { retainSession(generation) }
+        if let generation = snapshot?.sessionGeneration {
+            retainSession(generation)
+            requests[requestID]?.sessions.insert(generation)
+            requests[requestID]?.needsAllSessions = false
+        }
         pendingSessionReads -= 1
         return snapshot
     }
@@ -557,36 +578,44 @@ public actor APIClient {
         }
     }
 
-    /// Drops refreshes no in-flight request can consult: those completed at or before the oldest
-    /// generation a request read its tokens at (or all of them when no request is in flight).
-    /// The one place ``pairStates`` is pruned. Server expiries go with the refreshes: a request
-    /// only consults expiries of its own pair or of pairs refreshed from it, all recorded at or
-    /// after the generation it read at. Early refresh failures go once too old to pause a retry.
+    /// Drops refreshes and expiries no in-flight request can consult. Pending reads and legacy
+    /// providers retain all sessions; identified requests retain only their own session lineage.
+    /// Early refresh failures go once too old to pause a retry.
     /// A state with nothing left is dropped; the current session keeps its receipts. Older
     /// sessions retain theirs only while a request or refresh can still use them.
     private func pruneCompletedRefreshes() {
-        let oldest = requestGenerations.keys.min() ?? refreshGeneration
-        completedRefreshes.removeAll { $0.generation <= oldest }
+        completedRefreshes.removeAll {
+            !isNeeded(session: $0.from.sessionGeneration, at: $0.generation, inclusive: false)
+        }
         let now = now()
         let refreshingSessions = Set(refreshFlights.keys.compactMap(\.sessionGeneration))
         for (pair, var state) in pairStates {
+            let unusedExpiry =
+                state.expiredAt.map {
+                    !isNeeded(session: pair.sessionGeneration, at: $0, inclusive: true)
+                } ?? false
             if let generation = pair.sessionGeneration, let newest = newestSessionGeneration,
-                generation < newest, pendingSessionReads == 0, activeSessions[generation] == nil,
+                (generation < newest || unusedExpiry), pendingSessionReads == 0, activeSessions[generation] == nil,
                 !refreshingSessions.contains(generation)
             {
                 state.receivedAt = nil
                 state.unchangedAt = nil
                 state.earlyFailureAt = nil
             }
-            if let expiredAt = state.expiredAt, requestGenerations.isEmpty || expiredAt < oldest {
-                state.expiredAt = nil
-            }
+            if unusedExpiry { state.expiredAt = nil }
             if let failedAt = state.earlyFailureAt,
                 now.timeIntervalSince(failedAt) >= Self.earlyRefreshRetryInterval
             {
                 state.earlyFailureAt = nil
             }
             pairStates[pair] = state.isEmpty ? nil : state
+        }
+    }
+
+    private func isNeeded(session: Int?, at generation: Int, inclusive: Bool) -> Bool {
+        requests.values.contains { request in
+            let inRange = inclusive ? request.readAt <= generation : request.readAt < generation
+            return inRange && (request.needsAllSessions || session.map { request.sessions.contains($0) } == true)
         }
     }
 
@@ -622,6 +651,9 @@ public actor APIClient {
 
     /// The number of pair states kept, for tests.
     var pairStateCount: Int { pairStates.count }
+
+    /// The number of refresh edges kept, for tests.
+    var completedRefreshCount: Int { completedRefreshes.count }
 
     private func completedRefresh(of rejected: TokenSnapshot, since sent: Int) -> Bool {
         completedRefreshes.contains { $0.from == rejected && $0.generation > sent }
