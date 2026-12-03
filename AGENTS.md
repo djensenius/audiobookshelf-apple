@@ -69,7 +69,6 @@ not built:
 
 | Path | What it is |
 | --- | --- |
-| `ios/App/` | Capacitor-era native Swift — the best reference for the player, downloads, and progress sync |
 | `strings/` | Translations for 42 locales — the source for localization |
 
 Repository tooling lives in `scripts/`, `fastlane/` (TestFlight releases), `ci_scripts/`
