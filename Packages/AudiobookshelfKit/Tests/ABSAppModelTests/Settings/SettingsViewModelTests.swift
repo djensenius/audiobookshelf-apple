@@ -29,10 +29,6 @@ private var utcCalendar: Calendar {
         try withSettings { settings, defaults in
             let model = SettingsViewModel(settings: settings)
 
-            model.useBookshelfView = true
-            #expect(settings.enableAltView == false)
-            #expect(defaults.object(forKey: AppSettings.Key.enableAltView.rawValue) as? Bool == false)
-
             model.sleepTimerLengthChoice = .minutes(30)
             #expect(settings.sleepTimerLength == 1_800_000)
             #expect(defaults.integer(forKey: AppSettings.Key.sleepTimerLength.rawValue) == 1_800_000)
@@ -47,12 +43,10 @@ private var utcCalendar: Calendar {
             let model = SettingsViewModel(settings: settings, calendar: utcCalendar)
 
             // Another writer (another scene, a widget, @AppStorage) changes the store.
-            defaults.set(false, forKey: AppSettings.Key.enableAltView.rawValue)
             defaults.set(45, forKey: AppSettings.Key.jumpForwardTime.rawValue)
             defaults.set(0, forKey: AppSettings.Key.sleepTimerLength.rawValue)
             defaults.set("23:15", forKey: AppSettings.Key.autoSleepTimerStartTime.rawValue)
 
-            #expect(model.useBookshelfView == true)
             #expect(model.jumpForwardOptions == [5, 10, 15, 30, 45, 60, 120, 300])
             #expect(model.sleepTimerLengthChoice == .endOfChapter)
             #expect(model.autoSleepWindowMinutes == 405)

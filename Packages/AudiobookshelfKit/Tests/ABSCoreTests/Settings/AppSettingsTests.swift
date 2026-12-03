@@ -54,7 +54,6 @@ private func trackChange(of read: @escaping @MainActor () -> Void) -> Flag {
     @Test func freshStoreHasLegacyDefaults() async throws {
         try await withIsolatedDefaults { defaults, suiteName in
             let settings = AppSettings(defaults: defaults)
-            #expect(settings.enableAltView == true)
             #expect(settings.theme == .system)
             #expect(settings.hapticFeedback == .light)
             #expect(settings.jumpForwardTime == 10)
@@ -84,6 +83,23 @@ private func trackChange(of read: @escaping @MainActor () -> Void) -> Flag {
             #expect(settings.lastLibraryIDs.isEmpty)
             // Defaults are not written back.
             #expect(defaults.persistentDomain(forName: suiteName)?.isEmpty ?? true)
+        }
+    }
+
+    @Test func droppedBookshelfToggleDoesNotAffectSettings() async throws {
+        try await withIsolatedDefaults { defaults, _ in
+            let legacyKey = "settings_enableAltView"
+            #expect(!AppSettings.Key.allCases.map(\.rawValue).contains(legacyKey))
+            let baseline = AppSettings.snapshot(from: defaults)
+            for oldValue in [false, true] {
+                defaults.set(oldValue, forKey: legacyKey)
+                #expect(AppSettings.snapshot(from: defaults) == baseline)
+                let settings = AppSettings(defaults: defaults)
+                #expect(settings.theme == baseline.theme)
+                settings.theme = .black
+                #expect(defaults.object(forKey: legacyKey) as? Bool == oldValue)
+                defaults.removeObject(forKey: AppSettings.Key.theme.rawValue)
+            }
         }
     }
 
@@ -218,7 +234,6 @@ private func trackChange(of read: @escaping @MainActor () -> Void) -> Flag {
     @Test func valuesRoundTripAsPropertyListTypes() async throws {
         try await withIsolatedDefaults { defaults, _ in
             let settings = AppSettings(defaults: defaults)
-            settings.enableAltView = false
             settings.theme = .black
             settings.hapticFeedback = .heavy
             settings.jumpForwardTime = 30
@@ -248,7 +263,6 @@ private func trackChange(of read: @escaping @MainActor () -> Void) -> Flag {
             settings.setLastLibraryID("lib-1", serverID: "server-a", userID: "user-1")
 
             let reloaded = AppSettings(defaults: defaults)
-            #expect(reloaded.enableAltView == false)
             #expect(reloaded.theme == .black)
             #expect(reloaded.hapticFeedback == .heavy)
             #expect(reloaded.jumpForwardTime == 30)
@@ -296,7 +310,6 @@ private func trackChange(of read: @escaping @MainActor () -> Void) -> Flag {
     @Test func invalidStoredValuesFallBackToDefaults() async throws {
         try await withIsolatedDefaults { defaults, _ in
             func store(_ value: Any, _ key: AppSettings.Key) { defaults.set(value, forKey: key.rawValue) }
-            store("yes", .enableAltView)
             store("sepia", .theme)
             store(42, .hapticFeedback)
             store(0, .jumpForwardTime)
@@ -311,7 +324,6 @@ private func trackChange(of read: @escaping @MainActor () -> Void) -> Flag {
             store(["a", "b"], .lastLibraryIDs)
 
             let settings = AppSettings(defaults: defaults)
-            #expect(settings.enableAltView == true)
             #expect(settings.theme == .system)
             #expect(settings.hapticFeedback == .light)
             #expect(settings.jumpForwardTime == 10)
@@ -374,21 +386,21 @@ private func trackChange(of read: @escaping @MainActor () -> Void) -> Flag {
 
     @Test func numbersAndBooleansDontCrossBridge() async throws {
         try await withIsolatedDefaults { defaults, _ in
-            defaults.set(0, forKey: AppSettings.Key.enableAltView.rawValue)
+            defaults.set(0, forKey: AppSettings.Key.scaleElapsedTimeBySpeed.rawValue)
             defaults.set(1, forKey: AppSettings.Key.chapterTrack.rawValue)
             defaults.set(false, forKey: AppSettings.Key.sleepTimerLength.rawValue)
             defaults.set(true, forKey: AppSettings.Key.jumpForwardTime.rawValue)
             defaults.set(true, forKey: AppSettings.Key.playbackRate.rawValue)
 
             let settings = AppSettings(defaults: defaults)
-            #expect(settings.enableAltView == true)
             #expect(settings.chapterTrack == true)
+            #expect(settings.scaleElapsedTimeBySpeed == true)
             #expect(settings.sleepTimerLength == 900_000)
             #expect(settings.jumpForwardTime == 10)
             #expect(settings.playbackRate == 1.0)
 
             let snapshot = AppSettings.snapshot(from: defaults)
-            #expect(snapshot.enableAltView == true)
+            #expect(snapshot.scaleElapsedTimeBySpeed == true)
             #expect(snapshot.sleepTimerLength == 900_000)
         }
     }

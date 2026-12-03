@@ -5,7 +5,7 @@ import Observation
 /// State for the Settings screen (port of `pages/settings.vue`).
 ///
 /// Simple settings bind straight to ``settings``; this type adds what the legacy page
-/// computed on top: the inverted bookshelf-view toggle, jump-interval options and labels,
+/// computed on top: jump-interval options and labels,
 /// sleep timer presets with a custom length, and the auto sleep timer window as dates.
 /// Every write goes to ``AppSettings``, so changes apply live wherever it is observed.
 /// See `docs/settings.md` for where each legacy setting went.
@@ -43,15 +43,6 @@ public final class SettingsViewModel {
         isSleepTimerLengthCustom =
             settings.sleepTimerLength != 0 && Self.presetChoice(milliseconds: settings.sleepTimerLength) == .custom
         isAutoRewindLengthCustom = Self.presetChoice(milliseconds: settings.autoSleepTimerAutoRewindTime) == .custom
-    }
-
-    // MARK: Display
-
-    /// "Use bookshelf view", the inverse of ``AppSettings/enableAltView`` (legacy
-    /// `enableBookshelfView`).
-    public var useBookshelfView: Bool {
-        get { !settings.enableAltView }
-        set { settings.enableAltView = !newValue }
     }
 
     // MARK: Playback

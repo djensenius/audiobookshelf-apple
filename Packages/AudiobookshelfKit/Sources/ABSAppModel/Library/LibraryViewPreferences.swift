@@ -121,8 +121,7 @@ public struct LibraryViewPreferences: Sendable, Hashable, Codable {
     public var descending: Bool
     public var filter: Filter?
     /// Grid or list. Stored per library and used for every library type (legacy had one global
-    /// `bookshelfListView` flag, for books only). It is unrelated to ``AppSettings/enableAltView``,
-    /// which only sets the card style.
+    /// `bookshelfListView` flag, for books only). The legacy alternate card style setting is dropped.
     public var viewMode: LibraryViewMode
     /// Shows each series as one item. Book libraries only.
     public var collapseSeries: Bool

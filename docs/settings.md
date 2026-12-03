@@ -2,8 +2,8 @@
 
 The Settings screen (`Audiobookshelf/Features/Settings/`, issue #91) ports the legacy
 `pages/settings.vue`. Most controls bind directly to `AppSettings` (ABSCore, App Group
-`UserDefaults`); `SettingsViewModel` (ABSAppModel) handles only the derived ones (the
-inverted bookshelf toggle, length presets and custom minutes, auto sleep times as dates).
+`UserDefaults`); `SettingsViewModel` (ABSAppModel) handles only the derived ones (length presets and
+custom minutes, auto sleep times as dates).
 These changes are written to `AppSettings` and apply live in every scene, the
 CarPlay scene and extensions. On iOS the screen is pushed from the app; on macOS it is the
 app's `Settings` scene.
@@ -20,6 +20,12 @@ and row backgrounds are iOS only, so the Black theme looks like Dark there.
 ## Decision: dropped legacy settings
 
 These legacy settings are not ported:
+
+- **Bookshelf view** (`enableAltView`). Legacy switched between shelves with dividers and
+  placards, and an alternate layout with titles and authors below covers. Native cards use
+  the latter style; the nonfunctional toggle and its stored setting were removed rather than
+  introducing a separate shelf presentation. Existing stored values are ignored. Library
+  grid/list selection remains independent, in the library toolbar.
 
 - **Orientation lock** (`lockOrientation`). iPhone Duo and iPad windows resize when the
   device folds or the user resizes them, and the app adapts to size classes instead of
@@ -39,7 +45,7 @@ These legacy settings are not ported:
 
 | Legacy setting | Settings screen | Notes |
 | --- | --- | --- |
-| `enableAltView` | Display: Use bookshelf view | Inverted, as in legacy (`enableBookshelfView`). It only sets the card style (title and author under the cover, no shelf rows). Grid or list is the per-library `viewMode` in `libraryViewPreferences`, chosen from the library toolbar, not from Settings. |
+| `enableAltView` | Dropped | Native uses one card presentation; see above. Grid or list is the per-library `viewMode` in `libraryViewPreferences`. |
 | `lockOrientation` | Dropped | See above. |
 | `hapticFeedback` | Display: Haptic feedback | Only on devices that can play haptics (`CHHapticEngine.capabilitiesForHardware().supportsHaptics`): iPhone, not iPad or Mac. Plays the chosen strength when changed. |
 | `languageCode` | Dropped | See above; replaced by the Language row. |

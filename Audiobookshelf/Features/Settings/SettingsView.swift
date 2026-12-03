@@ -18,7 +18,7 @@ struct SettingsView: View {
         let settings = viewModel.settings
         Form {
             Group {
-                DisplaySettingsSection(settings: settings, viewModel: viewModel)
+                DisplaySettingsSection(settings: settings)
                 PlaybackSettingsSection(settings: settings, viewModel: viewModel)
                 SleepTimerSettingsSection(settings: settings)
                 AutoSleepTimerSettingsSection(settings: settings, viewModel: viewModel)
