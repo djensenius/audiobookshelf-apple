@@ -124,6 +124,10 @@ public struct PlaybackSession: Sendable, Hashable, Codable, Identifiable {
     public let displayTitle: String?
     public let displayAuthor: String?
     public let coverPath: String?
+    /// The downloaded cover version in epoch milliseconds; not encoded in server sessions.
+    public let localCoverVersion: Int?
+    /// The cover version from the local download or expanded server library item.
+    public var coverVersion: Int? { localCoverVersion ?? libraryItem?.updatedAt }
     public let duration: Double
     public let playMethod: PlayMethod
     public let mediaPlayer: String?
@@ -148,7 +152,7 @@ public struct PlaybackSession: Sendable, Hashable, Codable, Identifiable {
         playMethod: PlayMethod = .directPlay, mediaPlayer: String? = nil, deviceInfo: DeviceInfo? = nil,
         serverVersion: String? = nil, date: String? = nil, dayOfWeek: String? = nil, timeListening: Double = 0,
         startTime: Double = 0, currentTime: Double = 0, startedAt: Int? = nil, updatedAt: Int? = nil,
-        audioTracks: [AudioTrack] = [], libraryItem: LibraryItem? = nil
+        audioTracks: [AudioTrack] = [], libraryItem: LibraryItem? = nil, localCoverVersion: Int? = nil
     ) {
         self.id = id
         self.userId = userId
@@ -162,6 +166,7 @@ public struct PlaybackSession: Sendable, Hashable, Codable, Identifiable {
         self.displayTitle = displayTitle
         self.displayAuthor = displayAuthor
         self.coverPath = coverPath
+        self.localCoverVersion = localCoverVersion
         self.duration = duration
         self.playMethod = playMethod
         self.mediaPlayer = mediaPlayer
@@ -204,6 +209,7 @@ public struct PlaybackSession: Sendable, Hashable, Codable, Identifiable {
         displayTitle = try container.decodeIfPresent(String.self, forKey: .displayTitle)
         displayAuthor = try container.decodeIfPresent(String.self, forKey: .displayAuthor)
         coverPath = try container.decodeIfPresent(String.self, forKey: .coverPath)
+        localCoverVersion = nil
         duration = try container.decodeIfPresent(Double.self, forKey: .duration) ?? 0
         playMethod = try container.decodeIfPresent(PlayMethod.self, forKey: .playMethod) ?? .directPlay
         mediaPlayer = try container.decodeIfPresent(String.self, forKey: .mediaPlayer)

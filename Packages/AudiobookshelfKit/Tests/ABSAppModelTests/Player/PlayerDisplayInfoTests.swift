@@ -111,6 +111,17 @@ import Testing
         #expect(replaced.coverKey?.updatedAt == 1_700_000_000_000)
     }
 
+    @Test func localSessionReplacesRestoredUndatedCoverKey() throws {
+        let restored = PlayerDisplayInfo(record: record(coverPath: "book/cover.jpg"))
+        let session = PlaybackSession(
+            id: "local", libraryItemId: key.libraryItemId, mediaType: .book, coverPath: "book/cover.jpg",
+            playMethod: .local, localCoverVersion: 1_700_000_000_123)
+        #expect(PlayerDisplayInfo(session: session, key: key).coverKey?.updatedAt == 1_700_000_000_123)
+        let info = try #require(
+            PlayerDisplayInfo.resolve(key: key, session: session, restoredRecord: nil, retaining: restored))
+        #expect(info.coverKey?.updatedAt == 1_700_000_000_123)
+    }
+
     @Test func aLaterSessionGetsTheDatedCoverKey() throws {
         let restored = PlayerDisplayInfo(record: record(coverPath: "/metadata/items/li_book/cover.jpg"))
         let first = try #require(

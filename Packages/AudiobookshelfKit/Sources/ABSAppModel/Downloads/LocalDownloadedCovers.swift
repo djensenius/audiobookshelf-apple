@@ -27,6 +27,6 @@ public struct LocalDownloadedCovers: DownloadedCoverLookup {
     /// The `updatedAt` a downloaded item's cover is keyed by (``CoverRef/updatedAt``): its
     /// `coverUpdatedAt` in milliseconds since 1970, or `nil` when unknown or out of `Int`'s range.
     public static func version(of coverUpdatedAt: Date?) -> Int? {
-        coverUpdatedAt.flatMap { Int(exactly: ($0.timeIntervalSince1970 * 1000).rounded()) }
+        DownloadedCover.version(of: coverUpdatedAt)
     }
 }

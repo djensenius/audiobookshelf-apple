@@ -89,6 +89,11 @@ public struct DownloadedCover: Sendable, Hashable {
     /// `LocalLibraryItem.coverUpdatedAt` in epoch milliseconds.
     public var updatedAt: Int?
 
+    /// Converts a downloaded cover date to its cache version in epoch milliseconds.
+    public static func version(of date: Date?) -> Int? {
+        date.flatMap { Int(exactly: ($0.timeIntervalSince1970 * 1000).rounded()) }
+    }
+
     public init(fileURL: URL, updatedAt: Int?) {
         self.fileURL = fileURL
         self.updatedAt = updatedAt
