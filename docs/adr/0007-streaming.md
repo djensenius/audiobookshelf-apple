@@ -334,7 +334,7 @@ Cons:
    - Then apply a **denylist** owned by this ADR. It starts with `audio/ogg` and `audio/amr-wb`:
      - `audio/ogg` covers both Vorbis and Opus, and progressive Ogg seeking over HTTP in `AVPlayer` is unproven.
      - AMR-WB is not in `AVURLAsset.audiovisualMIMETypes()`.
-   - Remove a denylist entry only when the validation matrix in #49 shows it passes on both iOS and macOS.
+   - Remove a denylist entry only when the validation matrix in #210 shows it passes on both iOS and macOS.
    - Expected result on OS 27: `audio/mpeg`, `audio/mp4`, `audio/aac`, `audio/flac`, `audio/x-caf`, `audio/x-aiff`. A runtime probe on macOS 27.2 returned `true` for all six, and `false` for webm, matroska and wma.
    - A multi-file book with any denied file is transcoded as a whole, because `Book.checkCanDirectPlay` uses `every`.
 5. **Multi-track books** use one `AVPlayerItem` per track in an `AVQueuePlayer` (`actionAtItemEnd = .advance`).
@@ -374,7 +374,7 @@ Cons:
      - Refresh the access token before **creating** each background `URLSession` task, because a task can sit queued longer than the 1-hour token lifetime.
      - **Resume data keeps the old request.** `downloadTask(withResumeData:)` restores the original request, including its old `Authorization` header, and cannot take a replacement `URLRequest`. Resume data is therefore only usable while the credentials it was created with are still valid.
      - **On HTTP 401 or a credential change** (token refresh, re-login, edited custom headers), discard any stale resume data. Recreate the task from a fresh `URLRequest` that carries the current headers.
-     - This is a **full restart** of that file. A `Range`-based partial restart is not adopted, because range support on the `/download` route was not verified. Revisit it if #49 or the downloads work proves `206` responses there.
+     - This is a **full restart** of that file. A `Range`-based partial restart is not adopted, because range support on the `/download` route was not verified. Revisit it if #210 or the downloads work proves `206` responses there.
      - An already-running task is not cancelled when the token refreshes. The server authenticates a request once, when it starts.
      - Store only token-free server paths and local file paths in SwiftData. Never store signed or tokenised URLs.
 8. **Streaming sessions:**
@@ -447,15 +447,15 @@ Cons:
 
 The realtime socket, progress sync, local session uploads, playback, CarPlay, the offline notice and download pausing pass an error's text through `Log.redacted(_:)` (or a `localizedDescription` or server message through `Log.redact(_:)`) before logging it publicly, so a URL, request or response quoted in it loses its token. Public error logs of local failures (SwiftData, Keychain, audio session, sleep timer chime, Now Playing, the EPUB reader) and the error case names that playback, progress sync and the ebook reader log are redacted the same way. The socket's URL never carries the token, which goes in the `auth` event; `SocketEndpoint` drops an address's query, fragment and user info (`SocketEndpointTests`). The Logs screen also removes every saved custom header value, which no pattern can recognise: it reads them with `AccountManager.customHeaderValuesForLogs()` and passes them to `LogExporter` (`LogExporterTests`, `LogsModelTests`, `AccountConnectBackendTests`). `Redactor` also removes each value's escaped forms: JSON (with or without `\/` and with or without non-ASCII as `\uXXXX`, in every combination), Swift's `debugDescription`, and percent-encoding, plus each of those escaped once more. That covers a server echoing a value in a JSON error body that an error's description then quotes (`RedactorTests`). This has limits. Values shorter than four characters are skipped, and values from a connection removed earlier in the same launch aren't known. Call sites log through `Log.redact`, which has no secrets, so a custom header value that reaches a public log still shows in Console and sysdiagnose; only the in-app Logs screen and its export remove it. As a fail-safe trade-off, a common value such as `true`, `https` or `application/json` is replaced wherever it appears in that screen and export.
 
-**Additional checks in #49,** on one supported server:
+**Additional server and device checks in #210,** on one supported server:
 - `forceTranscode: true` on an m4b returns `playMethod 2`, and `/hls/…/output.m3u8` plays without any `Authorization` header.
 - `forceDirectPlay: true` on a `.wma` returns `playMethod 0`, and `AVPlayer` fails. This confirms the app must never send `forceDirectPlay: true` blindly.
 - `curl -r 1000-1999` on the public track URL returns `206` with `Content-Range`, both with and without X-Accel (nginx).
 - After a server restart, the track URL returns 404, and the app re-opens the session.
 - Uploading the same local session (same UUID) twice does not create a duplicate.
 
-**Recovery and position tests.** These are engine unit tests with a stubbed player and API client. Where marked, #49 also runs them on a device.
-- **Playlist 404 mid-play:** a 404 on the HLS playlist with the session gone (`GET /api/session/{id}` → 404) recovers through one rebuild. A new `/play` session is opened and the old id is never reused. Playback resumes within ≤ 0.5 s of the saved position at the same rate. On a device (#49), restart the server mid-play.
+**Recovery and position tests.** These are engine unit tests with a stubbed player and API client. Where marked, device checks remain in #210.
+- **Playlist 404 mid-play:** a 404 on the HLS playlist with the session gone (`GET /api/session/{id}` → 404) recovers through one rebuild. A new `/play` session is opened and the old id is never reused. Playback resumes within ≤ 0.5 s of the saved position at the same rate. On a device (#210), restart the server mid-play.
 - **Segment 404 with the session alive:** re-seeks without opening a new session. A failed item is recreated with the same playlist URL.
 - **`/sync` 404 while the session is loaded (#184):** the account's `PlaybackScope` opens a new session for the same media at the current position (`PlaybackCoordinator.replaceGoneSession`), playing only if playback was requested, and the 404'd report's listening time joins the new session (#383). Nothing happens if the session is no longer the loaded one or the scope retired (`PlaybackScopeSyncTests`).
 - **401 on media or on `GET /api/session/{id}`:** the token is refreshed exactly once and recovery happens once. A second 401 in the same episode stops with an error and makes no further refresh or rebuild calls.
