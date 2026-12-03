@@ -9,7 +9,7 @@ import Synchronization
 public struct NowPlayingCover: Sendable, Hashable {
     public var key: MediaKey
     public var coverPath: String
-    /// The library item's `updatedAt` in epoch milliseconds when known (a live session; not a
+    /// The cover version in epoch milliseconds when known (a live session; not a
     /// restored record), so a replaced cover isn't served from a stale cached file.
     public var updatedAt: Int?
 
@@ -184,7 +184,7 @@ public final class NowPlayingBridge: NowPlayingCommandHandling {
         {
             var metadata = Metadata(
                 title: session.displayTitle ?? "", author: session.displayAuthor ?? "",
-                cover: cover(key: key, path: session.coverPath, updatedAt: session.libraryItem?.updatedAt))
+                cover: cover(key: key, path: session.coverPath, updatedAt: session.coverVersion))
             switch session.mediaMetadata {
             case .book(let book):
                 metadata.narrator = book.narratorName

@@ -33,7 +33,7 @@ struct PlayerDisplayInfo: Sendable, Hashable {
             author = show.title
         }
         chapterTimeline = PlaybackTimeline(session: session)
-        coverKey = Self.coverKey(key: key, path: session.coverPath, updatedAt: session.libraryItem?.updatedAt)
+        coverKey = Self.coverKey(key: key, path: session.coverPath, updatedAt: session.coverVersion)
     }
 
     /// The restored record's text, shown until its session starts.
@@ -55,7 +55,8 @@ struct PlayerDisplayInfo: Sendable, Hashable {
     /// The text for `key`: the matching session's, else `previous` when it is for the same item,
     /// else the matching restored record's; `nil` without an item or anything to show. The first
     /// session after a restored record keeps the record's cover key when only its date differs; a
-    /// later session doesn't, so the undated key (any cached version) doesn't stick.
+    /// later session doesn't, so the undated key (any cached version) doesn't stick. A local
+    /// session with a known downloaded cover version always uses its dated key.
     static func resolve(
         key: MediaKey?, session: PlaybackSession?, restoredRecord: LastPlayedRecord?,
         retaining previous: PlayerDisplayInfo?
@@ -65,7 +66,8 @@ struct PlayerDisplayInfo: Sendable, Hashable {
         if let session, session.libraryItemId == key.libraryItemId, session.episodeId == key.episodeId {
             if let previous, previous.sessionID == session.id { return previous }
             var info = PlayerDisplayInfo(session: session, key: key)
-            if let previous, previous.sessionID == nil, let kept = previous.coverKey, let fresh = info.coverKey,
+            if session.localCoverVersion == nil, let previous, previous.sessionID == nil,
+                let kept = previous.coverKey, let fresh = info.coverKey,
                 Self.isSameCover(kept, dated: fresh)
             {
                 info.coverKey = kept

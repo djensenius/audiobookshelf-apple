@@ -40,7 +40,8 @@ public enum LocalPlaybackSessionBuilder {
             duration: media.duration,
             playMethod: .local, mediaPlayer: mediaPlayer,
             deviceInfo: deviceInfo, startTime: currentTime, currentTime: currentTime,
-            startedAt: startedAtMilliseconds, updatedAt: startedAtMilliseconds, audioTracks: media.tracks)
+            startedAt: startedAtMilliseconds, updatedAt: startedAtMilliseconds, audioTracks: media.tracks,
+            localCoverVersion: DownloadedCover.version(of: item.coverUpdatedAt))
     }
 
     /// The downloaded files the session for `episodeID` plays, relative to the downloads root and in

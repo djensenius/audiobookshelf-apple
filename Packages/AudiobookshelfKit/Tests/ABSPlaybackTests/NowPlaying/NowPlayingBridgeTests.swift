@@ -923,16 +923,34 @@ struct BridgeHarness {
         let b = try BridgeHarness()
         var item = LocalLibraryItemDTO.book(connection: b.h.connectionID)
         item.coverRelativePath = "book/cover.jpg"
+        item.coverUpdatedAt = Date(timeIntervalSince1970: 1_700_000_000.123)
         let local = try #require(
             LocalPlaybackSessionBuilder.session(
                 for: item, episodeID: nil, id: UUID().uuidString, currentTime: 0, startedAt: b.h.clock.now))
+        let encoded = try JSONEncoder().encode(local)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(fields["localCoverVersion"] == nil)
+        #expect(try JSONDecoder().decode(PlaybackSession.self, from: encoded).localCoverVersion == nil)
         b.h.service.state.withLock { $0.sessionOverride = local }
 
         await b.coordinator.play(itemID: "book")
         await b.controller.artworkTask?.value
 
         #expect(try b.session.book?.artwork != nil)
-        #expect(b.covers.all == [NowPlayingCover(key: b.h.key("book"), coverPath: "book/cover.jpg")])
+        #expect(
+            b.covers.all == [
+                NowPlayingCover(key: b.h.key("book"), coverPath: "book/cover.jpg", updatedAt: 1_700_000_000_123)
+            ])
+
+        b.coordinator.stop()
+        item.coverUpdatedAt = Date(timeIntervalSince1970: 1_700_000_001)
+        let replaced = try #require(
+            LocalPlaybackSessionBuilder.session(
+                for: item, episodeID: nil, id: UUID().uuidString, currentTime: 0, startedAt: b.h.clock.now))
+        b.h.service.state.withLock { $0.sessionOverride = replaced }
+        await b.coordinator.play(itemID: "book")
+        await b.controller.artworkTask?.value
+        #expect(b.covers.all.map(\.updatedAt) == [1_700_000_000_123, 1_700_000_001_000])
     }
 
     @Test func downloadedPlaybackWithoutADownloadedCoverStillRequestsArtwork() async throws {
