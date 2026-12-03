@@ -42,8 +42,9 @@ keys still cannot duplicate legacy keys. Overrides take precedence even when ups
 removes a translation, and use the normal placeholder checks and conversion.
 
 When syncing upstream translations, re-check these values against upstream. Once upstream is
-corrected, remove the corresponding override, documentation row and regression test. If upstream
-removes or changes the source key, the importer fails for review instead of silently ignoring it.
+corrected, remove the corresponding override and documentation row, but retain the catalog-value
+regression test. If upstream removes or changes the source key, the importer fails for review
+instead of silently ignoring it.
 Run `mise run strings`, `mise run strings:check`, and `mise run test:tools` after syncing.
 See [issue #720](https://github.com/djensenius/audiobookshelf-apple/issues/720).
 
