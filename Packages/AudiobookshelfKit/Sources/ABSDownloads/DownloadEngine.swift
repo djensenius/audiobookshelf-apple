@@ -137,7 +137,7 @@ public actor DownloadEngine {
         var expectedBytes: Int64
         var hasResumeData: Bool
         var maxBytes: Int64?
-        var isCover: Bool
+        var cover: DownloadedCoverPublisher.Destination?
         /// Until its transfer starts, the part may only start while the app is active (an
         /// automatic resume's or an activation's launch): every later launch of it, after a
         /// network wait or a retry's delay, leaves it queued after a ``deactivate()``. A started
@@ -1295,16 +1295,18 @@ public actor DownloadEngine {
         for record in records {
             for part in record.parts where part.state != .completed && contexts[part.id] == nil {
                 let destination = try? locations.fileURL(forRelativePath: part.destinationRelativePath)
+                let cover: DownloadedCoverPublisher.Destination? =
+                    part.kind == .cover ? .init(locations: locations, relativePath: part.destinationRelativePath) : nil
                 contexts[part.id] = PartContext(
                     recordID: record.id, connectionID: record.key.serverConnectionID, serverPath: part.serverPath,
                     destination: destination, expectedBytes: part.expectedBytes, hasResumeData: part.hasResumeData,
-                    maxBytes: part.kind == .cover ? Self.maxCoverBytes : nil, isCover: part.kind == .cover)
+                    maxBytes: part.kind == .cover ? Self.maxCoverBytes : nil, cover: cover)
                 failures[part.id] = part.retryCount > 0 ? part.retryCount : nil
                 delegate.setTarget(
                     destination.map {
                         .init(
                             destination: $0, expectedBytes: part.expectedBytes, maxBytes: contexts[part.id]?.maxBytes,
-                            isCover: part.kind == .cover)
+                            cover: cover)
                     }, for: part.id)
             }
         }
@@ -1540,7 +1542,7 @@ public actor DownloadEngine {
         delegate.setTarget(
             .init(
                 destination: destination, expectedBytes: context.expectedBytes, maxBytes: context.maxBytes,
-                isCover: context.isCover),
+                cover: context.cover),
             for: partID)
         throttle.reset(partID)
         savingRunning[partID] = savingRunning[partID] ?? []

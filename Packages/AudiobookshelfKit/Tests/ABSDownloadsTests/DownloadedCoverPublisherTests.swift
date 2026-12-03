@@ -1,4 +1,5 @@
 import ABSAPI
+import Darwin
 import Foundation
 import Testing
 
@@ -16,25 +17,24 @@ import Testing
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appending(path: "incoming")
-        let destination = root.appending(path: "media/cover.jpg")
+        let destination = root.appending(path: "Downloads/media/cover.jpg")
         try new.write(to: source)
         if replacing { try old.write(to: destination) }
-        let publisher = DownloadedCoverPublisher(stage: { [old, new] source, staged in
-            let directory = staged.deletingLastPathComponent()
-            let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
-            #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
-            #expect(directory.deletingLastPathComponent() == destination.deletingLastPathComponent())
-            try Data(new.prefix(3)).write(to: staged)
+        let publisher = DownloadedCoverPublisher(copy: { [old, new] _, staged in
+            var info = stat()
+            #expect(fstat(staged, &info) == 0)
+            #expect(info.st_mode & 0o777 == 0o600)
+            let output = FileHandle(fileDescriptor: staged, closeOnDealloc: false)
+            try output.write(contentsOf: Data(new.prefix(3)))
             #expect((try? Data(contentsOf: destination)) == (replacing ? old : nil))
-            try new.write(to: staged)
+            try output.write(contentsOf: Data(new.dropFirst(3)))
             #expect((try? Data(contentsOf: destination)) == (replacing ? old : nil))
-            try FileManager.default.removeItem(at: source)
         })
 
-        try publisher.publish(at: source, to: destination)
+        try publisher.publish(at: source, to: .init(locations: .init(root: root), relativePath: "media/cover.jpg"))
 
         #expect(try Data(contentsOf: destination) == new)
-        #expect(!FileManager.default.fileExists(atPath: source.path))
+        #expect(FileManager.default.fileExists(atPath: source.path))
         try expectOnlyDestination(in: destination.deletingLastPathComponent(), exists: true)
         #if os(iOS)
             let attributes = try FileManager.default.attributesOfItem(atPath: destination.path)
@@ -47,18 +47,19 @@ import Testing
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appending(path: "incoming")
-        let destination = root.appending(path: "media/cover.jpg")
+        let destination = root.appending(path: "Downloads/media/cover.jpg")
         try new.write(to: source)
         if replacing { try old.write(to: destination) }
         let publisher = DownloadedCoverPublisher(
-            stage: { [new] _, staged in
-                try (failCommit ? new : Data(new.prefix(3))).write(to: staged)
+            copy: { [new] _, staged in
+                try FileHandle(fileDescriptor: staged, closeOnDealloc: false)
+                    .write(contentsOf: failCommit ? new : Data(new.prefix(3)))
                 if !failCommit { throw POSIXError(.ENOSPC) }
             },
-            commit: { _, _ in throw POSIXError(.ENOSPC) })
+            commit: { _, _, _, _ in throw POSIXError(.ENOSPC) })
 
         do {
-            try publisher.publish(at: source, to: destination)
+            try publisher.publish(at: source, to: .init(locations: .init(root: root), relativePath: "media/cover.jpg"))
             Issue.record("Expected publication to fail")
         } catch {
             #expect(DownloadLocations.isOutOfSpace(error))
@@ -71,14 +72,15 @@ import Testing
     @Test func openDescriptorsKeepTheirBytesAcrossReplacementAndDeletion() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let destination = root.appending(path: "media/cover.jpg")
+        let destination = root.appending(path: "Downloads/media/cover.jpg")
         let source = root.appending(path: "incoming")
         try old.write(to: destination)
         try new.write(to: source)
         let oldReader = try FileHandle(forReadingFrom: destination)
         defer { try? oldReader.close() }
 
-        try DownloadedCoverPublisher().publish(at: source, to: destination)
+        try DownloadedCoverPublisher().publish(
+            at: source, to: .init(locations: .init(root: root), relativePath: "media/cover.jpg"))
         let newReader = try FileHandle(forReadingFrom: destination)
         defer { try? newReader.close() }
         #expect(try oldReader.readToEnd() == old)
@@ -97,14 +99,15 @@ import Testing
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appending(path: "incoming")
-        let destination = root.appending(path: "media/cover.jpg")
+        let destination = root.appending(path: "Downloads/media/cover.jpg")
         try new.write(to: source)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         let existing = destination.appending(path: "keep")
         try old.write(to: existing)
 
         #expect(throws: (any Error).self) {
-            try DownloadedCoverPublisher().publish(at: source, to: destination)
+            try DownloadedCoverPublisher().publish(
+                at: source, to: .init(locations: .init(root: root), relativePath: "media/cover.jpg"))
         }
 
         #expect(try Data(contentsOf: existing) == old)
@@ -115,6 +118,79 @@ import Testing
     /// before record finalization (a cover-only record without an item is discarded).
     enum Session: CaseIterable, Sendable {
         case newBackground, newForeground, adoptedBackground
+    }
+
+    @Test(arguments: [false, true])
+    func rejectsSymlinkedRootOrParent(rootLink: Bool) throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "incoming")
+        try new.write(to: source)
+        let outside = root.appending(path: "outside")
+        try FileManager.default.createDirectory(at: outside.appending(path: "media"), withIntermediateDirectories: true)
+        let sentinel = outside.appending(path: rootLink ? "media/cover.jpg" : "cover.jpg")
+        try old.write(to: sentinel)
+        let redirected = root.appending(path: rootLink ? "Downloads" : "Downloads/media")
+        try FileManager.default.removeItem(at: redirected)
+        try FileManager.default.createSymbolicLink(at: redirected, withDestinationURL: outside)
+
+        #expect(throws: (any Error).self) {
+            try DownloadedCoverPublisher().publish(
+                at: source, to: .init(locations: .init(root: root), relativePath: "media/cover.jpg"))
+        }
+
+        #expect(try Data(contentsOf: sentinel) == old)
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: outside.path).sorted()
+                == (rootLink ? ["media"] : ["cover.jpg", "media"]))
+    }
+
+    @Test func abandonedCleanupDoesNotFollowASymlinkedDownloadsRoot() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outside = root.appending(path: "outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+        let staged = DownloadedCoverPublisher.stagingPrefix + UUID().uuidString + ".partial"
+        let sentinel = outside.appending(path: staged)
+        try old.write(to: sentinel)
+        let downloads = root.appending(path: "Downloads")
+        try FileManager.default.removeItem(at: downloads)
+        try FileManager.default.createSymbolicLink(at: downloads, withDestinationURL: outside)
+
+        #expect(
+            !DownloadedCoverPublisher.removeAbandoned(
+                staged, locations: .init(root: root), before: .distantFuture))
+
+        #expect(try Data(contentsOf: sentinel) == old)
+    }
+
+    @Test(arguments: [false, true])
+    func parentOrRootSwappedAfterTraversalCannotRedirectCommitOrCleanup(rootLink: Bool) throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "incoming")
+        try new.write(to: source)
+        let outside = root.appending(path: "outside")
+        try FileManager.default.createDirectory(at: outside.appending(path: "media"), withIntermediateDirectories: true)
+        let sentinel = outside.appending(path: rootLink ? "media/cover.jpg" : "cover.jpg")
+        try old.write(to: sentinel)
+        let original = root.appending(path: rootLink ? "Downloads" : "Downloads/media")
+        let pinned = root.appending(path: rootLink ? "pinned" : "Downloads/pinned")
+        let publisher = DownloadedCoverPublisher(commit: { from, staged, to, name in
+            try FileManager.default.moveItem(at: original, to: pinned)
+            try FileManager.default.createSymbolicLink(at: original, withDestinationURL: outside)
+            guard renameat(from, staged, to, name) == 0 else { throw POSIXError(.EIO) }
+        })
+
+        try publisher.publish(
+            at: source, to: .init(locations: .init(root: root), relativePath: "media/cover.jpg"))
+
+        #expect(try Data(contentsOf: sentinel) == old)
+        #expect(try Data(contentsOf: pinned.appending(path: rootLink ? "media/cover.jpg" : "cover.jpg")) == new)
+        let pinnedRoot = rootLink ? pinned : root.appending(path: "Downloads")
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: pinnedRoot.path)
+                .allSatisfy { !DownloadedCoverPublisher.isStagingPath($0) })
     }
 
     @Test(arguments: Session.allCases, [false, true])
@@ -190,8 +266,9 @@ import Testing
 
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try DownloadLocations(root: root).prepare()
         try FileManager.default.createDirectory(
-            at: root.appending(path: "media"), withIntermediateDirectories: true)
+            at: root.appending(path: "Downloads/media"), withIntermediateDirectories: true)
         return root
     }
 
@@ -199,5 +276,8 @@ import Testing
         #expect(
             try FileManager.default.contentsOfDirectory(atPath: parent.path).sorted()
                 == (exists ? ["cover.jpg"] : []))
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: parent.deletingLastPathComponent().path)
+                .allSatisfy { !DownloadedCoverPublisher.isStagingPath($0) })
     }
 }

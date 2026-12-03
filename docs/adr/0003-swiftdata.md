@@ -578,18 +578,34 @@ Model notes:
   ([ADR 0005](0005-images.md), #89 (P5-11b)).
 - **Downloaded covers publish by same-volume `rename(2)`** (#760), in both
   foreground and background completion callbacks, before record finalization.
-  The completed transfer first moves into a private, unique staging directory
-  beside its destination. Foundation's cross-volume move may copy then remove;
-  that partial copy is never the published cover. Staging and its completed file
-  receive the usual best-effort `completeUntilFirstUserAuthentication` protection
-  before publication. POSIX rename atomically replaces the directory entry
+  The completed transfer copies through a fixed 64 KiB buffer to a unique 0600
+  staging file directly under Downloads, outside recursively deleted item and
+  connection folders. That partial copy is never the published cover. The
+  configured application-support URL is a trusted bootstrap boundary, not a
+  stored media path. Downloads and every relative destination directory are
+  opened with `openat(O_DIRECTORY | O_NOFOLLOW)`; creation, `renameat`, and
+  cleanup are relative to held directory descriptors, never reopened full
+  media paths. This prevents a swapped parent symlink redirecting publication
+  or staging cleanup. It does not sandbox a hostile same-UID process capable
+  of moving the directories themselves outside the app's private container.
+  Staging gets the prepared Downloads root's protection class by descriptor
+  (`F_GETPROTECTIONCLASS`/`F_SETPROTECTIONCLASS`), preserving the usual best-effort
+  `completeUntilFirstUserAuthentication` policy without pathname races.
+  POSIX rename atomically replaces the directory entry
   without modifying the old inode or first unlinking the destination. A failed
   stage or rename leaves an existing cover unchanged; owned staging is removed
   on every handled exit (cleanup errors are logged). As specified by `rename(2)`
   and `unlink(2)`, already-open descriptors retain their old file even after
   replacement or deletion, until their last reference closes. This is not a
-  power-loss durability guarantee: process termination can leave staging for the
-  existing age-gated orphan sweep. Other download kinds retain their existing
+  power-loss durability guarantee. Creation atomically takes a BSD exclusive
+  lock (`open(2)`'s `O_EXLOCK`), retained through copy, commit and cleanup.
+  The janitor only removes an aged root-level staging file after acquiring that
+  same lock nonblockingly, so slow live copies survive sweeps across processes
+  and account/item deletion. Process termination releases the lock, allowing a
+  later sweep to reclaim abandoned staging; age alone never establishes death.
+  Destination directories are created/opened after copying; a completion that
+  outlives removal may leave a late orphan cover for the normal sweep, as before.
+  Other download kinds retain their existing
   mover. This prerequisite alone does not establish descriptor-backed cache
   coherence (#753), certify external lookup implementations, or prevent future
   in-place writers.
