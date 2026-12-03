@@ -25,8 +25,9 @@ public final class AuthorsModel {
 
     @ObservationIgnored private let service: any SeriesAuthorsService
     @ObservationIgnored private var sequence = 0
-    /// Counts received while the current load is in flight, newer than its snapshot.
-    @ObservationIgnored private var pendingCounts: [String: Int] = [:]
+    /// Scan counts are not permission-filtered. Coalesce their invalidations into a list reload.
+    @ObservationIgnored private var needsCountRefresh = false
+    @ObservationIgnored private(set) var countRefreshTask: Task<Void, Never>?
 
     public init(libraryID: String, service: any SeriesAuthorsService) {
         self.libraryID = libraryID
@@ -59,36 +60,28 @@ public final class AuthorsModel {
         switch result {
         case .success(let loaded):
             authors = loaded.map(AuthorSummary.init(author:))
-            patchCounts(pendingCounts)
             hasLoaded = true
             error = nil
         case .failure(let error):
             if !(error is CancellationError) { self.error = error }
         }
-        pendingCounts.removeAll()
+        scheduleCountRefresh()
     }
 
     /// Patches the loaded list with a socket change, as the legacy page did: a new author is
     /// appended, or replaces the one with its ID; an update replaces it in place; a removal drops
-    /// it. A payload without a book count keeps the shown one. Count events during a load are
-    /// replayed over its response; other changes before the first load are ignored. Changes in
-    /// other libraries and updates for authors not in the list are ignored.
+    /// it. A payload without a book count keeps the shown one. Scan counts are only invalidations:
+    /// reload the server's permission-filtered list, including after any load already in flight.
+    /// Other changes before the first load and changes in other libraries are ignored.
     public func apply(_ change: LibraryChange) {
         guard change.libraryID == libraryID else { return }
         if case .authorCounts(let update) = change {
-            let counts = Dictionary(uniqueKeysWithValues: update.authors.map { ($0.id, $0.numBooks) })
-            if isLoading { pendingCounts.merge(counts) { _, latest in latest } }
-            if hasLoaded { patchCounts(counts) }
+            guard !update.authors.isEmpty, hasLoaded || isLoading else { return }
+            needsCountRefresh = true
+            scheduleCountRefresh()
             return
         }
-        guard case .author(let change) = change else { return }
-        switch change {
-        case .added(let author, _), .updated(let author, _):
-            if isLoading, let count = author.numBooks { pendingCounts[author.id] = count }
-        case .removed(let id, _):
-            pendingCounts.removeValue(forKey: id)
-        }
-        guard hasLoaded else { return }
+        guard hasLoaded, case .author(let change) = change else { return }
         switch change {
         case .added(let author, _):
             if !replace(author) { authors.append(AuthorSummary(author: author)) }
@@ -99,13 +92,16 @@ public final class AuthorsModel {
         }
     }
 
-    private func patchCounts(_ counts: [String: Int]) {
-        for index in authors.indices {
-            let author = authors[index]
-            guard let count = counts[author.id] else { continue }
-            authors[index] = AuthorSummary(
-                id: author.id, name: author.name, bookCount: count, hasImage: author.hasImage,
-                imageUpdatedAt: author.imageUpdatedAt)
+    private func scheduleCountRefresh() {
+        guard needsCountRefresh, !isLoading, countRefreshTask == nil else { return }
+        countRefreshTask = Task { [weak self] in
+            guard let self else { return }
+            if self.needsCountRefresh, !self.isLoading {
+                self.needsCountRefresh = false
+                await self.load()
+            }
+            self.countRefreshTask = nil
+            self.scheduleCountRefresh()
         }
     }
 
