@@ -29,6 +29,8 @@ public final class AuthorsModel {
     /// a permission-filtered list reload.
     @ObservationIgnored private var needsCountRefresh = false
     @ObservationIgnored private(set) var countRefreshTask: Task<Void, Never>?
+    /// Only the currently owned refresh may clear its task or schedule its successor.
+    @ObservationIgnored private var countRefreshID = 0
 
     public init(libraryID: String, service: any SeriesAuthorsService) {
         self.libraryID = libraryID
@@ -47,6 +49,15 @@ public final class AuthorsModel {
     /// Loads the authors. A response to an older call that arrives after a newer one started is
     /// dropped.
     public func load() async {
+        guard !Task.isCancelled else { return }
+        // A manual load supersedes the tracked refresh, even if its service ignores cancellation.
+        countRefreshID += 1
+        countRefreshTask?.cancel()
+        countRefreshTask = nil
+        await fetch()
+    }
+
+    private func fetch() async {
         sequence += 1
         let sequence = sequence
         isLoading = true
@@ -58,6 +69,10 @@ public final class AuthorsModel {
         }
         guard sequence == self.sequence else { return }
         isLoading = false
+        if Task.isCancelled {
+            needsCountRefresh = false
+            return
+        }
         switch result {
         case .success(let loaded):
             // A live change arrived after this request began: don't undo it with this snapshot,
@@ -107,12 +122,15 @@ public final class AuthorsModel {
 
     private func scheduleCountRefresh() {
         guard needsCountRefresh, !isLoading, countRefreshTask == nil else { return }
+        countRefreshID += 1
+        let id = countRefreshID
         countRefreshTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.countRefreshID == id, !Task.isCancelled else { return }
             if self.needsCountRefresh, !self.isLoading {
                 self.needsCountRefresh = false
-                await self.load()
+                await self.fetch()
             }
+            guard self.countRefreshID == id else { return }
             self.countRefreshTask = nil
             self.scheduleCountRefresh()
         }
