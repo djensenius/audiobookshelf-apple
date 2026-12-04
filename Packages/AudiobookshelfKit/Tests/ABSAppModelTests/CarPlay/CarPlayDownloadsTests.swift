@@ -69,13 +69,15 @@ private final class LocalItemFeed {
         (stream, continuation) = AsyncStream.makeStream(of: [LocalLibraryItemDTO].self)
     }
 
-    func model(_ identity: SessionIdentity = accountA, items: Int = 12) -> CarPlayDownloadsModel {
+    func model(
+        _ identity: SessionIdentity = accountA, items: Int = 12, runtimeItems: Int? = nil
+    ) -> CarPlayDownloadsModel {
         CarPlayDownloadsModel(
             identity: identity,
             updates: { @MainActor connectionID in
                 self.connections.append(connectionID)
                 return self.stream
-            }, limits: CarPlayLimits(maximumItemCount: items), labels: downloadLabels)
+            }, limits: CarPlayLimits(maximumItemCount: items), labels: downloadLabels, maximumItemCount: runtimeItems)
     }
 }
 
@@ -154,6 +156,14 @@ private func until(_ condition: () -> Bool) async {
         #expect(builder.downloads(items, offset: 2).rows.map(\.id) == ["b2", "b3", "b4"])
     }
 
+    @Test func exactPageBoundariesDoNotShowUnnecessaryMoreRows() {
+        let builder = downloadsBuilder(items: 3)
+        let items = (0..<5).map { downloadedBook("b\($0)") }
+        #expect(builder.downloads(Array(items.prefix(3))).rows.map(\.id) == ["b0", "b1", "b2"])
+        #expect(builder.downloads(items).rows.map(\.id) == ["b0", "b1", "more-2"])
+        #expect(builder.downloads(items, offset: 2).rows.map(\.id) == ["b2", "b3", "b4"])
+    }
+
     // MARK: Model
 
     @Test func theListFollowsTheStoreAsDownloadsCompleteAndAreDeleted() async {
@@ -198,6 +208,73 @@ private func until(_ condition: () -> Bool) async {
         feed.continuation.yield([downloadedBook("b0")])
         await until { model.list().rows.count == 1 }
         #expect(model.offset(afterChangeFrom: 2) == 0)
+    }
+
+    @Test(arguments: [2, 3, 4, 12])
+    func pagesGoForwardAndBackWithinTheRuntimeLimit(limit: Int) async throws {
+        let feed = LocalItemFeed()
+        // The runtime limit may be smaller than the configured app limit.
+        let model = feed.model(items: 12, runtimeItems: limit)
+        let task = Task { await model.observe() }
+        defer { task.cancel() }
+        let count = 17
+        feed.continuation.yield((0..<count).map { downloadedBook("b\($0)", addedAt: -Double($0)) })
+        await until { model.status == .loaded }
+        var offsets = [0]
+        var visited: [String] = []
+        while true {
+            let page = model.list(offset: try #require(offsets.last))
+            #expect(page.rows.count <= limit)
+            visited += page.rows.compactMap { row in
+                if case .play = row.action { return row.id }
+                return nil
+            }
+            guard let last = page.rows.last, case .more(.downloads, let next) = last.action else { break }
+            #expect(next > page.offset)
+            offsets.append(next)
+        }
+        #expect(visited == (0..<count).map { "b\($0)" })
+        for index in offsets.indices.reversed() where index > 0 {
+            #expect(model.previousOffset(from: offsets[index]) == offsets[index - 1])
+        }
+        #expect(model.previousOffset(from: 0) == nil)
+    }
+
+    @Test func pagingRespondsToChangesAndRejectsStaleControls() async throws {
+        let feed = LocalItemFeed()
+        let model = feed.model(items: 3)
+        let task = Task { await model.observe() }
+        defer { task.cancel() }
+        feed.continuation.yield((0..<6).map { downloadedBook("b\($0)", addedAt: -Double($0)) })
+        await until { model.list().rows.count == 3 }
+        let oldMore = try #require(model.list().rows.last)
+        #expect(model.shows(oldMore, offset: 0))
+        #expect(model.previousOffset(from: 4) == 2)
+
+        // A deletion on the last page resets to the first, not an empty page or a stale control.
+        feed.continuation.yield([downloadedBook("b0"), downloadedBook("b1", addedAt: -1)])
+        await until { model.list().rows.count == 2 }
+        #expect(model.offset(afterChangeFrom: 4) == 0)
+        #expect(!model.shows(oldMore, offset: 0))
+        // A new download makes the next page available again.
+        feed.continuation.yield((0..<4).map { downloadedBook("b\($0)", addedAt: -Double($0)) })
+        await until { model.list().rows.last?.action == .more(.downloads, offset: 2) }
+        #expect(model.list(offset: 2).rows.map(\.id) == ["b2", "b3"])
+        #expect(model.previousOffset(from: 2) == 0)
+        #expect(feed.model(accountB, items: 3).previousOffset(from: 0) == nil)
+    }
+
+    @Test(arguments: [0, 1])
+    func tinyRuntimeLimitsNeverExceedTheSystemLimit(limit: Int) async {
+        let feed = LocalItemFeed()
+        let model = feed.model(items: 12, runtimeItems: limit)
+        let task = Task { await model.observe() }
+        defer { task.cancel() }
+        feed.continuation.yield((0..<4).map { downloadedBook("b\($0)", addedAt: -Double($0)) })
+        await until { model.status == .loaded }
+        #expect(model.list().rows.count == limit)
+        #expect(model.list(offset: 3).offset == 0)
+        #expect(model.previousOffset(from: 3) == nil)
     }
 
     // MARK: Playing

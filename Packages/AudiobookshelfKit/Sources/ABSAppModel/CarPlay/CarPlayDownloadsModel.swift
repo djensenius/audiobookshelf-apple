@@ -20,20 +20,24 @@ public final class CarPlayDownloadsModel {
     public let identity: SessionIdentity
     private let shelf: DownloadedShelfModel
     @ObservationIgnored private let builder: CarPlayContentBuilder
+    @ObservationIgnored private let maximumItemCount: Int
 
     /// - Parameters:
     ///   - updates: The local item store's snapshots of a connection's items
     ///     (``DownloadsServices/localItemUpdates``).
     ///   - limits: The car's list limits (``CarPlayLimits``).
     ///   - imageBucket: The width bucket of row images (``CarPlayContentBuilder/imageBucket``).
+    ///   - maximumItemCount: The actual runtime limit, including values below ``CarPlayLimits``'s
+    ///     minimum. With fewer than two rows, forward paging cannot be offered.
     public init(
         identity: SessionIdentity, updates: @escaping DownloadedShelfModel.Updates, limits: CarPlayLimits = .standard,
-        labels: CarPlayLabels, imageBucket: ImageWidthBucket = .small
+        labels: CarPlayLabels, imageBucket: ImageWidthBucket = .small, maximumItemCount: Int? = nil
     ) {
         self.identity = identity
         shelf = DownloadedShelfModel(updates: updates)
         builder = CarPlayContentBuilder(
             limits: limits, labels: labels, serverID: identity.connectionID, imageBucket: imageBucket)
+        self.maximumItemCount = min(limits.maximumItemCount, max(0, maximumItemCount ?? limits.maximumItemCount))
     }
 
     /// Follows the account's downloaded items until the calling task is cancelled.
@@ -49,7 +53,14 @@ public final class CarPlayDownloadsModel {
 
     /// The page of the tab's list from `offset`: books, then episodes.
     public func list(offset: Int = 0) -> CarPlayList {
-        builder.downloads(shelf.books + shelf.podcasts, offset: offset)
+        builder.downloads(shelf.books + shelf.podcasts, offset: offset, maximumItemCount: maximumItemCount)
+    }
+
+    /// The preceding page, or nil on the first page. Forward pages advance by one less than
+    /// the item limit, reserving a row for "More…"; the back button doesn't consume a list row.
+    public func previousOffset(from offset: Int) -> Int? {
+        guard maximumItemCount >= 2, offset > 0 else { return nil }
+        return max(0, offset - (maximumItemCount - 1))
     }
 
     /// Whether the items have been read, for the message an empty list shows.

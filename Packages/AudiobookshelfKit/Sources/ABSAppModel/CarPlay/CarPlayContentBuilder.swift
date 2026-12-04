@@ -202,9 +202,18 @@ public struct CarPlayContentBuilder: Sendable {
     /// (``LocalPlaybackSessionBuilder/hasDownload(of:episodeID:)``): a local item exists once a
     /// download completed, so downloads under way or failed have no row, nor has an ebook-only
     /// book. All the rows are known, so "More…" pages them without loading.
-    public func downloads(_ items: [LocalLibraryItemDTO], offset: Int = 0) -> CarPlayList {
+    public func downloads(
+        _ items: [LocalLibraryItemDTO], offset: Int = 0, maximumItemCount: Int? = nil
+    ) -> CarPlayList {
         let rows = items.filter { serverID != nil && $0.serverConnectionID == serverID }.flatMap(downloadRows)
-        return page(.downloads, title: labels.downloads, rows: rows, reachedEnd: true, offset: offset)
+        // A single row cannot hold both a download and a forward control. Still respect the
+        // actual system limit rather than letting CarPlay silently trim a two-row page.
+        if let maximumItemCount, maximumItemCount < 2 {
+            return list(.downloads, title: labels.downloads, rows: Array(rows.prefix(max(0, maximumItemCount))))
+        }
+        return page(
+            .downloads, title: labels.downloads, rows: rows, reachedEnd: true, offset: offset,
+            maximumItemCount: maximumItemCount)
     }
 
     private func downloadRows(_ item: LocalLibraryItemDTO) -> [CarPlayRow] {
@@ -281,12 +290,13 @@ public struct CarPlayContentBuilder: Sendable {
     /// otherwise one row fewer than the limit, then "More…" pointing past the last item shown, or
     /// past the loaded items when they ran out, so "More…" always moves forward.
     private func page(
-        _ destination: CarPlayDestination, title: String, rows: [CarPlayRow?], reachedEnd: Bool, offset: Int
+        _ destination: CarPlayDestination, title: String, rows: [CarPlayRow?], reachedEnd: Bool, offset: Int,
+        maximumItemCount: Int? = nil
     ) -> CarPlayList {
         guard canOpen(destination) else { return CarPlayList(destination: destination, title: title, sections: []) }
         let start = min(max(offset, 0), rows.count)
         let remaining = rows[start...].enumerated().compactMap { index, row in row.map { (start + index, $0) } }
-        let limit = limits.maximumItemCount
+        let limit = min(limits.maximumItemCount, maximumItemCount ?? limits.maximumItemCount)
         var shown: [CarPlayRow]
         if reachedEnd, remaining.count <= limit {
             shown = remaining.map(\.1)
