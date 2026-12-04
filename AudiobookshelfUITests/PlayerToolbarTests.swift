@@ -117,7 +117,14 @@ final class PlayerToolbarTests: XCTestCase {
         player.name = "chapter-title-entry"
         player.lifetime = .keepAlways
         add(player)
-        chapter.press()
+        #if os(iOS)
+            XCTAssertGreaterThanOrEqual(chapter.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(chapter.frame.height, 44)
+            chapter.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: 5, dy: 5)).tap()
+        #else
+            chapter.press()
+        #endif
         let done = app.buttons["player.sheet.done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: Self.fixtureTimeout), "The title didn't open the chapter sheet")
         let current = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chapter ' AND selected == true"))

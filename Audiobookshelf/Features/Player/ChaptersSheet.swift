@@ -40,15 +40,20 @@ struct PlayerChapterButton: View {
                 Text(verbatim: title)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(ABSColor.foreground)
                 Image(systemName: "chevron.down")
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(ABSColor.foreground)
                     .accessibilityHidden(true)
             }
             .font(.subheadline)
+            .padding(.horizontal, 8)
             .frame(minWidth: 44, minHeight: 44)
+            // The artwork backdrop varies; an opaque surface keeps the chapter text legible.
+            .background { RoundedRectangle(cornerRadius: 8).fill(ABSColor.background) }
             .contentShape(.rect)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: L10n.string("HeaderChapters")))
         .accessibilityValue(Text(verbatim: title))
         .accessibilityIdentifier("player.chapter")
