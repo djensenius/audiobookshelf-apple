@@ -64,6 +64,8 @@ public final class ItemListModel<Query: Hashable & Sendable, Item: Identifiable 
     /// size can't change between pages of one generation.
     @ObservationIgnored private var pendingPageSize: Int?
     @ObservationIgnored private var nextPage = 0
+    /// Successful pages in the current paging state, including pages with no retained items.
+    var loadedPageCount: Int { nextPage }
     /// Rows received, including duplicates and rows that failed to decode, compared with
     /// `total` to detect the end.
     @ObservationIgnored private var fetchedCount = 0

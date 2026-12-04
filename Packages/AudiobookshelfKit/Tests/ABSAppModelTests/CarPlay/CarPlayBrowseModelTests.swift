@@ -9,7 +9,8 @@ let browseAccount = SessionIdentity(
     connectionID: UUID(uuidString: "00000000-0000-0000-0000-0000000000C1") ?? UUID(), userID: "user-1")
 let browseLabels = CarPlayLabels(
     continueListening: "Continue", libraries: "Libraries", books: "Books", podcasts: "Podcasts", series: "Series",
-    authors: "Authors", latest: "Latest", downloads: "Downloads", more: "More")
+    authors: "Authors", latest: "Latest", downloads: "Downloads", more: "More", retry: "Retry",
+    libraryLoadFailed: "Library failed", latestLoadFailed: "Latest failed")
 
 /// A store client serving the browse tabs from in-memory libraries. Paged endpoints slice their
 /// lists by the request's page and limit, and every request is recorded.
@@ -27,6 +28,7 @@ struct FakeCarPlayBrowseService: CarPlayBrowseService {
     let failsBooks = Locked(false)
     /// A books page that fails, when set.
     let failsBooksPage = Locked<Int?>(nil)
+    let failsRecentPage = Locked<Int?>(nil)
     /// While set, a books request waits for ``releaseBooks()``.
     let holdsBooks = Locked(false)
     let heldBooks = Locked<[CheckedContinuation<Void, Never>]>([])
@@ -83,6 +85,7 @@ struct FakeCarPlayBrowseService: CarPlayBrowseService {
     }
     func recentEpisodes(libraryID: String, page: Int, limit: Int) async throws -> RecentEpisodesPage {
         requests.value.append("recent \(libraryID) \(page)")
+        if failsRecentPage.value == page { throw TestError.offline }
         let all = recent.value[libraryID] ?? []
         let start = min(page * limit, all.count)
         return RecentEpisodesPage(episodes: Array(all[start..<min(start + limit, all.count)]), limit: limit, page: page)
@@ -115,7 +118,8 @@ enum BrowseFixtures {
 @MainActor
 func makeBrowse(
     _ service: FakeCarPlayBrowseService, settings: AppSettings, identity: SessionIdentity = browseAccount,
-    limits: CarPlayLimits = CarPlayLimits(), pageSize: Int = 10
+    limits: CarPlayLimits = CarPlayLimits(), pageSize: Int = 10,
+    maximumItemCount: Int? = nil, maximumSectionCount: Int? = nil
 ) async -> (LibraryStore, CarPlayBrowseModel) {
     let store = LibraryStore(settings: settings)
     await store.connect(
@@ -123,7 +127,7 @@ func makeBrowse(
         connectionKey: LibraryConnectionKey(connectionID: identity.connectionID, userID: identity.userID))
     let model = CarPlayBrowseModel(
         store: store, identity: identity, service: service, limits: limits, labels: browseLabels,
-        pageSize: pageSize)
+        pageSize: pageSize, maximumItemCount: maximumItemCount, maximumSectionCount: maximumSectionCount)
     return (store, model)
 }
 
@@ -334,6 +338,51 @@ private func ids(_ list: CarPlayList) -> [String] { list.rows.map(\.id) }
         }
     }
 
+    @Test func latestFailureAfterAnUnmappedPageCanBeRetried() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("pods", mediaType: .podcast)]
+            service.recent.value = [
+                "pods": (0..<3).map { BrowseFixtures.recent("x\($0)", podcast: "") }
+                    + [BrowseFixtures.recent("valid")]
+            ]
+            service.failsRecentPage.value = 1
+            let (_, model) = await makeBrowse(service, settings: settings, pageSize: 3)
+            let latest = CarPlayDestination.latestEpisodes(libraryID: "pods")
+            await model.load(latest)
+            #expect(model.status(latest) == .loaded)
+            let retry = try #require(model.list(latest).rows.last)
+            #expect(retry.text == "Retry")
+            service.failsRecentPage.value = nil
+            await model.retry(retry, in: latest, offset: 0)
+            #expect(model.list(latest).rows.first?.action == .play(itemID: "pod", episodeID: "valid"))
+        }
+    }
+
+    @Test func failureOfAnAutomaticPageAfterTheLoadBoundIsVisible() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("pods", mediaType: .podcast)]
+            service.recent.value = [
+                "pods": (0..<9).map { BrowseFixtures.recent("e\($0)") }
+                    + [BrowseFixtures.recent("unmapped", podcast: ""), BrowseFixtures.recent("valid")]
+            ]
+            service.failsRecentPage.value = 10
+            let (_, model) = await makeBrowse(service, settings: settings, pageSize: 1)
+            let latest = CarPlayDestination.latestEpisodes(libraryID: "pods")
+            await model.load(latest)
+            for _ in 0..<1000 {
+                if model.list(latest).rows.last?.text == "Retry" { break }
+                await Task.yield()
+            }
+            let retry = try #require(model.list(latest).rows.last)
+            #expect(retry.text == "Retry")
+            service.failsRecentPage.value = nil
+            await model.retry(retry, in: latest, offset: 0)
+            #expect(model.list(latest).rows.contains { $0.action == .play(itemID: "pod", episodeID: "valid") })
+        }
+    }
+
     @Test func refreshingALatestListThatKeptNoEpisodesStartsOverFromTheFirstPage() async throws {
         try await withLibrarySettings { settings in
             let service = FakeCarPlayBrowseService()
@@ -369,6 +418,276 @@ private func ids(_ list: CarPlayList) -> [String] { list.rows.map(\.id) }
             #expect(Array(service.requests.value[before...]) == ["books books - 0"])
             #expect(model.status(books) == .loaded)
             #expect(model.list(books, offset: 8) == shown)
+        }
+    }
+
+    @Test func refreshCanFailOnALaterPageAndRetryThatPage() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("books")]
+            service.books.value = ["books": BrowseFixtures.books(10)]
+            let (_, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 3)
+            let books = CarPlayDestination.items(libraryID: "books")
+            await model.load(books, offset: 2)
+            service.failsBooksPage.value = 1
+            await model.refresh(books, offset: 2)
+            let retry = try #require(model.list(books, offset: 2).rows.last)
+            #expect(retry.text == "Retry")
+            #expect(model.list(books, offset: 2).rows.first?.id == "books-2")
+            service.failsBooksPage.value = nil
+            await model.retry(retry, in: books, offset: 2)
+            #expect(model.list(books, offset: 2).rows.last?.action == .more(books, offset: 3))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func laterPageFailureRetriesInPlaceWithoutSkippingItems(latest: Bool) async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [
+                makeLibrary("books"), makeLibrary("pods", mediaType: .podcast),
+            ]
+            service.books.value = ["books": BrowseFixtures.books(8)]
+            service.recent.value = ["pods": (0..<8).map { BrowseFixtures.recent("\($0)") }]
+            let (_, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 3)
+            let destination: CarPlayDestination =
+                latest ? .latestEpisodes(libraryID: "pods") : .items(libraryID: "books")
+            await model.load(destination)
+            if latest { service.failsRecentPage.value = 1 } else { service.failsBooksPage.value = 1 }
+            await model.load(destination, offset: 2)
+
+            let failed = model.list(destination, offset: 2)
+            let retry = try #require(failed.rows.last)
+            #expect(failed.rows.count == 2)
+            #expect(retry.text == "Retry")
+            #expect(retry.detail == (latest ? "Latest failed" : "Library failed"))
+            #expect(model.status(destination) == .loaded)
+            #expect(
+                failed.rows.first?.action
+                    == (latest ? .play(itemID: "pod", episodeID: "2") : .play(itemID: "books-2", episodeID: nil)))
+
+            await model.retry(retry, in: destination, offset: 2)
+            let repeated = try #require(model.list(destination, offset: 2).rows.last)
+            #expect(repeated.text == "Retry" && repeated != retry)
+            let requestCount = service.requests.value.count
+            await model.retry(retry, in: destination, offset: 2)
+            #expect(service.requests.value.count == requestCount)
+
+            service.failsRecentPage.value = nil
+            service.failsBooksPage.value = nil
+            await model.retry(repeated, in: destination, offset: 2)
+            #expect(model.list(destination, offset: 2).rows.last?.action == .more(destination, offset: 3))
+
+            var offset: Int? = 0
+            var actions: [CarPlayRow.Action] = []
+            while let current = offset {
+                await model.load(destination, offset: current)
+                let page = model.list(destination, offset: current)
+                #expect(page.rows.count <= 2)
+                offset = nil
+                for row in page.rows {
+                    if case .more(_, let next) = row.action { offset = next } else { actions.append(row.action) }
+                }
+            }
+            let expected: [CarPlayRow.Action] = (0..<8).map {
+                latest ? .play(itemID: "pod", episodeID: "\($0)") : .play(itemID: "books-\($0)", episodeID: nil)
+            }
+            #expect(actions == expected)
+            let prefix = latest ? "recent pods " : "books books - "
+            let pages = service.requests.value.filter { $0.hasPrefix(prefix) }
+            #expect(Array(pages.prefix(4)) == [prefix + "0", prefix + "1", prefix + "1", prefix + "1"])
+        }
+    }
+
+    @Test func retryLoadsFailedPageEvenWhenEarlierRowsFillTheVisiblePage() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("books")]
+            service.books.value = ["books": BrowseFixtures.books(10)]
+            let (_, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 3)
+            let books = CarPlayDestination.items(libraryID: "books")
+            await model.load(books)
+            service.failsBooksPage.value = 1
+            await model.load(books, offset: 2)
+            let retry = try #require(model.list(books).rows.last)
+            service.failsBooksPage.value = nil
+            await model.retry(retry, in: books, offset: 0)
+            #expect(model.list(books).rows.last?.action == .more(books, offset: 1))
+            #expect(
+                service.requests.value.filter { $0.hasPrefix("books") } == [
+                    "books books - 0", "books books - 1", "books books - 1",
+                ])
+        }
+    }
+
+    @Test(arguments: [0, 1], [false, true])
+    func tinyRuntimeLimitUsesNavigationRetry(limit: Int, latest: Bool) async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("books"), makeLibrary("pods", mediaType: .podcast)]
+            service.books.value = ["books": BrowseFixtures.books(3)]
+            service.recent.value = ["pods": (0..<3).map { BrowseFixtures.recent("\($0)") }]
+            if latest { service.failsRecentPage.value = 1 } else { service.failsBooksPage.value = 1 }
+            let (_, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 1,
+                maximumItemCount: limit)
+            let destination: CarPlayDestination =
+                latest ? .latestEpisodes(libraryID: "pods") : .items(libraryID: "books")
+
+            #expect(model.list(.libraries).rows.count <= limit)
+            #expect(model.list(.library(id: "books", mediaType: .book)).rows.count <= limit)
+            await model.load(destination)
+            let failed = model.list(destination)
+            #expect(failed.rows.count == limit)
+            if limit == 1 {
+                #expect(
+                    failed.rows.first?.action
+                        == (latest ? .play(itemID: "pod", episodeID: "0") : .play(itemID: "books-0", episodeID: nil)))
+            }
+            let retry = try #require(model.navigationRetry(destination, offset: 0))
+            #expect(retry.text == "Retry")
+            #expect(!failed.rows.contains { if case .retry = $0.action { true } else { false } })
+            let requests = service.requests.value.count
+            await model.retry(retry, in: destination, offset: 1)
+            #expect(service.requests.value.count == requests)
+
+            await model.retry(retry, in: destination, offset: 0)
+            let repeated = try #require(model.navigationRetry(destination, offset: 0))
+            #expect(repeated != retry)
+            let afterFailure = service.requests.value.count
+            await model.retry(retry, in: destination, offset: 0)
+            #expect(service.requests.value.count == afterFailure)
+            #expect(model.list(destination) == failed)
+
+            service.failsBooksPage.value = nil
+            service.failsRecentPage.value = nil
+            await model.retry(repeated, in: destination, offset: 0)
+            #expect(model.navigationRetry(destination, offset: 0) == nil)
+            #expect(model.list(destination).rows.count <= limit)
+            if limit == 1 {
+                #expect(
+                    model.list(destination, offset: 1).rows.first?.action
+                        == (latest ? .play(itemID: "pod", episodeID: "1") : .play(itemID: "books-1", episodeID: nil)))
+            }
+            let prefix = latest ? "recent pods " : "books books - "
+            #expect(
+                service.requests.value.filter { $0.hasPrefix(prefix) } == [
+                    prefix + "0", prefix + "1", prefix + "1", prefix + "1",
+                ])
+        }
+    }
+
+    @Test func zeroSectionLimitAndStaleNavigationRetryAreSafe() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("books")]
+            service.books.value = ["books": BrowseFixtures.books(4)]
+            service.failsBooksPage.value = 1
+            let (store, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 1,
+                maximumSectionCount: 0)
+            let books = CarPlayDestination.items(libraryID: "books")
+            await model.load(books)
+            #expect(model.list(.libraries).sections.isEmpty && model.list(books).sections.isEmpty)
+            let stale = try #require(model.navigationRetry(books, offset: 0))
+            service.failsBooksPage.value = nil
+            await model.refresh(books)
+            let count = service.requests.value.count
+            await model.retry(stale, in: books, offset: 0)
+            #expect(service.requests.value.count == count)
+
+            service.failsBooksPage.value = 2
+            await model.load(books, offset: 1)
+            let retry = try #require(model.navigationRetry(books, offset: 1))
+            store.clear()
+            await model.retry(retry, in: books, offset: 1)
+            #expect(service.requests.value.count == count + 1)
+            #expect(model.navigationRetry(books, offset: 1) == nil)
+        }
+    }
+
+    @Test func signingIntoTheSameAccountAgainInvalidatesNavigationRetry() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("books")]
+            service.books.value = ["books": BrowseFixtures.books(4)]
+            service.failsBooksPage.value = 1
+            let (store, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 1,
+                maximumItemCount: 1)
+            let books = CarPlayDestination.items(libraryID: "books")
+            await model.load(books)
+            let retry = try #require(model.navigationRetry(books, offset: 0))
+            let key = LibraryConnectionKey(connectionID: browseAccount.connectionID, userID: browseAccount.userID)
+            store.attach(client: service, connectionKey: key)
+            #expect(model.keepsBrowsing(for: browseAccount))
+            #expect(model.navigationRetry(books, offset: 0) == retry)
+            store.clear()
+            await store.connect(client: service, connectionKey: key)
+            #expect(!model.keepsBrowsing(for: browseAccount))
+            #expect(model.list(books).rows.isEmpty)
+            #expect(model.navigationRetry(books, offset: 0) == nil)
+            let count = service.requests.value.count
+            await model.retry(retry, in: books, offset: 0)
+            #expect(service.requests.value.count == count)
+        }
+    }
+
+    @Test func refreshAndAccountChangeInvalidateRetryRows() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("books")]
+            service.books.value = ["books": BrowseFixtures.books(10)]
+            let (store, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 3)
+            let books = CarPlayDestination.items(libraryID: "books")
+            await model.load(books)
+            service.failsBooksPage.value = 1
+            await model.load(books, offset: 2)
+            let stale = try #require(model.list(books, offset: 2).rows.last)
+            service.failsBooksPage.value = nil
+            await model.refresh(books, offset: 2)
+            let count = service.requests.value.count
+            await model.retry(stale, in: books, offset: 2)
+            #expect(service.requests.value.count == count)
+
+            service.failsBooksPage.value = 2
+            await model.load(books, offset: 5)
+            let retry = try #require(model.list(books, offset: 5).rows.last)
+            store.clear()
+            await model.retry(retry, in: books, offset: 5)
+            #expect(service.requests.value.count == count + 1)
+            #expect(model.list(books, offset: 5).rows.isEmpty)
+        }
+    }
+
+    @Test func refreshSupersedesAnInFlightLaterPage() async throws {
+        try await withLibrarySettings { settings in
+            let service = FakeCarPlayBrowseService()
+            service.libraryList.value = [makeLibrary("books")]
+            service.books.value = ["books": BrowseFixtures.books(10)]
+            let (_, model) = await makeBrowse(
+                service, settings: settings, limits: CarPlayLimits(maximumItemCount: 2), pageSize: 3)
+            let books = CarPlayDestination.items(libraryID: "books")
+            await model.load(books)
+            service.holdsBooks.value = true
+            let loading = Task { await model.load(books, offset: 2) }
+            while service.heldBooks.value.count < 1 { await Task.yield() }
+            let refresh = Task { await model.refresh(books, offset: 0) }
+            while service.heldBooks.value.count < 2 { await Task.yield() }
+            service.failsBooksPage.value = 1
+            service.holdsBooks.value = false
+            service.releaseBooks()
+            await loading.value
+            await refresh.value
+            #expect(model.list(books).rows.last?.action == .more(books, offset: 1))
+            #expect(
+                service.requests.value.filter { $0.hasPrefix("books") } == [
+                    "books books - 0", "books books - 1", "books books - 0",
+                ])
         }
     }
 

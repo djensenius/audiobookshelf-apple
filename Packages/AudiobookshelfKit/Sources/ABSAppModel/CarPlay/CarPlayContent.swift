@@ -50,10 +50,14 @@ public struct CarPlayLabels: Sendable, Hashable {
     public let downloads: String
     /// The row that shows the next rows of a list, for example "More…".
     public let more: String
+    public let retry: String
+    public let libraryLoadFailed: String
+    public let latestLoadFailed: String
 
     public init(
         continueListening: String, libraries: String, books: String, podcasts: String, series: String,
-        authors: String, latest: String, downloads: String, more: String
+        authors: String, latest: String, downloads: String, more: String, retry: String,
+        libraryLoadFailed: String, latestLoadFailed: String
     ) {
         self.continueListening = continueListening
         self.libraries = libraries
@@ -64,6 +68,9 @@ public struct CarPlayLabels: Sendable, Hashable {
         self.latest = latest
         self.downloads = downloads
         self.more = more
+        self.retry = retry
+        self.libraryLoadFailed = libraryLoadFailed
+        self.latestLoadFailed = latestLoadFailed
     }
 }
 
@@ -124,6 +131,8 @@ public struct CarPlayRow: Sendable, Hashable, Identifiable {
         /// replaced, so paging never adds a level. The delegate loads more items first when the
         /// list needs them (``CarPlayContentBuilder/rowsNeeded(offset:)``).
         case more(CarPlayDestination, offset: Int)
+        /// Retries a particular failed later-page request in the same list.
+        case retry(CarPlayDestination, attempt: Int)
     }
 
     public let id: String
