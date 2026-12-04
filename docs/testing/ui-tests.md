@@ -28,6 +28,7 @@ runner, so it doesn't run on every push (#712). It runs:
   while it stays. A new push cancels the suite still running for the previous one;
 - nightly at 07:00 UTC on `main`, unless `main` has had no commits in the past day;
 - on demand, on any branch: *Actions* > *UI tests* > *Run workflow*.
+- on a pull request labelled `ready-to-ship-no-ui-tests` do not require a UI tests to merge.
 
 Otherwise its *UI tests* job is skipped, and a small gate job notes why. Add the label once a
 change has passed review, as the last check before merging. Any PR that changes the app, its

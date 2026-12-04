@@ -168,7 +168,8 @@ tests, including the partial UIKit image-hosting and network-policy branches.
   run on the exact head has a *UI tests* job that succeeded. A skipped *UI tests* check
   isn't a pass: adding any other label starts a run that skips, and it can hide the real
   result in the PR's checks. Other PRs may skip it and rely on the nightly run. See
-  [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci).
+  [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci). Note
+  `ready-to-ship-no-ui-tests` label also means UI tests can be skipped.
 
 ## Upstream
 
