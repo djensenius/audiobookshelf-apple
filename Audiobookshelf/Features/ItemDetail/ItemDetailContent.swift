@@ -11,14 +11,16 @@ import SwiftUI
 /// (``DetailArrangement``).
 ///
 /// Play and chapters start playback through the environment's `playItem`, which is `nil` while
-/// signed out (and until the shell provides it), so both are disabled then, while a start is in
-/// progress, and while the item is gone from the server. A failed start shows an alert through
-/// `playFailure`.
+/// signed out (and until the shell provides it), so starts are disabled then, while a start is
+/// in progress, and while the item is gone. Pause remains available during this book's start.
+/// A failed start shows an alert through `playFailure`.
 struct ItemDetailContent: View {
     let model: ItemDetailModel
     let details: ItemDetailModel.Details
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.playItem) private var playItem
+    @Environment(\.currentPlayback) private var playback
+    @Environment(\.serverID) private var serverID
     @State private var showsFullscreenCover = false
     /// Here rather than in ``ItemDetailActions``, which compact and regular width build in
     /// different places, so a size class change mid-start keeps it.
@@ -35,7 +37,18 @@ struct ItemDetailContent: View {
         let isGone = goneState.isGone(snapshot)
         let refreshFailure = ItemDetailRefreshFailure(model: model, isGone: isGone)
         let canPlay = playItem != nil && !isStarting && !isGone
-        let actions = ItemDetailActions(model: model, canPlay: canPlay) {
+        let pauseTarget =
+            !isGone && model.playButton != .unavailable
+            ? ItemDetailPauseTarget(playback: playback, serverID: serverID, itemID: model.itemID) : nil
+        let playbackSnapshot = ItemDetailPlaybackSnapshot(playback)
+        let actions = ItemDetailActions(model: model, canPlay: canPlay, canPause: pauseTarget != nil) {
+            guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
+            else { return }
+            if let pauseTarget {
+                pauseTarget.pause(ifCurrent: playback)
+                return
+            }
+            guard playbackSnapshot.isCurrent(playback) else { return }
             // `0` for Play again, so a finished book starts over; `nil` resumes from the server's
             // position.
             play(startTime: model.playStartTime)
@@ -290,7 +303,7 @@ private struct PendingChapter {
     let message: String
 }
 
-/// Play (or Resume, Play again, Missing), Read and Download.
+/// Play (or Pause, Resume, Play again, Missing), Read and Download.
 ///
 /// Play calls `onPlay`, which ``ItemDetailContent`` provides. Read opens the ebook through
 /// `openReader` (``ReaderPresenter``), and ``ItemDownloadButton`` downloads a book with audio.
@@ -300,10 +313,12 @@ private struct ItemDetailActions: View {
     /// There's a `playItem` action, no start in progress, and the item isn't gone from the server
     /// (``ItemDetailGoneState``).
     let canPlay: Bool
+    let canPause: Bool
     let onPlay: () -> Void
 
     var body: some View {
-        let play = ItemDetailPlayPresentation(button: model.playButton, isMissing: model.isMissing, canPlay: canPlay)
+        let play = ItemDetailPlayPresentation(
+            button: model.playButton, isMissing: model.isMissing, canPlay: canPlay, canPause: canPause)
         HStack(spacing: ABSSpacing.small) {
             Button(action: onPlay) {
                 let label = Label {

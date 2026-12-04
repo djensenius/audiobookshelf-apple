@@ -633,6 +633,21 @@ struct PlaybackCoordinatorTests {
         #expect(coordinator.pendingPlayKey == nil)
     }
 
+    @Test func pendingDifferentPlayHasItsOwnIdentityWhileOldMediaRemains() async {
+        await coordinator.play(itemID: "A")
+        coordinator.pause()
+        let gate = Gate()
+        h.policy.gate = gate
+        let play = Task { await coordinator.play(itemID: "B") }
+        await yieldUntil { coordinator.pendingPlayKey == h.key("B") }
+        #expect(coordinator.mediaKey == h.key("A"))
+        #expect(coordinator.isPlaybackRequested)
+        gate.open()
+        await play.value
+        #expect(coordinator.mediaKey == h.key("B"))
+        #expect(coordinator.pendingPlayKey == nil)
+    }
+
     @Test func stalePolicyDecisionIsDiscarded() async {
         h.policy.decision = .denied(.cellular)
         let gate = Gate()

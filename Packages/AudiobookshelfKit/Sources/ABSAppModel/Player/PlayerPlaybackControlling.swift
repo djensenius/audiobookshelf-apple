@@ -12,6 +12,8 @@ import Observation
 public protocol PlayerPlaybackControlling: AnyObject, Observable {
     var phase: PlaybackCoordinator.Phase { get }
     var mediaKey: MediaKey? { get }
+    /// The play awaiting its policy check, which can differ from `mediaKey`.
+    var pendingPlayKey: MediaKey? { get }
     var session: PlaybackSession? { get }
     var restoredRecord: LastPlayedRecord? { get }
     var error: PlaybackCoordinatorError? { get }

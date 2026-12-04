@@ -23,6 +23,9 @@ public final class CurrentPlayback: PlayerPlaybackControlling {
 
     public init() {}
 
+    /// Distinguishes bindings, including re-binding the same control after an account transition.
+    public var bindingGeneration: Int { bindingEpoch }
+
     /// Makes `playback` the one forwarded to, or none. Observers see the change twice: first while
     /// the old binding is readable, then with the new one.
     public func bind(_ playback: (any PlayerPlaybackControlling)?) {
@@ -38,6 +41,7 @@ public final class CurrentPlayback: PlayerPlaybackControlling {
 
     public var phase: PlaybackCoordinator.Phase { bound?.phase ?? .idle }
     public var mediaKey: MediaKey? { bound?.mediaKey }
+    public var pendingPlayKey: MediaKey? { bound?.pendingPlayKey }
     public var session: PlaybackSession? { bound?.session }
     public var restoredRecord: LastPlayedRecord? { bound?.restoredRecord }
     public var error: PlaybackCoordinatorError? { bound?.error }

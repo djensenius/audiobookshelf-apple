@@ -1,9 +1,12 @@
 import ABSAPI
 import ABSAppModel
 import ABSCore
+import ABSData
 import ABSUI
 import Foundation
+import Observation
 import SwiftUI
+import Synchronization
 import Testing
 
 @testable import Audiobookshelf
@@ -35,6 +38,127 @@ import Testing
         #expect(again.titleKey == "ButtonItemDetailPlayAgain")
         #expect(again.systemImage == "arrow.counterclockwise")
         #expect(again.isEnabled)
+
+        let pause = ItemDetailPlayPresentation(button: .playAgain, isMissing: false, canPlay: false, canPause: true)
+        #expect(pause.titleKey == "ButtonPause")
+        #expect(L10n.string(pause.titleKey, locale: locale) == "Pause")
+        #expect(pause.systemImage == "pause.fill")
+        #expect(pause.isEnabled)
+        #expect(
+            !ItemDetailPlayPresentation(button: .unavailable, isMissing: true, canPlay: true, canPause: true).isEnabled)
+    }
+
+    @Test func pauseTargetsOnlyTheCurrentRequestedBook() throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        current.bind(control)
+        control.mediaKey = key
+        control.isPlaybackRequested = true
+        func target(_ id: String = "book", _ serverID: UUID? = server) -> ItemDetailPauseTarget? {
+            ItemDetailPauseTarget(playback: current, serverID: serverID, itemID: id)
+        }
+        #expect(target() != nil)
+        #expect(target("other") == nil)
+        #expect(target("book", UUID()) == nil)
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book", episodeId: "episode")
+        #expect(target() == nil)
+        control.mediaKey = key
+        control.isPlaybackRequested = false
+        #expect(target() == nil)
+        control.isPlaybackRequested = true
+        let pause = try #require(target())
+        pause.pause(ifCurrent: current)
+        #expect(!control.isPlaybackRequested)
+        #expect(target() == nil)
+        current.bind(nil)
+        #expect(target() == nil)
+    }
+
+    @Test func stalePauseAndPlayCannotCancelANewerRequestOrBinding() throws {
+        let current = CurrentPlayback()
+        let first = PreviewPlaybackControl(loaded: false)
+        let second = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        let other = MediaKey(serverConnectionID: server, libraryItemId: "other")
+        first.mediaKey = key
+        first.isPlaybackRequested = true
+        current.bind(first)
+        let pause = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        let snapshot = ItemDetailPlaybackSnapshot(current)
+        first.pendingPlayKey = other
+        first.playRequestCount += 1
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") == nil)
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "other") == nil)
+        #expect(!snapshot.isCurrent(current))
+        pause.pause(ifCurrent: current)
+        #expect(first.isPlaybackRequested)
+        #expect(first.pendingPlayKey == other)
+
+        first.pendingPlayKey = nil
+        let oldRequest = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        first.startGeneration += 1
+        oldRequest.pause(ifCurrent: current)
+        #expect(first.isPlaybackRequested)
+
+        let rebound = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        current.bind(nil)
+        current.bind(first)
+        rebound.pause(ifCurrent: current)
+        #expect(first.isPlaybackRequested)
+
+        let oldBinding = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        second.mediaKey = key
+        second.isPlaybackRequested = true
+        current.bind(second)
+        oldBinding.pause(ifCurrent: current)
+        #expect(second.isPlaybackRequested)
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") != nil)
+        current.bind(nil)
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") == nil)
+    }
+
+    @Test func pendingFirstStartCanBePaused() throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.isPlaybackRequested = true
+        current.bind(control)
+        let target = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        target.pause(ifCurrent: current)
+        #expect(!control.isPlaybackRequested)
+    }
+
+    @Test func playbackChangesInvalidateTheDetailAndFinishedPlaybackReturnsPlayAgain() {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.phase = .starting
+        control.isPlaybackRequested = true
+        current.bind(control)
+        func target() -> ItemDetailPauseTarget? {
+            ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book")
+        }
+        #expect(target() != nil)
+        control.phase = .loaded
+        #expect(target() != nil)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = target()
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        control.isPlaybackRequested = false
+        #expect(changed.withLock { $0 })
+        #expect(target() == nil)
+        let finished = ItemDetailPlayPresentation(button: .playAgain, isMissing: false, canPlay: true)
+        #expect(finished.titleKey == "ButtonItemDetailPlayAgain")
+        current.bind(nil)
+        #expect(target() == nil)
     }
 
     @Test func playIsDisabledWithoutAudioOrPlayItem() {

@@ -21,6 +21,7 @@ final class ScopePlayback: PlayerPlaybackControlling {
 
     var phase: PlaybackCoordinator.Phase { coordinator.phase }
     var mediaKey: MediaKey? { coordinator.mediaKey }
+    var pendingPlayKey: MediaKey? { coordinator.pendingPlayKey }
     var session: PlaybackSession? { coordinator.session }
     var restoredRecord: LastPlayedRecord? { coordinator.restoredRecord }
     var error: PlaybackCoordinatorError? { coordinator.error }

@@ -11,6 +11,7 @@ import Observation
 final class PreviewPlaybackControl: PlayerPlaybackControlling {
     var phase: PlaybackCoordinator.Phase = .idle
     var mediaKey: MediaKey?
+    var pendingPlayKey: MediaKey?
     var session: PlaybackSession?
     var restoredRecord: LastPlayedRecord?
     var error: PlaybackCoordinatorError?

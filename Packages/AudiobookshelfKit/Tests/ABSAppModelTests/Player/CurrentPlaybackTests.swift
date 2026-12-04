@@ -109,6 +109,22 @@ private func dropSession(of playback: FakePlaybackControl) {
         #expect(!invalidates({ _ = current.phase }, when: { playback.phase = .idle }))
     }
 
+    @Test func pendingPlayKeyIsObservedAcrossBindings() {
+        let current = CurrentPlayback()
+        let first = FakePlaybackControl()
+        let second = FakePlaybackControl()
+        let key = FakePlaybackControl.key()
+        current.bind(first)
+        #expect(invalidates({ _ = current.pendingPlayKey }, when: { first.pendingPlayKey = key }))
+        #expect(current.pendingPlayKey == key)
+        #expect(invalidates({ _ = current.pendingPlayKey }, when: { current.bind(second) }))
+        #expect(current.pendingPlayKey == nil)
+        #expect(!invalidates({ _ = current.pendingPlayKey }, when: { first.pendingPlayKey = nil }))
+        #expect(invalidates({ _ = current.pendingPlayKey }, when: { second.pendingPlayKey = key }))
+        current.bind(nil)
+        #expect(current.pendingPlayKey == nil)
+    }
+
     /// A view model built before any binding follows the first one: its item tracking cancels a
     /// scrub when the bound coordinator's item changes, and its display tracking keeps text no view
     /// read. Both re-register on `willSet`, while the proxy is still unbound.

@@ -1,5 +1,6 @@
 import ABSAPI
 import ABSAppModel
+import ABSData
 import ABSUI
 import Foundation
 import SwiftUI
@@ -18,7 +19,13 @@ struct ItemDetailPlayPresentation: Equatable {
     ///     as legacy does (`index.vue:69-72`).
     ///   - canPlay: The environment has a `playItem` action (`nil` while signed out) and no
     ///     playback request from this screen is still starting.
-    init(button: ItemDetailModel.PlayButton, isMissing: Bool, canPlay: Bool) {
+    init(button: ItemDetailModel.PlayButton, isMissing: Bool, canPlay: Bool, canPause: Bool = false) {
+        if button != .unavailable && canPause {
+            titleKey = "ButtonPause"
+            systemImage = "pause.fill"
+            isEnabled = true
+            return
+        }
         switch button {
         case .play:
             titleKey = "ButtonPlay"
@@ -34,6 +41,69 @@ struct ItemDetailPlayPresentation: Equatable {
             systemImage = isMissing ? "exclamationmark.triangle" : "play.fill"
         }
         isEnabled = button != .unavailable && canPlay
+    }
+}
+
+/// A pause targets the request shown, not another request or a newly bound account.
+@MainActor
+struct ItemDetailPauseTarget {
+    private let binding: any PlayerPlaybackControlling
+    private let key: MediaKey
+    private let bindingGeneration: Int
+    private let generation: Int
+    private let request: Int
+
+    init?(playback: CurrentPlayback?, serverID: UUID?, itemID: String) {
+        guard let playback, let binding = playback.current, let serverID else { return nil }
+        let key = MediaKey(serverConnectionID: serverID, libraryItemId: itemID)
+        guard playback.isPlaybackRequested, (playback.pendingPlayKey ?? playback.mediaKey) == key,
+            // Pausing a pending switch also pauses the old media. Don't affect another item.
+            playback.pendingPlayKey == nil || playback.mediaKey == nil || playback.mediaKey == key
+        else { return nil }
+        self.binding = binding
+        self.key = key
+        bindingGeneration = playback.bindingGeneration
+        generation = playback.startGeneration
+        request = playback.playRequestCount
+    }
+
+    func pause(ifCurrent playback: CurrentPlayback?) {
+        guard let playback, playback.current === binding,
+            playback.bindingGeneration == bindingGeneration,
+            playback.startGeneration == generation, playback.playRequestCount == request,
+            playback.isPlaybackRequested, (playback.pendingPlayKey ?? playback.mediaKey) == key,
+            playback.pendingPlayKey == nil || playback.mediaKey == nil || playback.mediaKey == key
+        else { return }
+        playback.pause()
+    }
+}
+
+/// Reject a Play tap if playback changed after the button was presented.
+@MainActor
+struct ItemDetailPlaybackSnapshot {
+    private let binding: (any PlayerPlaybackControlling)?
+    private let bindingGeneration: Int
+    private let key: MediaKey?
+    private let pending: MediaKey?
+    private let requested: Bool
+    private let generation: Int
+    private let request: Int
+
+    init(_ playback: CurrentPlayback?) {
+        binding = playback?.current
+        bindingGeneration = playback?.bindingGeneration ?? 0
+        key = playback?.mediaKey
+        pending = playback?.pendingPlayKey
+        requested = playback?.isPlaybackRequested ?? false
+        generation = playback?.startGeneration ?? 0
+        request = playback?.playRequestCount ?? 0
+    }
+
+    func isCurrent(_ playback: CurrentPlayback?) -> Bool {
+        playback?.current === binding && playback?.mediaKey == key && playback?.pendingPlayKey == pending
+            && (playback?.bindingGeneration ?? 0) == bindingGeneration
+            && (playback?.isPlaybackRequested ?? false) == requested
+            && (playback?.startGeneration ?? 0) == generation && (playback?.playRequestCount ?? 0) == request
     }
 }
 
