@@ -7,7 +7,8 @@ import Testing
 
 private let downloadLabels = CarPlayLabels(
     continueListening: "Continue", libraries: "Libraries", books: "Books", podcasts: "Podcasts", series: "Series",
-    authors: "Authors", latest: "Latest", downloads: "Downloads", more: "More")
+    authors: "Authors", latest: "Latest", downloads: "Downloads", more: "More", retry: "Retry",
+    libraryLoadFailed: "Library failed", latestLoadFailed: "Latest failed")
 private let accountA = SessionIdentity(
     connectionID: UUID(uuidString: "00000000-0000-0000-0000-0000000000DA") ?? UUID(), userID: "user-1")
 private let accountB = SessionIdentity(

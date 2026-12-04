@@ -6,7 +6,8 @@ import Testing
 
 private let labels = CarPlayLabels(
     continueListening: "Continue", libraries: "Libraries", books: "Books", podcasts: "Podcasts", series: "Series",
-    authors: "Authors", latest: "Latest", downloads: "Downloads", more: "More…")
+    authors: "Authors", latest: "Latest", downloads: "Downloads", more: "More…", retry: "Retry",
+    libraryLoadFailed: "Library failed", latestLoadFailed: "Latest failed")
 private let serverID = UUID(uuidString: "00000000-0000-0000-0000-0000000000AB")!
 
 private func builder(items: Int = 12, sections: Int = 12, depth: Int = 5) -> CarPlayContentBuilder {

@@ -424,8 +424,9 @@
             var destination: CarPlayDestination
             var offset = 0
             /// What the template shows, so an unchanged list isn't rebuilt.
-            var shown: (CarPlayList, CarPlayBrowseStatus)?
+            var shown: (CarPlayList, CarPlayBrowseStatus, CarPlayRow?, CarPlayRow?)?
             var hasAppeared = false
+            var navigationGeneration = 0
 
             init(_ template: CPListTemplate, _ destination: CarPlayDestination) {
                 self.template = template
@@ -447,7 +448,8 @@
                     guard let store, let service = store.makeServices() else { return nil }
                     return CarPlayBrowseModel(
                         store: store, identity: identity, service: service, limits: limits, labels: Self.labels,
-                        imageBucket: imageBucket)
+                        imageBucket: imageBucket, maximumItemCount: CPListTemplate.maximumItemCount,
+                        maximumSectionCount: CPListTemplate.maximumSectionCount)
                 }
                 browseTemplates.removeAll { $0.template !== libraryTemplate && $0.template !== latestTemplate }
                 for entry in browseTemplates {
@@ -476,7 +478,13 @@
             let (lists, latestLibraryID, content) = withObservationTracking {
                 (
                     entries.map { entry in
-                        browse.map { ($0.list(entry.destination, offset: entry.offset), $0.status(entry.destination)) }
+                        browse.map {
+                            (
+                                $0.list(entry.destination, offset: entry.offset), $0.status(entry.destination),
+                                $0.navigationRetry(entry.destination, offset: entry.offset),
+                                $0.navigationMore(entry.destination, offset: entry.offset)
+                            )
+                        }
                     },
                     browse?.latestLibraryID,
                     // Without a browse model, the tabs show the root's message.
@@ -513,6 +521,7 @@
                     Task { await browse.load(destination) }
                 }
                 latestTemplate.updateSections([])
+                latestTemplate.leadingNavigationBarButtons = []
             }
             // Continue, Library, Latest, then Downloads, within the car's tab limit.
             let templates = Array(
@@ -526,18 +535,40 @@
         /// Shows `list` in `entry`'s template; without a browse model (signed out, loading), the
         /// root content's message.
         private func render(
-            _ entry: BrowseTemplate, _ page: (CarPlayList, CarPlayBrowseStatus)?, content: CarPlayRootContent
+            _ entry: BrowseTemplate, _ page: (CarPlayList, CarPlayBrowseStatus, CarPlayRow?, CarPlayRow?)?,
+            content: CarPlayRootContent
         ) {
             guard let template = entry.template else { return }
             guard let page else {
                 entry.shown = nil
+                template.leadingNavigationBarButtons = []
                 template.emptyViewTitleVariants = [Self.title(of: content)]
                 template.emptyViewSubtitleVariants = Self.subtitle(of: content).map { [$0] } ?? []
                 template.updateSections([])
                 return
             }
-            let (list, status) = page
-            if let shown = entry.shown, shown.0 == list, shown.1 == status { return }
+            let (list, status, retry, more) = page
+            let browse = browse
+            let offset = entry.offset
+            var buttons: [CPBarButton] = []
+            if let retry, let browse {
+                buttons.append(
+                    CPBarButton(title: retry.text) { [weak self, weak entry, weak browse] _ in
+                        guard let self, let entry, let browse else { return }
+                        self.retry(retry, from: entry, page: list, browse: browse, offset: offset)
+                    })
+            }
+            if let more, let browse {
+                buttons.append(
+                    CPBarButton(title: more.text) { [weak self, weak entry, weak browse] _ in
+                        guard let self, let entry, let browse else { return }
+                        self.advance(more, from: entry, page: list, browse: browse, offset: offset)
+                    })
+            }
+            template.leadingNavigationBarButtons = buttons
+            if let shown = entry.shown, shown.0 == list, shown.1 == status, shown.2 == retry, shown.3 == more {
+                return
+            }
             entry.shown = page
             var isLatest = false
             if case .latestEpisodes = list.destination { isLatest = true }
@@ -545,7 +576,10 @@
                 switch status {
                 case .loading: "MessageLoading"
                 case .failed: isLatest ? "MessageLatestEpisodesLoadFailed" : "MessageLibraryItemsLoadFailed"
-                case .loaded: isLatest ? "MessageNoLatestEpisodes" : "MessageNoItems"
+                case .loaded:
+                    retry != nil
+                        ? (isLatest ? "MessageLatestEpisodesLoadFailed" : "MessageLibraryItemsLoadFailed")
+                        : (isLatest ? "MessageNoLatestEpisodes" : "MessageNoItems")
                 }
             template.emptyViewTitleVariants = [L10n.string(message)]
             template.emptyViewSubtitleVariants = []
@@ -554,7 +588,7 @@
                     items: section.rows.map { row in
                         let item = listItem(for: row, isPlaying: false)
                         item.handler = { [weak self, weak entry] _, completion in
-                            if let entry { self?.select(row, from: entry, page: list) }
+                            if let entry { self?.select(row, from: entry, page: list, browse: browse) }
                             completion()
                         }
                         return item
@@ -565,8 +599,13 @@
         }
 
         /// A tapped browse row: plays it, pushes the list it opens, or shows the next page.
-        private func select(_ row: CarPlayRow, from entry: BrowseTemplate, page: CarPlayList) {
-            guard let browse, let model else { return }
+        private func select(
+            _ row: CarPlayRow, from entry: BrowseTemplate, page: CarPlayList, browse: CarPlayBrowseModel?
+        ) {
+            guard let browse, self.browse === browse, let model, browseTemplates.contains(where: { $0 === entry }),
+                entry.destination == page.destination, entry.shown?.0 == page,
+                browse.shows(row, in: entry.destination, offset: entry.offset)
+            else { return }
             switch row.action {
             case .play:
                 guard let play = model.play(row, in: page.destination, offset: page.offset, of: browse) else { return }
@@ -581,11 +620,61 @@
                 }
                 Task { await browse.load(destination) }
                 observeBrowse()
-            case .more(let destination, let offset):
+            case .more(let destination, _):
                 guard entry.destination == destination else { return }
-                entry.offset = offset
-                Task { await browse.load(destination, offset: offset) }
-                observeBrowse()
+                advance(row, from: entry, page: page, browse: browse, offset: entry.offset)
+            case .retry:
+                retry(row, from: entry, page: page, browse: browse, offset: entry.offset)
+            }
+        }
+
+        /// Both retry controls correct a page emptied by a successful recovery.
+        private func retry(
+            _ row: CarPlayRow, from entry: BrowseTemplate, page: CarPlayList, browse: CarPlayBrowseModel, offset: Int
+        ) {
+            guard self.browse === browse, browseTemplates.contains(where: { $0 === entry }),
+                entry.destination == page.destination, entry.offset == offset, entry.shown?.0 == page,
+                browse.shows(row, in: page.destination, offset: offset)
+                    || browse.navigationRetry(page.destination, offset: offset) == row
+            else { return }
+            entry.navigationGeneration += 1
+            Task { [weak self, weak entry, weak browse] in
+                // A later More tap may fail after the list shrinks. It must not invalidate this
+                // correction unless it actually moves the template to a different offset.
+                guard let self, let entry, let browse,
+                    let result = await browse.retry(row, in: page.destination, offset: offset),
+                    self.browse === browse, self.browseTemplates.contains(where: { $0 === entry }),
+                    entry.destination == page.destination, entry.offset == offset,
+                    let reset = browse.offset(afterRetry: result, in: page.destination, from: offset)
+                else { return }
+                guard reset != offset else { return }
+                entry.offset = reset
+                self.observeBrowse()
+            }
+        }
+
+        /// Moves only after a refresh and the requested page have completed. A newer tap or a
+        /// changed template invalidates an older task, including one waiting on a refresh.
+        private func advance(
+            _ row: CarPlayRow, from entry: BrowseTemplate, page: CarPlayList, browse: CarPlayBrowseModel, offset: Int
+        ) {
+            guard self.browse === browse, browseTemplates.contains(where: { $0 === entry }),
+                entry.destination == page.destination, entry.offset == offset, entry.shown?.0 == page,
+                browse.list(page.destination, offset: offset) == page,
+                browse.shows(row, in: page.destination, offset: offset)
+                    || browse.navigationMore(page.destination, offset: offset) == row
+            else { return }
+            entry.navigationGeneration += 1
+            let generation = entry.navigationGeneration
+            Task { [weak self, weak entry, weak browse] in
+                guard let self, let entry, let browse,
+                    let next = await browse.advance(row, in: page.destination, offset: offset),
+                    self.browse === browse, self.browseTemplates.contains(where: { $0 === entry }),
+                    entry.destination == page.destination, entry.offset == offset,
+                    entry.navigationGeneration == generation
+                else { return }
+                entry.offset = next
+                self.observeBrowse()
             }
         }
 
@@ -607,7 +696,8 @@
             let (destination, offset) = (entry.destination, entry.offset)
             Task { [weak self, weak entry] in
                 await browse.refresh(destination, offset: offset)
-                guard let self, let entry, self.browse === browse, entry.destination == destination,
+                guard !Task.isCancelled, let self, let entry, self.browse === browse,
+                    self.browseTemplates.contains(where: { $0 === entry }), entry.destination == destination,
                     entry.offset == offset
                 else { return }
                 let reset = browse.offset(of: destination, afterRefreshFrom: offset)
@@ -724,7 +814,7 @@
                 guard downloads.shows(row, offset: page.offset) else { return }
                 downloadsOffset = offset
                 observeDownloads()
-            case .open, .more:
+            case .open, .more, .retry:
                 break
             }
         }
@@ -748,7 +838,9 @@
                 books: L10n.string("LabelBooks"), podcasts: L10n.string("LabelPodcasts"),
                 series: L10n.string("LabelSeries"), authors: L10n.string("LabelAuthors"),
                 latest: L10n.string("ButtonLatest"), downloads: L10n.string("HeaderDownloads"),
-                more: L10n.string("LabelMore"))
+                more: L10n.string("LabelMore"), retry: L10n.string("ButtonRetry"),
+                libraryLoadFailed: L10n.string("MessageLibraryItemsLoadFailed"),
+                latestLoadFailed: L10n.string("MessageLatestEpisodesLoadFailed"))
         }
 
         private static func title(of content: CarPlayRootContent) -> String {

@@ -97,18 +97,20 @@ public struct CarPlayContentBuilder: Sendable {
     // MARK: - Library tab (#80)
 
     /// The Library tab's root: one row per library, in the given order.
-    public func libraries(_ libraries: [Library], offset: Int = 0) -> CarPlayList {
+    public func libraries(_ libraries: [Library], offset: Int = 0, navigationPaging: Bool = false) -> CarPlayList {
         let rows = libraries.map { library -> CarPlayRow? in
             let destination = CarPlayDestination.library(id: library.id, mediaType: library.mediaType)
             guard canOpen(destination) else { return nil }
             return CarPlayRow(id: library.id, text: library.name, action: .open(destination))
         }
-        return page(.libraries, title: labels.libraries, rows: rows, reachedEnd: true, offset: offset)
+        return page(
+            .libraries, title: labels.libraries, rows: rows, reachedEnd: true, offset: offset,
+            navigationPaging: navigationPaging)
     }
 
     /// A library's categories: Books, Series and Authors, or Podcasts for a podcast library. Paged
     /// like the other lists, so every category is reachable at any item limit.
-    public func library(_ library: Library, offset: Int = 0) -> CarPlayList {
+    public func library(_ library: Library, offset: Int = 0, navigationPaging: Bool = false) -> CarPlayList {
         let id = library.id
         let categories: [(String, CarPlayDestination)] =
             switch library.mediaType {
@@ -125,13 +127,14 @@ public struct CarPlayContentBuilder: Sendable {
         }
         return page(
             .library(id: id, mediaType: library.mediaType), title: library.name, rows: rows, reachedEnd: true,
-            offset: offset)
+            offset: offset, navigationPaging: navigationPaging)
     }
 
     /// A page of items: books and episodes play, collapsed series and podcasts open their books or
     /// episodes. `items` are the model's loaded items and `reachedEnd` whether it has them all.
     public func items(
-        _ items: [ItemSummary], reachedEnd: Bool, in destination: CarPlayDestination, title: String, offset: Int = 0
+        _ items: [ItemSummary], reachedEnd: Bool, in destination: CarPlayDestination, title: String, offset: Int = 0,
+        navigationPaging: Bool = false
     ) -> CarPlayList {
         let libraryID = destination.libraryID ?? ""
         let rows = items.map { item -> CarPlayRow? in
@@ -146,12 +149,14 @@ public struct CarPlayContentBuilder: Sendable {
                     item, .podcastEpisodes(libraryID: libraryID, itemID: item.itemID), from: destination)
             }
         }
-        return page(destination, title: title, rows: rows, reachedEnd: reachedEnd, offset: offset)
+        return page(
+            destination, title: title, rows: rows, reachedEnd: reachedEnd, offset: offset,
+            navigationPaging: navigationPaging)
     }
 
     /// A page of a library's series; each opens its books.
     public func series(
-        _ series: [SeriesSummary], reachedEnd: Bool, libraryID: String, offset: Int = 0
+        _ series: [SeriesSummary], reachedEnd: Bool, libraryID: String, offset: Int = 0, navigationPaging: Bool = false
     ) -> CarPlayList {
         let rows = series.map { series -> CarPlayRow? in
             let destination = CarPlayDestination.seriesBooks(libraryID: libraryID, seriesID: series.id)
@@ -160,12 +165,13 @@ public struct CarPlayContentBuilder: Sendable {
                 id: series.id, text: series.name, image: imageKey(series.covers.first), action: .open(destination))
         }
         return page(
-            .series(libraryID: libraryID), title: labels.series, rows: rows, reachedEnd: reachedEnd, offset: offset)
+            .series(libraryID: libraryID), title: labels.series, rows: rows, reachedEnd: reachedEnd, offset: offset,
+            navigationPaging: navigationPaging)
     }
 
     /// A page of a library's authors; each opens their books.
     public func authors(
-        _ authors: [AuthorSummary], reachedEnd: Bool, libraryID: String, offset: Int = 0
+        _ authors: [AuthorSummary], reachedEnd: Bool, libraryID: String, offset: Int = 0, navigationPaging: Bool = false
     ) -> CarPlayList {
         let rows = authors.map { author -> CarPlayRow? in
             let destination = CarPlayDestination.authorBooks(libraryID: libraryID, authorID: author.id)
@@ -174,7 +180,8 @@ public struct CarPlayContentBuilder: Sendable {
             return CarPlayRow(id: author.id, text: author.name, image: image, action: .open(destination))
         }
         return page(
-            .authors(libraryID: libraryID), title: labels.authors, rows: rows, reachedEnd: reachedEnd, offset: offset)
+            .authors(libraryID: libraryID), title: labels.authors, rows: rows, reachedEnd: reachedEnd, offset: offset,
+            navigationPaging: navigationPaging)
     }
 
     // MARK: - Latest tab (#80)
@@ -183,11 +190,11 @@ public struct CarPlayContentBuilder: Sendable {
     /// loaded episodes and `reachedEnd` whether it has them all. Anything but an episode is left
     /// out, as it would open a list below the tab's root.
     public func latestEpisodes(
-        _ episodes: [ItemSummary], reachedEnd: Bool, libraryID: String, offset: Int = 0
+        _ episodes: [ItemSummary], reachedEnd: Bool, libraryID: String, offset: Int = 0, navigationPaging: Bool = false
     ) -> CarPlayList {
         items(
             episodes, reachedEnd: reachedEnd, in: .latestEpisodes(libraryID: libraryID), title: labels.latest,
-            offset: offset)
+            offset: offset, navigationPaging: navigationPaging)
     }
 
     // MARK: - Downloads tab (#80)
@@ -289,16 +296,26 @@ public struct CarPlayContentBuilder: Sendable {
     /// out, and offsets index it. All the rows when they fit and the model reached its end;
     /// otherwise one row fewer than the limit, then "More…" pointing past the last item shown, or
     /// past the loaded items when they ran out, so "More…" always moves forward.
+    /// With `navigationPaging`, build one content row plus the forward control for the caller to
+    /// move to the navigation bar when that row occupies the system's only item slot.
     private func page(
         _ destination: CarPlayDestination, title: String, rows: [CarPlayRow?], reachedEnd: Bool, offset: Int,
-        maximumItemCount: Int? = nil
+        maximumItemCount: Int? = nil, navigationPaging: Bool = false
     ) -> CarPlayList {
         guard canOpen(destination) else { return CarPlayList(destination: destination, title: title, sections: []) }
         let start = min(max(offset, 0), rows.count)
         let remaining = rows[start...].enumerated().compactMap { index, row in row.map { (start + index, $0) } }
         let limit = min(limits.maximumItemCount, maximumItemCount ?? limits.maximumItemCount)
         var shown: [CarPlayRow]
-        if reachedEnd, remaining.count <= limit {
+        if navigationPaging {
+            let first = remaining.prefix(1)
+            shown = first.map(\.1)
+            if remaining.count > 1 || !reachedEnd {
+                let next = first.last.map { $0.0 + 1 } ?? rows.count
+                shown.append(
+                    CarPlayRow(id: "more-\(next)", text: labels.more, action: .more(destination, offset: next)))
+            }
+        } else if reachedEnd, remaining.count <= limit {
             shown = remaining.map(\.1)
         } else {
             let page = remaining.prefix(limit - 1)

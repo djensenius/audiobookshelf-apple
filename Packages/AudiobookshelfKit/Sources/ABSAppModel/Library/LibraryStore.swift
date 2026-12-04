@@ -63,6 +63,8 @@ public final class LibraryStore {
     @ObservationIgnored private let settings: AppSettings
     /// Bumped by ``clear()``, so responses for an earlier account are dropped.
     @ObservationIgnored private var generation = 0
+    /// Distinguishes a new session for the same account from an online reconnect.
+    var sessionGeneration: Int { generation }
     @ObservationIgnored private var serviceRevision = 0
     @ObservationIgnored private var refreshSequence = 0
     @ObservationIgnored private var detailRequestCount = 0
