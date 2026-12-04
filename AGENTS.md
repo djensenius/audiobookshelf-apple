@@ -56,11 +56,11 @@ App Group `group.org.davidjensenius.Audiobookshelf`; keychain access group
 `$(AppIdentifierPrefix)org.davidjensenius.Audiobookshelf`. See
 [ADR 0002](docs/adr/0002-identity-and-no-migration.md).
 
-CarPlay: the scene and `CarPlaySceneDelegate` exist, but the
-`com.apple.developer.carplay-audio` entitlement is not added yet — it requires Apple
-approval. Once granted, add it to `Audiobookshelf/Audiobookshelf-iOS.entitlements`
-(used for the `iphoneos` and `iphonesimulator` SDKs), not to the macOS
-`Audiobookshelf/Audiobookshelf.entitlements`.
+CarPlay: the scene and `CarPlaySceneDelegate` exist. Apple granted the
+`com.apple.developer.carplay-audio` entitlement, which belongs in
+`Audiobookshelf/Audiobookshelf-iOS.entitlements` (used for the `iphoneos` and
+`iphonesimulator` SDKs), not in the macOS `Audiobookshelf/Audiobookshelf.entitlements`.
+Signed-device and real-CarPlay validation remain outstanding.
 
 `strings/` is read-only except for upstream sync; see
 [docs/localization.md](docs/localization.md) for the import flow.
