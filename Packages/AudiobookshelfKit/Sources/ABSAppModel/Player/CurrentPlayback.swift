@@ -23,6 +23,9 @@ public final class CurrentPlayback: PlayerPlaybackControlling {
 
     public init() {}
 
+    /// Distinguishes bindings, including re-binding the same control after an account transition.
+    public var bindingGeneration: Int { bindingEpoch }
+
     /// Makes `playback` the one forwarded to, or none. Observers see the change twice: first while
     /// the old binding is readable, then with the new one.
     public func bind(_ playback: (any PlayerPlaybackControlling)?) {
@@ -38,16 +41,20 @@ public final class CurrentPlayback: PlayerPlaybackControlling {
 
     public var phase: PlaybackCoordinator.Phase { bound?.phase ?? .idle }
     public var mediaKey: MediaKey? { bound?.mediaKey }
+    public var pendingPlayKey: MediaKey? { bound?.pendingPlayKey }
     public var session: PlaybackSession? { bound?.session }
     public var restoredRecord: LastPlayedRecord? { bound?.restoredRecord }
     public var error: PlaybackCoordinatorError? { bound?.error }
     public var startGeneration: Int { bound?.startGeneration ?? 0 }
     public var playRequestCount: Int { bound?.playRequestCount ?? 0 }
+    public var playbackIntentRevision: Int { bound?.playbackIntentRevision ?? 0 }
     public var startPlayRequest: Int? { bound?.startPlayRequest }
     public var currentTime: Double { bound?.currentTime ?? 0 }
     public var duration: Double { bound?.duration ?? 0 }
     public var rate: Double { bound?.rate ?? 1 }
     public var isPlaying: Bool { bound?.isPlaying ?? false }
+    public var isStartingPlayback: Bool { bound?.isStartingPlayback ?? false }
+    public var isAtEnd: Bool { bound?.isAtEnd ?? false }
     public var isBuffering: Bool { bound?.isBuffering ?? false }
     public var isPlaybackRequested: Bool { bound?.isPlaybackRequested ?? false }
     public var isWaitingForNetwork: Bool { bound?.isWaitingForNetwork ?? false }

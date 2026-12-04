@@ -207,6 +207,7 @@ struct PlaybackCoordinatorTests {
         h.setServerProgress("A", time: 3000, updated: h.clock.ago(3600), finished: serverFinished)
         await coordinator.play(itemID: "A", startTime: 3500)
         engine.finish()
+        #expect(coordinator.isAtEnd)
         #expect(h.lastPlayed.record?.isFinished == true)
         #expect(h.events.events.last == .ended)
 
@@ -215,8 +216,64 @@ struct PlaybackCoordinatorTests {
         #expect(engine.seeks == [0])
         #expect(coordinator.currentTime == 0)
         #expect(coordinator.isPlaying)
+        #expect(!coordinator.isAtEnd)
         #expect(engine.loads.count == 1)
         #expect(h.lastPlayed.record?.isFinished == false)
+    }
+
+    @Test func pausedReplayIsNotAtEndAndResumesWithoutRestarting() async {
+        await coordinator.play(itemID: "A", startTime: 3500)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = coordinator.isAtEnd
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        engine.finish()
+        #expect(changed.withLock { $0 })
+        #expect(coordinator.isAtEnd)
+        await coordinator.play(itemID: "A", startTime: 0)
+        #expect(!coordinator.isAtEnd)
+        await coordinator.seek(to: 100)
+        coordinator.pause()
+        #expect(!coordinator.isAtEnd)
+        let count = engine.seeks.count
+        await coordinator.play(itemID: "A")
+        #expect(!engine.seeks.dropFirst(count).contains(0))
+        #expect(coordinator.isPlaying)
+    }
+
+    @Test func sameMediaPlayInvalidatesRequestCountObservers() async {
+        await coordinator.play(itemID: "A")
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = coordinator.playRequestCount
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        let request = coordinator.playRequestCount
+        await coordinator.play(itemID: "A")
+        #expect(coordinator.playRequestCount == request + 1)
+        #expect(changed.withLock { $0 })
+        #expect(coordinator.isPlaying)
+    }
+
+    @Test func pauseResumeCycleAdvancesObservableIntentWithoutANewPlayRequest() async {
+        await coordinator.play(itemID: "A")
+        let revision = coordinator.playbackIntentRevision
+        let request = coordinator.playRequestCount
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = coordinator.playbackIntentRevision
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        coordinator.pause()
+        await coordinator.resume()
+        #expect(changed.withLock { $0 })
+        #expect(coordinator.playbackIntentRevision == revision + 2)
+        #expect(coordinator.playRequestCount == request)
+        #expect(coordinator.isPlaying)
     }
 
     @Test func finishedRecordRestartsFromZeroAfterRelaunch() async throws {
@@ -625,11 +682,41 @@ struct PlaybackCoordinatorTests {
         #expect(h.events.events.isEmpty)
     }
 
+    @Test func pendingChapterPolicyCheckKeepsExplicitPositionUntilItStarts() async {
+        let gate = Gate()
+        h.policy.gate = gate
+        let play = Task { await coordinator.play(itemID: "A", startTime: 1234) }
+        await yieldUntil { coordinator.pendingPlayKey == h.key("A") }
+        #expect(coordinator.phase == .idle)
+        #expect(coordinator.isPlaybackRequested)
+        #expect(service.starts.isEmpty)
+        gate.open()
+        await play.value
+        #expect(engine.loads.last?.time == 1234)
+        #expect(coordinator.currentTime == 1234)
+        #expect(coordinator.isPlaying)
+    }
+
     @Test func pendingPlayKeyClearsWhenThePlayCommitsOrIsBlocked() async {
         await coordinator.play(itemID: "A")
         #expect(coordinator.pendingPlayKey == nil)
         h.policy.decision = .denied(.cellular)
         await coordinator.play(itemID: "B")
+        #expect(coordinator.pendingPlayKey == nil)
+    }
+
+    @Test func pendingDifferentPlayHasItsOwnIdentityWhileOldMediaRemains() async {
+        await coordinator.play(itemID: "A")
+        coordinator.pause()
+        let gate = Gate()
+        h.policy.gate = gate
+        let play = Task { await coordinator.play(itemID: "B") }
+        await yieldUntil { coordinator.pendingPlayKey == h.key("B") }
+        #expect(coordinator.mediaKey == h.key("A"))
+        #expect(coordinator.isPlaybackRequested)
+        gate.open()
+        await play.value
+        #expect(coordinator.mediaKey == h.key("B"))
         #expect(coordinator.pendingPlayKey == nil)
     }
 
@@ -1010,6 +1097,7 @@ struct PlaybackCoordinatorTests {
         let play = Task { await coordinator.play(itemID: "A") }
         await yieldUntil { service.starts == ["A"] }
         #expect(coordinator.phase == .starting)
+        #expect(coordinator.isStartingPlayback)
         #expect(coordinator.isPlaybackRequested)
 
         let changes = Mutex(0)
@@ -1025,6 +1113,7 @@ struct PlaybackCoordinatorTests {
         gate.open()
         await play.value
         #expect(coordinator.phase == .loaded)
+        #expect(!coordinator.isStartingPlayback)
         #expect(!coordinator.isPlaybackRequested)
     }
 
@@ -1039,6 +1128,24 @@ struct PlaybackCoordinatorTests {
 
         #expect(coordinator.phase == .loaded)
         #expect(!coordinator.isPlaying)
+    }
+
+    @Test func resumingPausedStartKeepsItsExplicitChapterPosition() async {
+        let gate = Gate()
+        engine.loadGates = [gate]
+        let first = Task { await coordinator.play(itemID: "A", startTime: 1234) }
+        await yieldUntil { engine.loads.count == 1 }
+        #expect(coordinator.phase == .starting)
+        coordinator.pause()
+        #expect(!coordinator.isPlaybackRequested)
+        await coordinator.play(itemID: "A", startTime: nil)
+        #expect(coordinator.isPlaybackRequested)
+        gate.open()
+        await first.value
+        #expect(service.starts == ["A"])
+        #expect(engine.loads.last?.time == 1234)
+        #expect(coordinator.currentTime == 1234)
+        #expect(coordinator.isPlaying)
     }
 
     @Test func observerMayStopFromAHandler() async {

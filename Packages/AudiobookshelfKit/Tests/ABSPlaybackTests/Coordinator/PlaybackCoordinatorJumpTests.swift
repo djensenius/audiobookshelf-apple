@@ -428,6 +428,7 @@ struct PlaybackCoordinatorJumpTests {
 
         // Loaded, with the catch-up seek in flight: play is requested, but the engine hasn't started.
         #expect(coordinator.phase == .loaded)
+        #expect(coordinator.isStartingPlayback)
         #expect(coordinator.isPlaybackRequested)
         #expect(!engine.isPlaybackRequested)
         coordinator.pause()
@@ -436,6 +437,7 @@ struct PlaybackCoordinatorJumpTests {
         await play.value
 
         #expect(!coordinator.isPlaying)
+        #expect(!coordinator.isStartingPlayback)
         #expect(!engine.isPlaybackRequested)
         #expect(startCount == 0)
 
@@ -462,6 +464,22 @@ struct PlaybackCoordinatorJumpTests {
         #expect(coordinator.isPlaying)
         #expect(engine.seeks == [30])
         #expect(startCount == 1)
+    }
+
+    @Test func sameItemPlayWithoutStartTimeKeepsCatchUpSeek() async {
+        let (play, gate) = await playHeld("a")
+        await coordinator.jump(by: 30)
+        let seekGate = Gate()
+        engine.seekGates = [seekGate]
+        gate.open()
+        await yieldUntil { engine.seeks == [30] }
+        coordinator.pause()
+        await coordinator.play(itemID: "a", startTime: nil)
+        #expect(coordinator.isPlaybackRequested)
+        seekGate.open()
+        await play.value
+        #expect(engine.seeks == [30])
+        #expect(coordinator.isPlaying)
     }
 
     @Test func playIsRequestedDuringAResumeSeek() async throws {

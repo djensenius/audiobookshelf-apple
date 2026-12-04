@@ -1,5 +1,7 @@
 import ABSAPI
 import ABSAppModel
+import ABSData
+import ABSPlayback
 import ABSUI
 import Foundation
 import SwiftUI
@@ -12,13 +14,39 @@ struct ItemDetailPlayPresentation: Equatable {
     let systemImage: String
     let isEnabled: Bool
 
+    /// The current book's live state takes precedence over delayed progress, but never over
+    /// unavailable media or a pending switch.
+    @MainActor
+    static func button(
+        _ button: ItemDetailModel.PlayButton, playback: CurrentPlayback?, serverID: UUID?, itemID: String
+    ) -> ItemDetailModel.PlayButton {
+        guard button != .unavailable, let playback, let serverID,
+            playback.mediaKey == MediaKey(serverConnectionID: serverID, libraryItemId: itemID),
+            playback.pendingPlayKey == nil
+        else { return button }
+        if playback.isAtEnd { return .playAgain }
+        guard !playback.isPlaybackRequested else { return button }
+        if playback.phase == .loaded && !playback.isStartingPlayback { return .resume }
+        return button
+    }
+
+    static func startTime(for button: ItemDetailModel.PlayButton) -> TimeInterval? {
+        button == .playAgain ? 0 : nil
+    }
+
     /// - Parameters:
     ///   - button: The model's ``ItemDetailModel/playButton``.
     ///   - isMissing: The item is missing on the server, so an unavailable button says Missing,
     ///     as legacy does (`index.vue:69-72`).
     ///   - canPlay: The environment has a `playItem` action (`nil` while signed out) and no
     ///     playback request from this screen is still starting.
-    init(button: ItemDetailModel.PlayButton, isMissing: Bool, canPlay: Bool) {
+    init(button: ItemDetailModel.PlayButton, isMissing: Bool, canPlay: Bool, canPause: Bool = false) {
+        if button != .unavailable && canPause {
+            titleKey = "ButtonPause"
+            systemImage = "pause.fill"
+            isEnabled = true
+            return
+        }
         switch button {
         case .play:
             titleKey = "ButtonPlay"
@@ -34,6 +62,126 @@ struct ItemDetailPlayPresentation: Equatable {
             systemImage = isMissing ? "exclamationmark.triangle" : "play.fill"
         }
         isEnabled = button != .unavailable && canPlay
+    }
+}
+
+/// A pause targets the request shown, not another request or a newly bound account.
+@MainActor
+struct ItemDetailPauseTarget {
+    private let binding: any PlayerPlaybackControlling
+    private let key: MediaKey
+    private let bindingGeneration: Int
+    private let generation: Int
+    private let sessionID: String?
+    private let request: Int
+    private let intent: Int
+
+    init?(playback: CurrentPlayback?, serverID: UUID?, itemID: String) {
+        guard let playback, let binding = playback.current, let serverID else { return nil }
+        let key = MediaKey(serverConnectionID: serverID, libraryItemId: itemID)
+        guard playback.phase == .loaded, !playback.isStartingPlayback, playback.pendingPlayKey == nil,
+            playback.isPlaybackRequested, playback.mediaKey == key
+        else { return nil }
+        self.binding = binding
+        self.key = key
+        bindingGeneration = playback.bindingGeneration
+        generation = playback.startGeneration
+        sessionID = playback.session?.id
+        request = playback.playRequestCount
+        intent = playback.playbackIntentRevision
+    }
+
+    func pause(ifCurrent playback: CurrentPlayback?) {
+        guard let playback, playback.current === binding,
+            playback.bindingGeneration == bindingGeneration,
+            playback.startGeneration == generation,
+            playback.session?.id == sessionID,
+            playback.playRequestCount == request,
+            playback.playbackIntentRevision == intent,
+            playback.phase == .loaded, !playback.isStartingPlayback, playback.pendingPlayKey == nil,
+            playback.isPlaybackRequested, playback.mediaKey == key
+        else { return }
+        playback.pause()
+    }
+}
+
+/// Resume only the loaded book that was presented, never a restored session.
+/// At natural end the coordinator resumes from zero, so this also implements Play Again without
+/// another start while the original play still awaits Now Playing activation.
+@MainActor
+struct ItemDetailResumeTarget {
+    private let snapshot: ItemDetailPlaybackSnapshot
+
+    init?(playback: CurrentPlayback?, serverID: UUID?, itemID: String) {
+        guard let playback, let serverID, playback.current != nil, playback.session != nil,
+            playback.mediaKey == MediaKey(serverConnectionID: serverID, libraryItemId: itemID),
+            Self.canResume(playback)
+        else { return nil }
+        snapshot = ItemDetailPlaybackSnapshot(playback)
+    }
+
+    private static func canResume(_ playback: CurrentPlayback) -> Bool {
+        playback.phase == .loaded && ItemDetailPlaybackSnapshot.canStart(playback: playback)
+            && !playback.isPlaybackRequested
+    }
+
+    /// Called inside the task: validate again immediately before dispatching to the current binding.
+    func resume(ifCurrent playback: CurrentPlayback?, whileAvailable isAvailable: @MainActor () -> Bool) async {
+        guard isAvailable(), let playback, snapshot.isCurrent(playback), Self.canResume(playback) else { return }
+        await playback.resume(rewindingBy: nil)
+    }
+}
+
+/// Reject a Play tap if playback changed after the button was presented.
+@MainActor
+struct ItemDetailPlaybackSnapshot {
+    private let binding: (any PlayerPlaybackControlling)?
+    private let bindingGeneration: Int
+    private let key: MediaKey?
+    private let pending: MediaKey?
+    private let phase: PlaybackCoordinator.Phase?
+    private let atEnd: Bool
+    private let sessionID: String?
+    private let requested: Bool
+    private let generation: Int
+    private let request: Int
+    private let intent: Int
+
+    init(_ playback: CurrentPlayback?) {
+        binding = playback?.current
+        bindingGeneration = playback?.bindingGeneration ?? 0
+        key = playback?.mediaKey
+        pending = playback?.pendingPlayKey
+        phase = playback?.phase
+        atEnd = playback?.isAtEnd ?? false
+        sessionID = playback?.session?.id
+        requested = playback?.isPlaybackRequested ?? false
+        generation = playback?.startGeneration ?? 0
+        request = playback?.playRequestCount ?? 0
+        intent = playback?.playbackIntentRevision ?? 0
+    }
+
+    func isCurrent(_ playback: CurrentPlayback?) -> Bool {
+        playback?.current === binding && playback?.mediaKey == key && playback?.pendingPlayKey == pending
+            && (playback?.bindingGeneration ?? 0) == bindingGeneration
+            && playback?.phase == phase && (playback?.isAtEnd ?? false) == atEnd
+            && playback?.session?.id == sessionID
+            && (playback?.isPlaybackRequested ?? false) == requested
+            && (playback?.startGeneration ?? 0) == generation && (playback?.playRequestCount ?? 0) == request
+            && (playback?.playbackIntentRevision ?? 0) == intent
+    }
+
+    static func canStart(playback: CurrentPlayback?) -> Bool {
+        playback?.pendingPlayKey == nil && !(playback?.isStartingPlayback ?? false)
+            && playback?.phase != .starting
+    }
+
+    /// Revalidate inside the task, immediately before dispatching the play.
+    func playIfCurrent(
+        playback: CurrentPlayback?, action: PlayItemAction, itemID: String, startTime: TimeInterval?
+    ) async throws {
+        guard isCurrent(playback), Self.canStart(playback: playback) else { return }
+        try await action(itemID: itemID, startTime: startTime)
     }
 }
 

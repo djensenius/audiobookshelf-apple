@@ -21,16 +21,20 @@ final class ScopePlayback: PlayerPlaybackControlling {
 
     var phase: PlaybackCoordinator.Phase { coordinator.phase }
     var mediaKey: MediaKey? { coordinator.mediaKey }
+    var pendingPlayKey: MediaKey? { coordinator.pendingPlayKey }
     var session: PlaybackSession? { coordinator.session }
     var restoredRecord: LastPlayedRecord? { coordinator.restoredRecord }
     var error: PlaybackCoordinatorError? { coordinator.error }
     var startGeneration: Int { coordinator.startGeneration }
     var playRequestCount: Int { coordinator.playRequestCount }
+    var playbackIntentRevision: Int { coordinator.playbackIntentRevision }
     var startPlayRequest: Int? { coordinator.startPlayRequest }
     var currentTime: Double { coordinator.currentTime }
     var duration: Double { coordinator.duration }
     var rate: Double { coordinator.rate }
     var isPlaying: Bool { coordinator.isPlaying }
+    var isStartingPlayback: Bool { coordinator.isStartingPlayback }
+    var isAtEnd: Bool { coordinator.isAtEnd }
     var isBuffering: Bool { coordinator.isBuffering }
     var isPlaybackRequested: Bool { coordinator.isPlaybackRequested }
     var isWaitingForNetwork: Bool { coordinator.isWaitingForNetwork }
