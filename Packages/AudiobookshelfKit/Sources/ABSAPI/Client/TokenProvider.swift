@@ -1,3 +1,6 @@
+import Foundation
+import Synchronization
+
 /// An access and refresh token pair for one server connection.
 public struct AuthTokens: Sendable, Hashable {
     public var accessToken: String
@@ -9,23 +12,86 @@ public struct AuthTokens: Sendable, Hashable {
     }
 }
 
-/// A token pair bound to the saved session that supplied it. The identity and initial pair
-/// remain unchanged across refreshes; a replacement or expiry changes the identity.
+/// Credentials for a request made outside ``APIClient``. Retain the whole snapshot until the
+/// request finishes and pass it to ``APIClient/externalCredential(replacing:)`` after a 401.
+/// The opaque identity is local metadata, never an HTTP header or parameter. It survives provider
+/// reconstruction when storage supports it; it does not assert that the token itself is durable.
+/// A missing identity permits an initial request, but cannot authorize rejection recovery.
+public struct ExternalCredentialSnapshot: Sendable, Hashable {
+    public let accessToken: String
+    public let sessionInstanceID: UUID?
+
+    public init(accessToken: String, sessionInstanceID: UUID?) {
+        self.accessToken = accessToken
+        self.sessionInstanceID = sessionInstanceID
+    }
+}
+
+extension ExternalCredentialSnapshot: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ExternalCredentialSnapshot(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
+/// Provider-owned, process-local proof for one session lifetime. A snapshot retains this cell
+/// across suspension, so a guarded server expiry remains observable even after its refresh
+/// flight has finished. There is no history table: only the current session and retained
+/// snapshots own cells. Contains no tokens, identifiers or timestamps and is never persisted
+/// or included in external credentials or HTTP requests.
+/// Client receipt and lineage cache keys omit the cell; in-flight snapshots still retain it.
+public final class SessionExpiryProof: Sendable {
+    private let expired = Mutex(false)
+
+    public init() {}
+
+    public var wasExpiredByServer: Bool { expired.withLock { $0 } }
+
+    /// Only call inside a successful guarded server-expiry operation, before clearing the
+    /// session or suspending. Sign-out, removal and replacement must not mark the old cell.
+    public func recordServerExpiry() {
+        expired.withLock { $0 = true }
+    }
+}
+
+/// A token pair bound to the saved session that supplied it. The generation and initial pair
+/// are process-scoped; the optional persisted identity also survives provider reconstruction.
+/// All remain unchanged across refreshes; replacement or expiry changes the session.
+/// Equality and hashing use the process-scoped pair/generation key, not persistence metadata:
+/// publishing a previously unavailable identity must not split an in-flight legacy refresh.
+/// The expiry proof likewise does not participate in the flight key.
 public struct TokenSnapshot: Sendable, Hashable {
     public let tokens: AuthTokens
     public let sessionGeneration: Int?
     public let sessionInitialTokens: AuthTokens?
+    public let sessionInstanceID: UUID?
+    public let expiryProof: SessionExpiryProof?
 
     public init(
-        tokens: AuthTokens, sessionGeneration: Int? = nil, sessionInitialTokens: AuthTokens? = nil
+        tokens: AuthTokens, sessionGeneration: Int? = nil, sessionInitialTokens: AuthTokens? = nil,
+        sessionInstanceID: UUID? = nil, expiryProof: SessionExpiryProof? = nil
     ) {
         self.tokens = tokens
         self.sessionGeneration = sessionGeneration
         self.sessionInitialTokens = sessionInitialTokens
+        self.sessionInstanceID = sessionInstanceID
+        self.expiryProof = expiryProof
     }
 
     var accessToken: String { tokens.accessToken }
     var refreshToken: String { tokens.refreshToken }
+
+    // Flight keys remain process-scoped. Successfully retrying an identity-migration write
+    // publishes metadata, not a new session, and must not split an in-flight legacy refresh.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tokens == rhs.tokens && lhs.sessionGeneration == rhs.sessionGeneration
+            && lhs.sessionInitialTokens == rhs.sessionInitialTokens
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(tokens)
+        hasher.combine(sessionGeneration)
+        hasher.combine(sessionInitialTokens)
+    }
 }
 
 /// Supplies and persists the tokens ``APIClient`` uses for one server connection.
@@ -77,8 +143,18 @@ public protocol TokenProvider: Sendable {
     /// Reads the pair, session identity and initial pair atomically. The initial pair is the pair
     /// saved by sign-in, or first loaded in this process; it does not change on refresh. Providers
     /// that can replace a session with identical tokens must implement all snapshot operations
-    /// atomically. Non-`nil` identities strictly increase for each replacement or expiry, are
+    /// atomically. Non-`nil` process generations strictly increase for each replacement or expiry, are
     /// scoped to this provider, and need not survive process exit.
+    /// `sessionInstanceID`, when supplied, is read atomically with the pair and generation and
+    /// identifies a successfully persisted session instance. It must change for every successful
+    /// sign-in, even with identical tokens, and remain stable across refreshes and reconstruction.
+    /// Providers without durable identity leave it `nil`; external rejection recovery fails closed.
+    /// Providers supplying durable identity must also implement the generation-safe snapshot
+    /// operations with non-`nil` process generations; identity alone is not an atomic guard.
+    /// They supply one `expiryProof` per process session, retained across token refreshes and
+    /// marked only by a successful server-expiry comparison. Replacement creates a new cell.
+    /// Snapshots retain the cell for overlapping reads; providers must not retain ended cells
+    /// in a history collection. Legacy providers can leave it `nil`.
     func tokenSnapshot() async -> TokenSnapshot?
     func replaceTokens(expected: TokenSnapshot, with new: AuthTokens) async -> Bool
     func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool

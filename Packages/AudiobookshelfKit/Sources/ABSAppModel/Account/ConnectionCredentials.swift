@@ -134,12 +134,14 @@ actor ConnectionCredentials: TokenProvider {
     /// failed, which leaves the rejected tokens stored.
     private let onExpire: @MainActor @Sendable (UUID, Int, Bool) async -> Void
     private var session: StoredSession?
+    /// The pair that began this process's session, unchanged by refreshes.
+    private var sessionInitialTokens: AuthTokens?
     /// A fresh opaque identity for every successful sign-in, retained across token refreshes.
     /// Legacy sessions get a candidate on load, but it is not exposed until a write succeeds.
     private var sessionInstanceID: UUID?
     private var persistedSessionInstanceID: UUID?
-    /// The pair that began this process's session, unchanged by refreshes.
-    private var sessionInitialTokens: AuthTokens?
+    /// Shared only with snapshots of this process session; no ended-session history is kept.
+    private var expiryProof: SessionExpiryProof?
     private var customHeaders: [String: String] = [:]
     private var isLoaded = false
     /// The session or its identity hasn't been written to the Keychain yet.
@@ -177,7 +179,7 @@ actor ConnectionCredentials: TokenProvider {
     /// Reads the session and its persisted identity together, retrying pending writes.
     /// A failed identity migration leaves usable credentials but returns no identity. Only the
     /// identity is known to be durable: refreshed tokens may still have a pending write.
-    /// This metadata does not yet guard authentication or identify existing external requests.
+    /// Existing token-only external requests do not carry this metadata.
     func loadIdentifiedSession() throws(KeychainError) -> (session: StoredSession?, sessionInstanceID: UUID?) {
         let loaded = try load()
         return (loaded.session, persistedSessionInstanceID)
@@ -208,9 +210,10 @@ actor ConnectionCredentials: TokenProvider {
         try vault.setCredentials(
             session: new, customHeaders: headers, sessionInstanceID: identity, for: connectionID)
         session = new
+        sessionInitialTokens = new.tokens
         sessionInstanceID = identity
         persistedSessionInstanceID = identity
-        sessionInitialTokens = new.tokens
+        expiryProof = SessionExpiryProof()
         customHeaders = headers
         isLoaded = true
         needsWrite = false
@@ -247,9 +250,10 @@ actor ConnectionCredentials: TokenProvider {
         let loaded = (try? load()) ?? (session, customHeaders)
         try vault.removeAll(for: connectionID)
         session = nil
+        sessionInitialTokens = nil
         sessionInstanceID = nil
         persistedSessionInstanceID = nil
-        sessionInitialTokens = nil
+        expiryProof = nil
         customHeaders = [:]
         isLoaded = true
         needsWrite = false
@@ -286,7 +290,9 @@ actor ConnectionCredentials: TokenProvider {
 
     func tokenSnapshot() async -> TokenSnapshot? {
         tokens().map {
-            TokenSnapshot(tokens: $0, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens)
+            TokenSnapshot(
+                tokens: $0, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
+                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof)
         }
     }
 
@@ -305,6 +311,7 @@ actor ConnectionCredentials: TokenProvider {
 
     func expireSession(ifCurrent rejected: AuthTokens) async -> Bool {
         guard let current = session, current.tokens == rejected else { return false }
+        expiryProof?.recordServerExpiry()
         let deleteFailed = clearSession() != nil
         await onExpire(connectionID, generation, deleteFailed)
         return true
@@ -312,6 +319,7 @@ actor ConnectionCredentials: TokenProvider {
 
     func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool {
         guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
+        expiryProof?.recordServerExpiry()
         let deleteFailed = clearSession() != nil
         let expiredGeneration = generation
         await onExpire(connectionID, expiredGeneration, deleteFailed)
@@ -324,7 +332,8 @@ actor ConnectionCredentials: TokenProvider {
     func expireSessionAfterRefreshes(ifCurrent rejected: AuthTokens) async -> Bool {
         await expireSessionAfterRefreshes(
             ifCurrent: TokenSnapshot(
-                tokens: rejected, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens))
+                tokens: rejected, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
+                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof))
     }
 
     func expireSessionAfterRefreshes(ifCurrent rejected: TokenSnapshot) async -> Bool {
@@ -334,6 +343,7 @@ actor ConnectionCredentials: TokenProvider {
         }
         // Compare and clear without suspending after the last flight check.
         guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
+        expiryProof?.recordServerExpiry()
         let deleteFailed = clearSession() != nil
         let expiredGeneration = generation
         await onExpire(connectionID, expiredGeneration, deleteFailed)
@@ -345,7 +355,9 @@ actor ConnectionCredentials: TokenProvider {
         -> Bool
     {
         try await refreshTokens(
-            TokenSnapshot(tokens: tokens, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens),
+            TokenSnapshot(
+                tokens: tokens, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
+                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof),
             using: refresh)
     }
 
@@ -379,9 +391,10 @@ actor ConnectionCredentials: TokenProvider {
     @discardableResult
     private func clearSession() -> KeychainError? {
         session = nil
+        sessionInitialTokens = nil
         sessionInstanceID = nil
         persistedSessionInstanceID = nil
-        sessionInitialTokens = nil
+        expiryProof = nil
         generation += 1
         sessionOperation = 0
         needsWrite = true
@@ -394,10 +407,11 @@ actor ConnectionCredentials: TokenProvider {
         // A sign-out whose delete failed is still pending; the Keychain copy is stale.
         if !needsWrite {
             session = stored.session
+            sessionInitialTokens = session?.tokens
+            expiryProof = session == nil ? nil : SessionExpiryProof()
             persistedSessionInstanceID = stored.sessionInstanceID
             sessionInstanceID = session == nil ? nil : stored.sessionInstanceID ?? UUID()
             needsWrite = sessionInstanceID != persistedSessionInstanceID
-            sessionInitialTokens = session?.tokens
         }
         customHeaders = stored.customHeaders
         isLoaded = true
