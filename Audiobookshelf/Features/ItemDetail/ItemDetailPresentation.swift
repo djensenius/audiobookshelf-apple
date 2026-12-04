@@ -14,16 +14,30 @@ struct ItemDetailPlayPresentation: Equatable {
     let systemImage: String
     let isEnabled: Bool
 
-    /// A replay paused before its progress update is a resume, not another restart.
+    /// The current book's live state takes precedence over delayed progress, but never over
+    /// unavailable media or a pending switch.
     @MainActor
     static func button(
         _ button: ItemDetailModel.PlayButton, playback: CurrentPlayback?, serverID: UUID?, itemID: String
     ) -> ItemDetailModel.PlayButton {
-        guard button == .playAgain, let playback, let serverID, playback.phase == .loaded,
+        guard button != .unavailable, let playback, let serverID,
+            playback.mediaKey == MediaKey(serverConnectionID: serverID, libraryItemId: itemID),
+            playback.pendingPlayKey == nil
+        else { return button }
+        if playback.isAtEnd { return .playAgain }
+        guard !playback.isPlaybackRequested else { return button }
+        if playback.phase == .starting || (playback.phase == .loaded && button == .playAgain) { return .resume }
+        return button
+    }
+
+    /// A paused start can be resumed even while this screen's original play task is in flight.
+    @MainActor
+    static func canResumeInFlight(playback: CurrentPlayback?, serverID: UUID?, itemID: String) -> Bool {
+        guard let playback, let serverID,
             playback.mediaKey == MediaKey(serverConnectionID: serverID, libraryItemId: itemID),
             playback.pendingPlayKey == nil, !playback.isPlaybackRequested, !playback.isAtEnd
-        else { return button }
-        return .resume
+        else { return false }
+        return playback.phase == .starting || playback.phase == .loaded
     }
 
     static func startTime(for button: ItemDetailModel.PlayButton) -> TimeInterval? {
@@ -69,6 +83,7 @@ struct ItemDetailPauseTarget {
     private let bindingGeneration: Int
     private let generation: Int
     private let sessionID: String?
+    private let request: Int
 
     init?(playback: CurrentPlayback?, serverID: UUID?, itemID: String) {
         guard let playback, let binding = playback.current, let serverID else { return nil }
@@ -82,6 +97,7 @@ struct ItemDetailPauseTarget {
         bindingGeneration = playback.bindingGeneration
         generation = playback.startGeneration
         sessionID = playback.session?.id
+        request = playback.playRequestCount
     }
 
     func pause(ifCurrent playback: CurrentPlayback?) {
@@ -89,6 +105,7 @@ struct ItemDetailPauseTarget {
             playback.bindingGeneration == bindingGeneration,
             playback.startGeneration == generation,
             playback.session?.id == sessionID,
+            playback.playRequestCount == request,
             playback.isPlaybackRequested, (playback.pendingPlayKey ?? playback.mediaKey) == key,
             playback.pendingPlayKey == nil || playback.mediaKey == nil || playback.mediaKey == key
         else { return }

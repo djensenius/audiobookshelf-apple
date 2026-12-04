@@ -1095,6 +1095,24 @@ struct PlaybackCoordinatorTests {
         #expect(!coordinator.isPlaying)
     }
 
+    @Test func resumingPausedStartKeepsItsExplicitChapterPosition() async {
+        let gate = Gate()
+        engine.loadGates = [gate]
+        let first = Task { await coordinator.play(itemID: "A", startTime: 1234) }
+        await yieldUntil { engine.loads.count == 1 }
+        #expect(coordinator.phase == .starting)
+        coordinator.pause()
+        #expect(!coordinator.isPlaybackRequested)
+        await coordinator.play(itemID: "A", startTime: nil)
+        #expect(coordinator.isPlaybackRequested)
+        gate.open()
+        await first.value
+        #expect(service.starts == ["A"])
+        #expect(engine.loads.last?.time == 1234)
+        #expect(coordinator.currentTime == 1234)
+        #expect(coordinator.isPlaying)
+    }
+
     @Test func observerMayStopFromAHandler() async {
         await coordinator.play(itemID: "A")
         let coordinator = coordinator

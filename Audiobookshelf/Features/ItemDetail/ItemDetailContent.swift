@@ -24,7 +24,8 @@ struct ItemDetailContent: View {
     @State private var showsFullscreenCover = false
     /// Here rather than in ``ItemDetailActions``, which compact and regular width build in
     /// different places, so a size class change mid-start keeps it.
-    @State private var isStarting = false
+    @State private var startsInFlight = 0
+    private var isStarting: Bool { startsInFlight > 0 }
     @State private var playFailure: ItemDetailPlayFailure?
     /// The chapter whose confirmation is showing.
     @State private var pendingChapter: PendingChapter?
@@ -36,26 +37,34 @@ struct ItemDetailContent: View {
         let snapshot = ItemDetailGoneState.Snapshot(model: model)
         let isGone = goneState.isGone(snapshot)
         let refreshFailure = ItemDetailRefreshFailure(model: model, isGone: isGone)
-        let canPlay =
+        let canStart =
             playItem != nil && !isStarting && !isGone
             && ItemDetailPlaybackSnapshot.canStart(playback: playback)
+        let canResumeInFlight =
+            isStarting && playItem != nil && !isGone
+            && ItemDetailPlayPresentation.canResumeInFlight(
+                playback: playback, serverID: serverID, itemID: model.itemID)
         let button = ItemDetailPlayPresentation.button(
             model.playButton, playback: playback, serverID: serverID, itemID: model.itemID)
         let pauseTarget =
             !isGone && model.playButton != .unavailable
             ? ItemDetailPauseTarget(playback: playback, serverID: serverID, itemID: model.itemID) : nil
         let playbackSnapshot = ItemDetailPlaybackSnapshot(playback)
-        let actions = ItemDetailActions(model: model, button: button, canPlay: canPlay, canPause: pauseTarget != nil) {
+        let actions = ItemDetailActions(
+            model: model, button: button, canPlay: canStart || canResumeInFlight, canPause: pauseTarget != nil
+        ) {
             guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
             else { return }
             if let pauseTarget {
                 pauseTarget.pause(ifCurrent: playback)
                 return
             }
-            guard canPlay, playbackSnapshot.isCurrent(playback) else { return }
+            guard canStart || canResumeInFlight, playbackSnapshot.isCurrent(playback) else { return }
             // `0` for Play again, so a finished book starts over; `nil` resumes from the server's
             // position.
-            play(startTime: ItemDetailPlayPresentation.startTime(for: button), snapshot: playbackSnapshot)
+            play(
+                startTime: ItemDetailPlayPresentation.startTime(for: button), snapshot: playbackSnapshot,
+                allowWhileStarting: canResumeInFlight)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: ABSSpacing.large) {
@@ -84,7 +93,7 @@ struct ItemDetailContent: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                tables(canPlay: canPlay)
+                tables(canPlay: canStart)
             }
             .padding(ItemDetailLayout.padding)
             .frame(maxWidth: 1_000)
@@ -107,7 +116,7 @@ struct ItemDetailContent: View {
             ItemDetailMetadata(details: details)
         } secondary: {
             description
-            tables(canPlay: canPlay)
+            tables(canPlay: canStart)
         }
         .refreshable { await model.load() }
         .absBackground()
@@ -142,7 +151,7 @@ struct ItemDetailContent: View {
         ) { pending in
             Button {
                 // The item may have changed while the alert was up; play only the confirmed time.
-                guard canPlay, let startTime = model.chapterToPlay(confirming: pending.chapter),
+                guard canStart, let startTime = model.chapterToPlay(confirming: pending.chapter),
                     startTime == pending.startTime
                 else { return }
                 play(startTime: startTime, snapshot: ItemDetailPlaybackSnapshot(playback))
@@ -166,12 +175,14 @@ struct ItemDetailContent: View {
 
     /// Starts playback from `startTime`, or from the server's position when it's `nil`, and
     /// shows an alert if that fails.
-    private func play(startTime: TimeInterval?, snapshot: ItemDetailPlaybackSnapshot) {
-        guard let playItem, !isStarting else { return }
+    private func play(
+        startTime: TimeInterval?, snapshot: ItemDetailPlaybackSnapshot, allowWhileStarting: Bool = false
+    ) {
+        guard let playItem, !isStarting || allowWhileStarting else { return }
         let itemID = model.itemID
-        isStarting = true
+        startsInFlight += 1
         Task {
-            defer { isStarting = false }
+            defer { startsInFlight -= 1 }
             guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
             else { return }
             do {
