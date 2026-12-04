@@ -554,14 +554,8 @@
             if let retry, let browse {
                 buttons.append(
                     CPBarButton(title: retry.text) { [weak self, weak entry, weak browse] _ in
-                        Task { @MainActor [weak self, weak entry, weak browse] in
-                            guard let self, let entry, let browse, self.browse === browse,
-                                self.browseTemplates.contains(where: { $0 === entry }),
-                                entry.destination == list.destination, entry.offset == offset, entry.shown?.0 == list,
-                                browse.navigationRetry(list.destination, offset: offset) == retry
-                            else { return }
-                            await browse.retry(retry, in: list.destination, offset: offset)
-                        }
+                        guard let self, let entry, let browse else { return }
+                        self.retry(retry, from: entry, page: list, browse: browse, offset: offset)
                     })
             }
             if let more, let browse {
@@ -630,14 +624,32 @@
                 guard entry.destination == destination else { return }
                 advance(row, from: entry, page: page, browse: browse, offset: entry.offset)
             case .retry:
-                let offset = entry.offset
-                Task { [weak self, weak entry] in
-                    guard let self, let entry, self.browse === browse,
-                        self.browseTemplates.contains(where: { $0 === entry }),
-                        entry.destination == page.destination, entry.offset == offset, entry.shown?.0 == page
-                    else { return }
-                    await browse.retry(row, in: page.destination, offset: offset)
-                }
+                retry(row, from: entry, page: page, browse: browse, offset: entry.offset)
+            }
+        }
+
+        /// Both retry controls correct a page emptied by a successful first-page refresh retry.
+        private func retry(
+            _ row: CarPlayRow, from entry: BrowseTemplate, page: CarPlayList, browse: CarPlayBrowseModel, offset: Int
+        ) {
+            guard self.browse === browse, browseTemplates.contains(where: { $0 === entry }),
+                entry.destination == page.destination, entry.offset == offset, entry.shown?.0 == page,
+                browse.shows(row, in: page.destination, offset: offset)
+                    || browse.navigationRetry(page.destination, offset: offset) == row
+            else { return }
+            entry.navigationGeneration += 1
+            let generation = entry.navigationGeneration
+            Task { [weak self, weak entry, weak browse] in
+                guard let self, let entry, let browse,
+                    let result = await browse.retry(row, in: page.destination, offset: offset),
+                    self.browse === browse, self.browseTemplates.contains(where: { $0 === entry }),
+                    entry.destination == page.destination, entry.offset == offset,
+                    entry.navigationGeneration == generation,
+                    let reset = browse.offset(afterRetry: result, in: page.destination, from: offset)
+                else { return }
+                guard reset != offset else { return }
+                entry.offset = reset
+                self.observeBrowse()
             }
         }
 

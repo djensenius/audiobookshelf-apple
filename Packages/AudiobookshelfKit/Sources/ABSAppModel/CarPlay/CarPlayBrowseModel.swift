@@ -42,6 +42,15 @@ public final class CarPlayBrowseModel {
     /// that add nothing can't keep it loading.
     public static let maximumPagesPerLoad = 10
 
+    /// A completed retry, valid only for the originating model, operation and displayed page.
+    public struct RetryResult: Sendable, Hashable {
+        fileprivate let owner: ObjectIdentifier
+        fileprivate let destination: CarPlayDestination
+        fileprivate let offset: Int
+        fileprivate let operation: Int
+        fileprivate let retriedRefresh: Bool
+    }
+
     public let identity: SessionIdentity
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let sessionGeneration: Int
@@ -80,12 +89,14 @@ public final class CarPlayBrowseModel {
         sessionGeneration = store.sessionGeneration
         self.identity = identity
         self.service = service
-        builder = CarPlayContentBuilder(
-            limits: limits, labels: labels, serverID: identity.connectionID, imageBucket: imageBucket)
         self.pageSize = max(1, pageSize)
-        itemCapacity =
-            (maximumSectionCount ?? limits.maximumSectionCount) <= 0
-            ? 0 : min(limits.maximumItemCount, max(0, maximumItemCount ?? limits.maximumItemCount))
+        let itemLimit = min(limits.maximumItemCount, max(0, maximumItemCount ?? limits.maximumItemCount))
+        let sectionLimit = min(limits.maximumSectionCount, max(0, maximumSectionCount ?? limits.maximumSectionCount))
+        itemCapacity = sectionLimit == 0 ? 0 : itemLimit
+        let effectiveLimits = CarPlayLimits(
+            maximumItemCount: itemLimit, maximumSectionCount: sectionLimit, maximumDepth: limits.maximumDepth)
+        builder = CarPlayContentBuilder(
+            limits: effectiveLimits, labels: labels, serverID: identity.connectionID, imageBucket: imageBucket)
     }
 
     private var isServed: Bool { store.sessionGeneration == sessionGeneration && store.serves(identity) }
@@ -357,20 +368,36 @@ public final class CarPlayBrowseModel {
     }
 
     /// Retries only the still-visible failure, without restarting the loaded list.
-    public func retry(_ row: CarPlayRow, in destination: CarPlayDestination, offset: Int) async {
+    @discardableResult
+    public func retry(_ row: CarPlayRow, in destination: CarPlayDestination, offset: Int) async -> RetryResult? {
         guard isServed, !refreshing.contains(destination), case .retry(let target, let attempt) = row.action,
             target == destination,
             failureAttempt(destination) == attempt,
             shows(row, in: destination, offset: offset) || navigationRetry(destination, offset: offset) == row
-        else { return }
-        if failedRefreshes.contains(destination) {
-            await refresh(destination, offset: offset)
-            return
-        }
+        else { return nil }
+        let retriedRefresh = failedRefreshes.contains(destination)
         let operation = beginOperation(destination)
-        pageFailures[destination] = nil
-        failedRefreshes.remove(destination)
-        await load(destination, offset: offset, operation: operation, retry: true)
+        if retriedRefresh {
+            await refresh(destination, offset: offset, operation: operation)
+        } else {
+            pageFailures[destination] = nil
+            failedRefreshes.remove(destination)
+            await load(destination, offset: offset, operation: operation, retry: true)
+        }
+        guard isServed, !Task.isCancelled, operations[destination] == operation else { return nil }
+        return RetryResult(
+            owner: ObjectIdentifier(self), destination: destination, offset: offset, operation: operation,
+            retriedRefresh: retriedRefresh)
+    }
+
+    /// Resolves a completed retry only while it still owns the same session and page.
+    public func offset(afterRetry result: RetryResult, in destination: CarPlayDestination, from offset: Int) -> Int? {
+        guard isServed, result.owner == ObjectIdentifier(self), result.destination == destination,
+            result.offset == offset, operations[destination] == result.operation, !refreshing.contains(destination)
+        else { return nil }
+        guard result.retriedRefresh, failureAttempt(destination) == nil, !failedRefreshes.contains(destination)
+        else { return offset }
+        return self.offset(of: destination, afterRefreshFrom: offset)
     }
 
     /// Reloads `destination`'s list, for example when it shows again: the libraries reload with
@@ -380,6 +407,11 @@ public final class CarPlayBrowseModel {
     public func refresh(_ destination: CarPlayDestination, offset: Int = 0) async {
         guard isServed else { return }
         let operation = beginOperation(destination)
+        await refresh(destination, offset: offset, operation: operation)
+    }
+
+    private func refresh(_ destination: CarPlayDestination, offset: Int, operation: Int) async {
+        guard isServed, operations[destination] == operation else { return }
         refreshing.insert(destination)
         defer {
             if operations[destination] == operation {
