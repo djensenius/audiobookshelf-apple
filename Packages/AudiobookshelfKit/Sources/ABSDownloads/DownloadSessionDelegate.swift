@@ -103,6 +103,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
         var destination: URL
         var expectedBytes: Int64
         var maxBytes: Int64? = nil
+        var cover: DownloadedCoverPublisher.Destination? = nil
     }
 
     let events: AsyncStream<DownloadSessionEvent>
@@ -192,7 +193,12 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
             return .sizeMismatch(expected: planned ?? declared ?? 0, actual: size)
         }
         do {
-            try DownloadLocations.moveFile(at: location, to: target.destination)
+            if let cover = target.cover {
+                try DownloadedCoverPublisher().publish(at: location, to: cover)
+                return .moved(bytes: size)
+            } else {
+                try DownloadLocations.moveFile(at: location, to: target.destination)
+            }
         } catch {
             return .moveFailed(error.localizedDescription, isOutOfSpace: DownloadLocations.isOutOfSpace(error))
         }
