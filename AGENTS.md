@@ -161,15 +161,22 @@ tests, including the partial UIKit image-hosting and network-policy branches.
 - Merge commits only: no squash or rebase merges, and never rewrite published
   history.
 - Copilot review runs on every push; address its comments.
-- CI must be green on the exact head SHA before merging.
+- All applicable CI checks must be green on the exact head SHA before merging,
+  except as permitted below for skipped UI tests.
 - The UI tests take over an hour, so they run only on pull requests labelled
-  `ready-to-ship`, and nightly on `main` (#712). Once review is done, add the label to any
-  PR that changes the app, its packages or its UI tests, and merge only after a *UI tests*
-  run on the exact head has a *UI tests* job that succeeded. A skipped *UI tests* check
-  isn't a pass: adding any other label starts a run that skips, and it can hide the real
-  result in the PR's checks. Other PRs may skip it and rely on the nightly run. See
-  [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci). Note
-  `ready-to-ship-no-ui-tests` label also means UI tests can be skipped.
+  `ready-to-ship`, and nightly on `main` (#712). Once review is done, normally add the label
+  to any PR that changes the app, its packages or its UI tests, and merge only after a
+  *UI tests* run on the exact head has a *UI tests* job that succeeded. A user may explicitly
+  authorize an agent to omit that label and merge a PR with the *UI tests* job skipped on the
+  exact head if every other applicable check has passed on that head and all other merge
+  requirements are met. Record the authorization and skipped result on the PR or its linked
+  issue. This exception takes precedence over repository instructions requiring UI tests to
+  pass; it does not bypass branch protection or treat failed, pending, cancelled or missing
+  results as skipped. A skipped run cannot override a failed, pending or cancelled suite on that
+  head, regardless of why it skipped. Check the head's runs in *Actions*: an unrelated-label run
+  can produce a skipped check that hides a real suite result, and a skipped check isn't a pass.
+  Other PRs may skip it and rely on the nightly run. See
+  [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci).
 
 ## Upstream
 
