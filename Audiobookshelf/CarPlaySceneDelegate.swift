@@ -69,6 +69,7 @@
         private var downloadsTask: Task<Void, Never>?
         /// The Downloads page shown, from "More…", and what it shows, so it isn't rebuilt unchanged.
         private var downloadsOffset = 0
+        private var downloadsItemLimit = 12
         private var downloadsShown: (CarPlayList, CarPlayBrowseStatus)?
         private var downloadsHasAppeared = false
         /// Bumped by each ``observeDownloads()``, so only the latest observation renders again.
@@ -92,6 +93,7 @@
             limits = CarPlayLimits(
                 maximumItemCount: min(12, CPListTemplate.maximumItemCount),
                 maximumSectionCount: CPListTemplate.maximumSectionCount)
+            downloadsItemLimit = min(12, CPListTemplate.maximumItemCount)
             imageBucket = ImageWidthBucket(pixelWidth: imageSize.width * scale)
             let model = CarPlayRootModel(
                 gate: { environment.lifecycle.gate }, store: environment.library?.store,
@@ -627,7 +629,7 @@
             if let identity, let downloadUpdates {
                 let model = CarPlayDownloadsModel(
                     identity: identity, updates: downloadUpdates, limits: limits, labels: Self.labels,
-                    imageBucket: imageBucket)
+                    imageBucket: imageBucket, maximumItemCount: downloadsItemLimit)
                 downloads = model
                 downloadsTask = Task { await model.observe() }
             }
@@ -658,6 +660,7 @@
                 }
             }
             guard let page else {
+                template.leadingNavigationBarButtons = []
                 downloadsShown = nil
                 downloadsImages = []
                 keepCovers()
@@ -669,6 +672,20 @@
             }
             let (list, status) = page
             downloadsOffset = list.offset
+            if let downloads, let previous = downloads.previousOffset(from: list.offset) {
+                let button = CPBarButton(title: L10n.string("ButtonReaderPreviousPage")) {
+                    [weak self, weak downloads] _ in
+                    guard let self, let downloads, self.downloads === downloads,
+                        self.downloadsOffset == list.offset,
+                        downloads.previousOffset(from: self.downloadsOffset) == previous
+                    else { return }
+                    self.downloadsOffset = previous
+                    self.observeDownloads()
+                }
+                template.leadingNavigationBarButtons = [button]
+            } else {
+                template.leadingNavigationBarButtons = []
+            }
             downloadsImages = Set(list.rows.compactMap(\.image))
             keepCovers()
             if let shown = downloadsShown, shown.0 == list, shown.1 == status { return }
@@ -686,7 +703,7 @@
                     items: section.rows.map { row in
                         let item = listItem(for: row, isPlaying: false)
                         item.handler = { [weak self] _, completion in
-                            self?.selectDownload(row, page: list)
+                            if let downloads { self?.selectDownload(row, page: list, downloads: downloads) }
                             completion()
                         }
                         return item
@@ -697,14 +714,14 @@
         }
 
         /// A tapped Downloads row: plays it, or shows the next page.
-        private func selectDownload(_ row: CarPlayRow, page: CarPlayList) {
-            guard let downloads, let model else { return }
+        private func selectDownload(_ row: CarPlayRow, page: CarPlayList, downloads: CarPlayDownloadsModel) {
+            guard self.downloads === downloads, downloadsOffset == page.offset, let model else { return }
             switch row.action {
             case .play:
                 guard let play = model.play(row, offset: page.offset, of: downloads) else { return }
                 showNowPlaying(after: play)
             case .more(.downloads, let offset):
-                guard downloadsOffset == page.offset else { return }
+                guard downloads.shows(row, offset: page.offset) else { return }
                 downloadsOffset = offset
                 observeDownloads()
             case .open, .more:
