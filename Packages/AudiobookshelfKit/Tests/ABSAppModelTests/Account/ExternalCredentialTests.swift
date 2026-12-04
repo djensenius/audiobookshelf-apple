@@ -74,6 +74,10 @@ private actor ExternalLegacyProvider: TokenProvider {
 }
 
 @Suite(.timeLimit(.minutes(1))) struct ExternalCredentialTests {
+    enum SharedRefreshEnding: CaseIterable, Sendable {
+        case revoked, signedOut, replaced
+    }
+
     private func nearExpiry() throws -> AuthTokens {
         let claims = Data(#"{"exp":2050}"#.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
@@ -275,6 +279,82 @@ private actor ExternalLegacyProvider: TokenProvider {
         #expect(try await started.value == "access-2")
         #expect(try await joining.value.accessToken == "access-2")
         #expect(fixture.requests.count == 1 && fixture.expiries.count == 0)
+    }
+
+    @Test(arguments: SharedRefreshEnding.allCases, [false, true])
+    func initialExternalCallSharesRefreshProvenance(ending: SharedRefreshEnding, legacyOwner: Bool) async throws {
+        let fixture = ExternalFixture(response: .json("{}", status: 401))
+        let tokens = try nearExpiry()
+        try await fixture.signIn(tokens)
+        let owner = try fixture.client()
+        let joiner = try fixture.client()
+        await owner.setNow { Date(timeIntervalSince1970: 2000) }
+        await joiner.setNow { Date(timeIntervalSince1970: 2000) }
+        let originalID = try await fixture.credentials.loadIdentifiedSession().sessionInstanceID
+        let gate = fixture.holdRefresh()
+        defer { gate.open() }
+        let started = Task {
+            if legacyOwner { return try await owner.accessToken(replacing: nil) }
+            return try await owner.externalCredential().accessToken
+        }
+        await gate.arrived()
+        let joined = StubGate()
+        await fixture.credentials.observeRefreshJoins { joined.reach() }
+        let joining = Task { try await joiner.externalCredential() }
+        await joined.arrived()
+
+        switch ending {
+        case .revoked: break
+        case .signedOut: _ = await fixture.credentials.signOut()
+        case .replaced: try await fixture.signIn(tokens)
+        }
+        gate.open()
+        switch ending {
+        case .revoked:
+            await #expect(throws: APIError.sessionExpired) { try await started.value }
+            await #expect(throws: APIError.sessionExpired) { try await joining.value }
+            #expect(fixture.expiries.count == 1)
+            #expect(try fixture.vault.session(for: fixture.id) == nil)
+        case .signedOut:
+            await #expect(throws: APIError.notAuthenticated) { try await started.value }
+            await #expect(throws: APIError.notAuthenticated) { try await joining.value }
+            #expect(fixture.expiries.count == 0)
+            #expect(try fixture.vault.session(for: fixture.id) == nil)
+        case .replaced:
+            if legacyOwner {
+                #expect(try await started.value == tokens.accessToken)
+            } else {
+                await #expect(throws: CancellationError.self) { try await started.value }
+            }
+            await #expect(throws: CancellationError.self) { try await joining.value }
+            #expect(fixture.expiries.count == 0)
+            let stored = try fixture.vault.credentials(for: fixture.id)
+            #expect(stored.session?.tokens == tokens && stored.sessionInstanceID != originalID)
+        }
+        #expect(fixture.requests.count == 1)
+    }
+
+    @Test func legacyInitialJoinRetainsItsExistingErrorClassification() async throws {
+        let fixture = ExternalFixture(response: .json("{}", status: 401))
+        try await fixture.signIn(nearExpiry())
+        let owner = try fixture.client()
+        let legacy = try fixture.client()
+        await owner.setNow { Date(timeIntervalSince1970: 2000) }
+        await legacy.setNow { Date(timeIntervalSince1970: 2000) }
+        let gate = fixture.holdRefresh()
+        defer { gate.open() }
+        let started = Task { try await owner.externalCredential() }
+        await gate.arrived()
+        let joined = StubGate()
+        await fixture.credentials.observeRefreshJoins { joined.reach() }
+        let joining = Task { try await legacy.accessToken(replacing: nil) }
+        await joined.arrived()
+        gate.open()
+        await #expect(throws: APIError.sessionExpired) { try await started.value }
+        // Deliberately unchanged compatibility behavior: this legacy client has no local
+        // server-expiry history. Only the new API consumes shared revocation provenance.
+        await #expect(throws: APIError.notAuthenticated) { try await joining.value }
+        #expect(fixture.expiries.count == 1 && fixture.requests.count == 1)
     }
 
     @Test(arguments: [403, 0], [false, true])

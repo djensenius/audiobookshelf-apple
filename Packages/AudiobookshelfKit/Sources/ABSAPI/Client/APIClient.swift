@@ -100,6 +100,11 @@ public actor APIClient {
         let task: Task<Bool, any Error>
     }
 
+    /// Proof carried by the shared provider flight, not inferred from a missing session or a
+    /// client's local receipts. Created only after a refresh 401 atomically expired its session.
+    /// Contains no credentials; legacy boundaries translate it to their existing APIError.
+    private struct RefreshRevoked: Error {}
+
     /// Tokens to retry with, and whether a refresh of the rejected pair produced them (rather
     /// than a different session that replaced it, which hasn't been refreshed yet).
     private struct RefreshOutcome {
@@ -332,10 +337,16 @@ public actor APIClient {
     public func externalCredential(
         replacing rejected: ExternalCredentialSnapshot? = nil
     ) async throws -> ExternalCredentialSnapshot {
-        let snapshot = try await accessTokenSnapshot(
-            replacing: rejected?.accessToken, originating: rejected, requiresIdentity: true)
-        return ExternalCredentialSnapshot(
-            accessToken: snapshot.accessToken, sessionInstanceID: snapshot.sessionInstanceID)
+        do {
+            let snapshot = try await accessTokenSnapshot(
+                replacing: rejected?.accessToken, originating: rejected, requiresIdentity: true)
+            return ExternalCredentialSnapshot(
+                accessToken: snapshot.accessToken, sessionInstanceID: snapshot.sessionInstanceID)
+        } catch is RefreshRevoked {
+            // Another client's refresh can revoke this session without writing our local
+            // expiry history. Its shared flight carries the successful guarded expiry.
+            throw APIError.sessionExpired
+        }
     }
 
     private func accessTokenSnapshot(
@@ -370,7 +381,7 @@ public actor APIClient {
             // The caller's rejection is treated as if the pair was sent when it was read here.
             let outcome = try await refreshedTokens(
                 replacing: tokens, readAt: readGeneration, sentAt: readGeneration,
-                allowDifferentTokenReplacement: !requiresIdentity)
+                allowDifferentTokenReplacement: !requiresIdentity, preservingRevocation: requiresIdentity)
             // The shared refresh isn't cancelled with this caller, but its result isn't returned.
             try Task.checkCancellation()
             return try checked(outcome.tokens)
@@ -390,7 +401,9 @@ public actor APIClient {
             return tokens
         }
         do {
-            let outcome = try await refreshedTokens(replacing: tokens, readAt: readGeneration, sentAt: readGeneration)
+            let outcome = try await refreshedTokens(
+                replacing: tokens, readAt: readGeneration, sentAt: readGeneration,
+                preservingRevocation: requiresIdentity)
             // The shared refresh isn't cancelled with this caller, but its result isn't returned.
             try Task.checkCancellation()
             return try checked(outcome.tokens)
@@ -500,6 +513,21 @@ public actor APIClient {
     /// pair, so a sign-out or new sign-in since the refresh wins. `sendGeneration` is the generation
     /// when `rejected` was sent (see ``outcome(_:after:since:sentAt:)``).
     private func refreshedTokens(
+        replacing rejected: TokenSnapshot, readAt sent: Int, sentAt sendGeneration: Int,
+        allowDifferentTokenReplacement: Bool = false, preservingRevocation: Bool = false
+    ) async throws -> RefreshOutcome {
+        do {
+            return try await refreshOutcome(
+                replacing: rejected, readAt: sent, sentAt: sendGeneration,
+                allowDifferentTokenReplacement: allowDifferentTokenReplacement)
+        } catch is RefreshRevoked where !preservingRevocation {
+            // Preserve token-only and in-client error handling, including the legacy initial
+            // token path's use of client-local expiry history.
+            throw APIError.sessionExpired
+        }
+    }
+
+    private func refreshOutcome(
         replacing rejected: TokenSnapshot, readAt sent: Int, sentAt sendGeneration: Int,
         allowDifferentTokenReplacement: Bool = false
     ) async throws -> RefreshOutcome {
@@ -784,8 +812,11 @@ public actor APIClient {
         case 401:
             // The server only answers 401 for a bad refresh token; a 403 here comes from a proxy
             // or firewall and must not sign the user out.
-            // A different session replaced this one; requests retry with it via `currentOutcome`.
-            guard await expireSession(rejected: tokens) != nil else { throw APIError.sessionExpired }
+            let expiry = await expireSessionOutcome(rejected: tokens)
+            if expiry.expiredByServer { throw RefreshRevoked() }
+            // A missing session alone isn't proof of revocation: an explicit sign-out may
+            // have won the comparison. A replacement still wins via `currentOutcome`.
+            guard expiry.current != nil else { throw APIError.sessionExpired }
         default:
             throw Self.error(status: reply.http.statusCode, data: data)
         }
@@ -797,6 +828,12 @@ public actor APIClient {
     /// - Parameter afterRefreshes: For a 401 to a request, which waits for refreshes of `rejected`
     ///   that other clients of the provider are running. Never from inside a refresh.
     private func expireSession(rejected: TokenSnapshot, afterRefreshes: Bool = false) async -> TokenSnapshot? {
+        await expireSessionOutcome(rejected: rejected, afterRefreshes: afterRefreshes).current
+    }
+
+    private func expireSessionOutcome(
+        rejected: TokenSnapshot, afterRefreshes: Bool = false
+    ) async -> (current: TokenSnapshot?, expiredByServer: Bool) {
         nextExpiryID += 1
         let id = nextExpiryID
         let tokenProvider = tokenProvider
@@ -814,9 +851,9 @@ public actor APIClient {
             return expired
         }
         pendingExpiries[id] = expiry
-        if await expiry.value { return nil }
-        guard let current = await tokenProvider.tokenSnapshot(), current != rejected else { return nil }
-        return current
+        if await expiry.value { return (nil, true) }
+        guard let current = await tokenProvider.tokenSnapshot(), current != rejected else { return (nil, false) }
+        return (current, false)
     }
 
     private struct RefreshResponse: Decodable {
