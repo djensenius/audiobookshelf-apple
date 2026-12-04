@@ -531,6 +531,116 @@ import Testing
         #expect(!book.files.isEmpty)
     }
 
+    /// A callback can outlive cancellation and a recursive item/account cleanup. Artificially
+    /// age a paused partial copy past the sweep cutoff; only its kernel lock proves it is live.
+    @Test(arguments: [false, true], [false, true])
+    func delayedCoverCopySurvivesSweepAndRemoval(removeAccount: Bool, failCopy: Bool) async throws {
+        let fixture = try await ManagerFixture()
+        try fixture.locations.prepare()
+        let book = try await fixture.storeDownloaded(LibraryItemFixtures.book())
+        try write("\(book.relativeDirectory)/old.tmp", fixture)
+        let source = fixture.root.appending(path: "incoming")
+        let bytes = Data("complete-cover".utf8)
+        try bytes.write(to: source)
+        let path = "\(book.relativeDirectory)/cover-new.jpg"
+        let (arrivals, arrived) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let destination = DownloadedCoverPublisher.Destination(locations: fixture.locations, relativePath: path)
+        // The delegate callback is synchronous. Block a GCD worker, not Swift's cooperative
+        // executor: several parameterized cases must also work on a two-core CI runner.
+        let writer = Task {
+            try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, any Error>) in
+                DispatchQueue(label: "cover-copy-\(UUID().uuidString)").async {
+                    defer { arrived.finish() }
+                    do {
+                        try DownloadedCoverPublisher(copy: { input, output in
+                            let reader = FileHandle(fileDescriptor: input, closeOnDealloc: false)
+                            let partial = try #require(try reader.read(upToCount: 3))
+                            try FileHandle(fileDescriptor: output, closeOnDealloc: false).write(contentsOf: partial)
+                            arrived.yield()
+                            release.wait()
+                            if failCopy { throw POSIXError(.ENOSPC) }
+                            try DownloadedCoverPublisher.copyBytes(input, output)
+                        }).publish(at: source, to: destination)
+                        result.resume()
+                    } catch {
+                        result.resume(throwing: error)
+                    }
+                }
+            }
+        }
+        #expect(await arrivals.first { _ in true } != nil)
+        let staged = try #require(
+            try FileManager.default.contentsOfDirectory(atPath: fixture.locations.downloadsRoot.path)
+                .first(where: DownloadedCoverPublisher.isStagingPath))
+        if removeAccount {
+            try deleteConnection(fixture.connectionID, fixture)
+        } else {
+            #expect(try await fixture.makeManager().deleteLocalItem(id: book.id))
+        }
+        try age(fixture)
+        let report = await janitor(fixture).sweep()
+        #expect(report.outcome == .completed)
+        #expect(!report.removedFiles.contains(staged))
+        #expect(exists(staged, fixture))
+        #expect(try await fixture.localItems.item(id: book.id) == nil)
+        if removeAccount { #expect(report.removedItems.contains(book.id)) }
+        release.signal()
+        do {
+            try await writer.value
+            #expect(!failCopy)
+            #expect(try Data(contentsOf: fixture.locations.fileURL(forRelativePath: path)) == bytes)
+        } catch {
+            #expect(failCopy)
+            #expect(DownloadLocations.isOutOfSpace(error))
+        }
+        #expect(!exists(staged, fixture))
+        // A late completed cover without a record keeps the existing orphan semantics.
+        try age(fixture)
+        _ = await janitor(fixture).sweep()
+        #expect(!exists(path, fixture))
+    }
+
+    #if os(macOS)
+        /// A separate process holds the actual BSD lock, not a process-local registry.
+        /// Closing its stdin ends the helper and models release/process termination.
+        @Test func onlyUnlockedAbandonedCoverStagingIsRemoved() async throws {
+            let fixture = try await ManagerFixture()
+            try fixture.locations.prepare()
+            let staged = DownloadedCoverPublisher.stagingPrefix + UUID().uuidString + ".partial"
+            try write(staged, fixture)
+            try age(fixture)
+            let input = Pipe()
+            let output = Pipe()
+            let holder = Process()
+            holder.executableURL = URL(filePath: "/usr/bin/lockf")
+            holder.arguments = [
+                "-k", "-n", try fixture.locations.fileURL(forRelativePath: staged).path,
+                "/bin/sh", "-c", "printf x; read ignored || true",
+            ]
+            holder.standardInput = input
+            holder.standardOutput = output
+            try holder.run()
+            defer {
+                try? input.fileHandleForWriting.close()
+                holder.waitUntilExit()
+            }
+            #expect(try output.fileHandleForReading.read(upToCount: 1) == Data("x".utf8))
+            let live = await janitor(fixture).sweep()
+            #expect(live.outcome == .completed)
+            #expect(!live.removedFiles.contains(staged))
+            #expect(exists(staged, fixture))
+
+            try input.fileHandleForWriting.close()
+            holder.waitUntilExit()
+            #expect(holder.terminationStatus == 0)
+            let abandoned = await janitor(fixture).sweep()
+            #expect(abandoned.removedFiles.contains(staged))
+            #expect(!exists(staged, fixture))
+        }
+    #endif
+
     // MARK: - Helpers
 
     /// A downloaded book with its files on disk, and a podcast episode record with its

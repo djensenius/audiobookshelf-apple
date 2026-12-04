@@ -142,7 +142,7 @@ public actor CoverFileStore {
     /// once whenever it runs.
     private var folderMoves: [UUID: Int] = [:]
     /// The `<serverID>/<fileStem>` of every key passed to ``exemptFromEviction(_:)``.
-    private var exemptStems: Set<String> = []
+    private nonisolated let exemptStems: Mutex<Set<String>>
     /// The write each path holds, by lease key; absent (`0`) for files from an earlier launch.
     private var versions: [String: Int] = [:]
     private var nextVersion = 1
@@ -169,18 +169,23 @@ public actor CoverFileStore {
 
     static let extensions = ["webp", "jpg", "png", "heic", "gif", "img"]
 
-    public init(directory: URL, limit: Int, now: @escaping @Sendable () -> Date = Date.init) {
-        self.init(directory: directory, limit: limit, now: now, listingHook: nil)
+    public init(
+        directory: URL, limit: Int, exemptLocators: Set<CoverLocator> = [],
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.init(directory: directory, limit: limit, now: now, listingHook: nil, exemptLocators: exemptLocators)
     }
 
     init(
         directory: URL, limit: Int, now: @escaping @Sendable () -> Date, listingHook: (@Sendable () -> Void)?,
         deletionHook: (@Sendable () -> Void)? = nil, insertHook: (@Sendable () async -> Void)? = nil,
+        exemptLocators: Set<CoverLocator> = [],
         leaseTimeout: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }
     ) {
         self.directory = directory
         root = directory.standardizedFileURL.path
         self.limit = limit
+        exemptStems = Mutex(Set(exemptLocators.map { "\($0.serverID.uuidString)/\($0.fileStem)" }))
         self.now = now
         self.listingHook = listingHook
         self.deletionHook = deletionHook
@@ -250,13 +255,20 @@ public actor CoverFileStore {
     /// it neither leases nor touches the file, so the app may evict or replace it meanwhile:
     /// a reader that can't open it shows its placeholder.
     public static func cachedFile(for locator: CoverLocator, in directory: URL) -> URL? {
+        cachedFiles(for: locator, in: directory).first
+    }
+
+    /// All copies available to a read-only consumer. A replaced copy can remain until its
+    /// leases end, so a reader that cannot decode one should try the others.
+    public static func cachedFiles(for locator: CoverLocator, in directory: URL) -> [URL] {
         let folder = directory.appending(path: locator.serverID.uuidString, directoryHint: .isDirectory)
         let stem = locator.fileStem
+        var files: [URL] = []
         for ext in extensions {
             let url = folder.appending(path: "\(stem).\(ext)")
-            if (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { return url }
+            if (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { files.append(url) }
         }
-        return nil
+        return files
     }
 
     /// Keeps the files of `keys`, whatever their extension, out of LRU eviction, replacing the
@@ -264,7 +276,12 @@ public actor CoverFileStore {
     /// read from here (ADR 0005, "Widgets"). They still count towards the cap, and are still
     /// deleted with their server, replaced by a newer write, or discarded if damaged.
     public func exemptFromEviction(_ keys: Set<ImageKey>) {
-        exemptStems = Set(keys.map { "\($0.serverID.uuidString)/\($0.fileStem)" })
+        exemptLocatorsFromEviction(Set(keys.map(CoverLocator.init)))
+    }
+
+    /// Exempts persisted widget locators, including those whose external URLs are unavailable (#729).
+    public nonisolated func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) {
+        exemptStems.withLock { $0 = Set(locators.map { "\($0.serverID.uuidString)/\($0.fileStem)" }) }
     }
 
     /// The current generation of `serverID`'s folder; pass it to ``insert(moving:for:pathExtension:generation:)``.
@@ -283,6 +300,7 @@ public actor CoverFileStore {
     ) async throws -> LeasedFile {
         await insertHook?()
         await scanIfNeeded()
+        try Task.checkCancellation()
         // Checked after the scan, which may have let a removal of the server run.
         guard generation == self.generation(for: key.serverID) else { throw CancellationError() }
         let folder = folder(for: key.serverID)
@@ -440,10 +458,11 @@ public actor CoverFileStore {
             // Read after the listing, so leases taken while it ran are kept.
             let leased = leases.leasedPaths
             for file in files.sorted(by: { $0.modified < $1.modified }) where totalBytes > limit * 9 / 10 {
-                guard !leased.contains(file.key), !exemptStems.contains(Self.stem(ofLeaseKey: file.key)) else {
-                    continue
+                guard !leased.contains(file.key) else { continue }
+                // Serialize the exemption change with the actual deletion, not just its check.
+                exemptStems.withLock { stems in
+                    if !stems.contains(Self.stem(ofLeaseKey: file.key)) { remove(file) }
                 }
-                remove(file)
             }
         }
         // Folders a removal moved aside but was terminated before deleting. Last, so nothing

@@ -163,6 +163,30 @@ enum RealtimeFixtures {
                 == .authorChanged(.removed(id: "au-1", libraryID: "lib-1")))
     }
 
+    @Test func decodesAuthorCountUpdates() throws {
+        let expected = try #require(
+            AuthorCountUpdate(
+                libraryID: "lib-1", authors: [.init(id: "a1", numBooks: 0), .init(id: "a2", numBooks: 4)]))
+        #expect(
+            try decode(
+                #"["authors_num_books_updated",{"libraryId":"lib-1","authors":[{"id":"a1","numBooks":0},{"id":"a2","numBooks":4}]}]"#
+            )
+                == .authorCountsUpdated(expected))
+    }
+
+    @Test(arguments: [
+        #"{"authors":[]}"#, #"{"libraryId":"","authors":[]}"#, #"{"libraryId":"lib","authors":null}"#,
+        #"{"libraryId":"lib","authors":[{"id":"","numBooks":1}]}"#,
+        #"{"libraryId":"lib","authors":[{"id":"a","numBooks":-1}]}"#,
+        #"{"libraryId":"lib","authors":[{"id":"a","numBooks":1.5}]}"#,
+        #"{"libraryId":"lib","authors":[{"id":"a","numBooks":true}]}"#,
+        #"{"libraryId":"lib","authors":[{"id":"a"}]}"#,
+        #"{"libraryId":"lib","authors":[{"id":"a","numBooks":1},{"id":"a","numBooks":2}]}"#,
+    ])
+    func rejectsMalformedAuthorCountUpdates(payload: String) {
+        #expect(throws: (any Error).self) { try decode(#"["authors_num_books_updated",\#(payload)]"#) }
+    }
+
     @Test func throwsOnMalformedPayloads() {
         #expect(throws: (any Error).self) { try decode(#"["user_updated",{"id":"usr-1"}]"#) }
         #expect(throws: (any Error).self) { try decode(#"["user_item_progress_updated",{"id":"mp-1"}]"#) }

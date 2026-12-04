@@ -137,6 +137,7 @@ public actor DownloadEngine {
         var expectedBytes: Int64
         var hasResumeData: Bool
         var maxBytes: Int64?
+        var cover: DownloadedCoverPublisher.Destination?
         /// Until its transfer starts, the part may only start while the app is active (an
         /// automatic resume's or an activation's launch): every later launch of it, after a
         /// network wait or a retry's delay, leaves it queued after a ``deactivate()``. A started
@@ -1294,14 +1295,18 @@ public actor DownloadEngine {
         for record in records {
             for part in record.parts where part.state != .completed && contexts[part.id] == nil {
                 let destination = try? locations.fileURL(forRelativePath: part.destinationRelativePath)
+                let cover: DownloadedCoverPublisher.Destination? =
+                    part.kind == .cover ? .init(locations: locations, relativePath: part.destinationRelativePath) : nil
                 contexts[part.id] = PartContext(
                     recordID: record.id, connectionID: record.key.serverConnectionID, serverPath: part.serverPath,
                     destination: destination, expectedBytes: part.expectedBytes, hasResumeData: part.hasResumeData,
-                    maxBytes: part.kind == .cover ? Self.maxCoverBytes : nil)
+                    maxBytes: part.kind == .cover ? Self.maxCoverBytes : nil, cover: cover)
                 failures[part.id] = part.retryCount > 0 ? part.retryCount : nil
                 delegate.setTarget(
                     destination.map {
-                        .init(destination: $0, expectedBytes: part.expectedBytes, maxBytes: contexts[part.id]?.maxBytes)
+                        .init(
+                            destination: $0, expectedBytes: part.expectedBytes, maxBytes: contexts[part.id]?.maxBytes,
+                            cover: cover)
                     }, for: part.id)
             }
         }
@@ -1535,7 +1540,9 @@ public actor DownloadEngine {
         if let notBefore { task.earliestBeginDate = notBefore }
         tasks[partID] = task
         delegate.setTarget(
-            .init(destination: destination, expectedBytes: context.expectedBytes, maxBytes: context.maxBytes),
+            .init(
+                destination: destination, expectedBytes: context.expectedBytes, maxBytes: context.maxBytes,
+                cover: context.cover),
             for: partID)
         throttle.reset(partID)
         savingRunning[partID] = savingRunning[partID] ?? []

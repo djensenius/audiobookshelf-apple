@@ -253,8 +253,10 @@ final class DownloadHarness: Sendable {
     let completionStream: AsyncStream<Void>
     private let completionContinuation: AsyncStream<Void>.Continuation
 
+    /// `beforeRequest` can hold a request before the stub records or answers it.
     init(
         keyStore: any ResumeDataKeyStore = MemoryKeyStore(), customHeaders: [String: String] = [:],
+        beforeRequest: StubDownloadProtocol.HandlerHook? = nil,
         handler: @escaping StubDownloadProtocol.Handler
     ) async throws {
         self.keyStore = keyStore
@@ -269,7 +271,7 @@ final class DownloadHarness: Sendable {
         credentials = FakeCredentials(baseURL: URL(string: "https://\(host)/abs")!, customHeaders: customHeaders)
         let (stream, continuation) = AsyncStream.makeStream(of: URLRequest.self)
         requestStream = stream
-        StubDownloadProtocol.register(host: host) { request in
+        StubDownloadProtocol.register(host: host, before: beforeRequest) { request in
             continuation.yield(request)
             return handler(request)
         }
