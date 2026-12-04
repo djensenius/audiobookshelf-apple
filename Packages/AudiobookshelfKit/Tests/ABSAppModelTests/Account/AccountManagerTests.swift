@@ -961,8 +961,8 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         _ = try await signIn(manager, to: server)
         #expect(server.loggedOutRefreshTokens == ["refresh-1"])
         refresh.open()
-        // The rejected refresh token was no longer current, so the request retried with the new one.
-        _ = try await request.value
+        // A request from the replaced session is cancelled even when the new pair differs.
+        await #expect(throws: CancellationError.self) { try await request.value }
         #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
         #expect(try harness.session(id)?.tokens == AuthTokens(accessToken: "access-2", refreshToken: "refresh-2"))
 
@@ -972,6 +972,497 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         await #expect(throws: APIError.sessionExpired) { try await client.send(AuthEndpoints.authorize()) }
         #expect(manager.state == .signedOut && manager.lastError == .server(.sessionExpired))
     }
+
+    @Test(arguments: [false, true])
+    func oldRefreshCannotChangeAnIdenticalNewSession(rejected: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        let credentials = manager.credentials(for: id)
+        let original = try #require(try harness.session(id))
+        if rejected {
+            server.revokeSession()
+        } else {
+            server.expireAccessToken()
+        }
+        let refresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let request = Task { try await client.send(AuthEndpoints.authorize()) }
+        await refresh.arrived()
+        _ = try await credentials.signIn(original, customHeaders: ["X-Session": "new"])
+        refresh.open()
+        await #expect(throws: CancellationError.self) { try await request.value }
+
+        #expect(try harness.session(id) == original)
+        #expect(try harness.customHeaders(id) == ["X-Session": "new"])
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func externalRejectedRefreshReturnsDifferentNewSessionUnlessCancelled(
+        sameTokens: Bool, cancelled: Bool
+    ) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        let original = try #require(try harness.session(id))
+        server.revokeSession()
+        let refresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let request = Task { try await client.accessToken(replacing: original.accessToken) }
+        await refresh.arrived()
+        let replacement =
+            sameTokens
+            ? original
+            : StoredSession(
+                tokens: AuthTokens(accessToken: "access-new", refreshToken: "refresh-new"), openIDSession: nil)
+        _ = try await manager.credentials(for: id).signIn(replacement, customHeaders: [:])
+        if cancelled { request.cancel() }
+        refresh.open()
+
+        if cancelled || sameTokens {
+            await #expect(throws: CancellationError.self) { try await request.value }
+        } else {
+            #expect(try await request.value == replacement.accessToken)
+        }
+        #expect(try harness.session(id) == replacement)
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func externalCallerJoiningOldRefreshReturnsDifferentNewSession(sameClient: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let first = try #require(manager.client)
+        if !sameClient { await manager.restoreSession() }
+        let second = try #require(manager.client)
+        let original = try #require(try harness.session(id))
+        server.revokeSession()
+        let refresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let oldRequest = Task { try await first.send(AuthEndpoints.authorize()) }
+        await refresh.arrived()
+        let joined = StubGate()
+        await first.observeRefreshJoins { joined.reach() }
+        await manager.credentials(for: id).observeRefreshJoins { joined.reach() }
+        let external = Task { try await second.accessToken(replacing: original.accessToken) }
+        await joined.arrived()
+        let replacement = StoredSession(
+            tokens: AuthTokens(accessToken: "access-new", refreshToken: "refresh-new"), openIDSession: nil)
+        _ = try await manager.credentials(for: id).signIn(replacement, customHeaders: [:])
+        refresh.open()
+        joined.open()
+
+        await #expect(throws: CancellationError.self) { try await oldRequest.value }
+        #expect(try await external.value == replacement.accessToken)
+        #expect(try harness.session(id) == replacement)
+        #expect(server.requests("/auth/refresh").count == 1)
+    }
+
+    /// Old A→B refresh is rejected after a new sign-in at A has refreshed to C.
+    /// Mode 0 starts the flight externally; modes 1 and 2 join an in-client flight.
+    @Test(arguments: [0, 1, 2], [false, true])
+    func externalRejectedRefreshReturnsNewRotatedSession(mode: Int, cancelled: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let first = try #require(manager.client)
+        if mode == 2 { await manager.restoreSession() }
+        let second = try #require(manager.client)
+        let credentials = manager.credentials(for: id)
+        let original = try #require(try harness.session(id))
+        server.expireAccessToken()
+        _ = try await first.send(AuthEndpoints.authorize())
+        let rotatedOld = try #require(try harness.session(id))
+        #expect(rotatedOld.accessToken != original.accessToken)
+
+        server.revokeSession()
+        let refresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let joined = StubGate()
+        await first.observeRefreshJoins { joined.reach() }
+        await credentials.observeRefreshJoins { joined.reach() }
+        var oldRequest: Task<AuthResponse, any Error>?
+        if mode != 0 {
+            oldRequest = Task { try await first.send(AuthEndpoints.authorize()) }
+            await refresh.arrived()
+        }
+        let external = Task { try await second.accessToken(replacing: rotatedOld.accessToken) }
+        if mode == 0 { await refresh.arrived() } else { await joined.arrived() }
+
+        _ = try await credentials.signIn(original, customHeaders: [:])
+        server.update {
+            $0.accessToken = "expired"
+            $0.refreshToken = original.refreshToken
+        }
+        _ = try await second.send(AuthEndpoints.authorize())
+        let rotatedNew = try #require(try harness.session(id))
+        #expect(rotatedNew.accessToken != rotatedOld.accessToken)
+        #expect(await credentials.tokenSnapshot()?.sessionInitialTokens == original.tokens)
+        if cancelled { external.cancel() }
+        refresh.open()
+        joined.open()
+
+        if let oldRequest { await #expect(throws: CancellationError.self) { try await oldRequest.value } }
+        if cancelled {
+            await #expect(throws: CancellationError.self) { try await external.value }
+        } else {
+            #expect(try await external.value == rotatedNew.accessToken)
+        }
+        #expect(try harness.session(id) == rotatedNew)
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+        #expect(server.requests("/auth/refresh").count == 3)
+    }
+
+    @Test func externalRejectedRefreshDoesNotReturnReusedAccessToken() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        let original = try #require(try harness.session(id))
+        server.revokeSession()
+        let refresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let external = Task { try await client.accessToken(replacing: original.accessToken) }
+        await refresh.arrived()
+        let replacement = StoredSession(
+            tokens: AuthTokens(accessToken: original.accessToken, refreshToken: "refresh-new"), openIDSession: nil)
+        _ = try await manager.credentials(for: id).signIn(replacement, customHeaders: [:])
+        refresh.open()
+
+        await #expect(throws: CancellationError.self) { try await external.value }
+        #expect(try harness.session(id) == replacement)
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func oldRequestRejectionCannotExpireAnIdenticalNewSession(afterRefresh: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        server.expireAccessToken()
+        let refresh = afterRefresh ? server.hold("/auth/refresh", answeringOnArrival: true) : nil
+        let rejection = afterRefresh ? nil : server.hold("/api/authorize", answeringOnArrival: true)
+        let request = Task { try await client.send(AuthEndpoints.authorize()) }
+        if let refresh {
+            await refresh.arrived()
+            server.update { $0.authorizeStatus = 401 }
+            let retry = server.hold("/api/authorize", answeringOnArrival: true)
+            refresh.open()
+            await retry.arrived()
+            let original = try #require(try harness.session(id))
+            _ = try await manager.credentials(for: id).signIn(original, customHeaders: [:])
+            retry.open()
+            await #expect(throws: CancellationError.self) { try await request.value }
+            #expect(try harness.session(id) == original)
+        } else if let rejection {
+            await rejection.arrived()
+            let original = try #require(try harness.session(id))
+            _ = try await manager.credentials(for: id).signIn(original, customHeaders: [:])
+            rejection.open()
+            await #expect(throws: CancellationError.self) { try await request.value }
+            #expect(try harness.session(id) == original)
+            #expect(server.requests("/auth/refresh").isEmpty)
+        }
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func identicalNewSessionDoesNotJoinOldRefresh(sameClient: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let first = try #require(manager.client)
+        if !sameClient { await manager.restoreSession() }
+        let second = try #require(manager.client)
+        let credentials = manager.credentials(for: id)
+        let original = try #require(try harness.session(id))
+        server.expireAccessToken()
+        let oldRefresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let oldRequest = Task { try await first.send(AuthEndpoints.authorize()) }
+        await oldRefresh.arrived()
+        _ = try await credentials.signIn(original, customHeaders: [:])
+        server.update {
+            $0.accessToken = "expired"
+            $0.refreshToken = original.refreshToken
+        }
+        let newRefresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let progressed = StubGate()
+        await credentials.observeRefreshJoins { progressed.reach() }
+        await first.observeRefreshJoins { progressed.reach() }
+        let arrival = Task {
+            await newRefresh.arrived()
+            progressed.reach()
+        }
+        let newRequest = Task { try await second.send(AuthEndpoints.authorize()) }
+        await progressed.arrived()
+        #expect(server.requests("/auth/refresh").count == 2)
+        newRefresh.open()
+        oldRefresh.open()
+        progressed.open()
+        await #expect(throws: CancellationError.self) { try await oldRequest.value }
+        _ = try await newRequest.value
+        await arrival.value
+        #expect(try harness.session(id)?.tokens == AuthTokens(accessToken: "access-3", refreshToken: "refresh-3"))
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func reconnectWithIdenticalTokensSurvivesOldRefresh(rejected: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        if rejected {
+            server.revokeSession()
+        } else {
+            server.expireAccessToken()
+        }
+        let refresh = server.hold("/auth/refresh", answeringOnArrival: true)
+        let request = Task { try await client.send(AuthEndpoints.authorize()) }
+        await refresh.arrived()
+        server.update { $0.issued = 0 }
+        #expect(try await signIn(manager, to: server) == id)
+        refresh.open()
+        await #expect(throws: CancellationError.self) { try await request.value }
+        #expect(try harness.session(id)?.tokens == AuthTokens(accessToken: "access-1", refreshToken: "refresh-1"))
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func oldRejectionCannotExpireIdenticalNewSessionAfterItRefreshes(
+        atRefresh: Bool, sameClient: Bool
+    ) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        if !sameClient { await manager.restoreSession() }
+        let newerClient = try #require(manager.client)
+        let original = try #require(try harness.session(id))
+        if atRefresh {
+            server.revokeSession()
+        } else {
+            server.expireAccessToken()
+        }
+        let oldRejection = server.hold(atRefresh ? "/auth/refresh" : "/api/authorize", answeringOnArrival: true)
+        let oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+        await oldRejection.arrived()
+
+        _ = try await manager.credentials(for: id).signIn(original, customHeaders: [:])
+        server.update {
+            $0.accessToken = "expired"
+            $0.refreshToken = original.refreshToken
+        }
+        _ = try await newerClient.send(AuthEndpoints.authorize())
+        let refreshed = try #require(try harness.session(id))
+        #expect(refreshed.tokens != original.tokens)
+        server.revokeSession()
+        oldRejection.open()
+        await #expect(throws: CancellationError.self) { try await oldRequest.value }
+        #expect(try harness.session(id) == refreshed)
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    /// A→B belongs to the old session; a later sign-in starts again at A.
+    @Test(arguments: [0, 1, 2], [false, true])
+    func rejectionOfRotatedOldSessionCannotExpireIdenticalSignIn(
+        rejectionPoint: Int, refreshNewSession: Bool
+    ) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        let original = try #require(try harness.session(id))
+        server.expireAccessToken()
+
+        let oldRequest: Task<AuthResponse, any Error>
+        let oldRejection: StubGate
+        if rejectionPoint == 2 {
+            let firstRefresh = server.hold("/auth/refresh", answeringOnArrival: true)
+            oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+            await firstRefresh.arrived()
+            server.update { $0.authorizeStatus = 401 }
+            oldRejection = server.hold("/api/authorize", answeringOnArrival: true)
+            firstRefresh.open()
+            await oldRejection.arrived()
+        } else {
+            _ = try await client.send(AuthEndpoints.authorize())
+            server.revokeSession()
+            oldRejection = server.hold(
+                rejectionPoint == 0 ? "/api/authorize" : "/auth/refresh", answeringOnArrival: true)
+            oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+            await oldRejection.arrived()
+        }
+        #expect(try harness.session(id)?.tokens != original.tokens)
+        _ = try await manager.credentials(for: id).signIn(original, customHeaders: [:])
+        server.update { $0.authorizeStatus = nil }
+        if refreshNewSession {
+            server.update {
+                $0.accessToken = "expired"
+                $0.refreshToken = original.refreshToken
+            }
+            _ = try await client.send(AuthEndpoints.authorize())
+        }
+        let newSession = try #require(try harness.session(id))
+        server.revokeSession()
+        oldRejection.open()
+        await #expect(throws: CancellationError.self) { try await oldRequest.value }
+        #expect(try harness.session(id) == newSession)
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    /// The new sign-in reuses B from A→B→C, not the old session's initial or current pair.
+    /// Rejection points are request, refresh, and refreshed retry; modes cover both clients,
+    /// with and without a refresh of the new session.
+    @Test(arguments: [0, 1, 2], [0, 1, 2, 3])
+    func rejectionOfOldSessionCannotExpireSignInWithIntermediatePair(
+        rejectionPoint: Int, mode: Int
+    ) async throws {
+        let refreshNewSession = mode >= 2
+        let sameClient = mode.isMultiple(of: 2)
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        if !sameClient { await manager.restoreSession() }
+        let newerClient = try #require(manager.client)
+        server.expireAccessToken()
+        _ = try await client.send(AuthEndpoints.authorize())
+        let intermediate = try #require(try harness.session(id))
+        server.expireAccessToken()
+
+        let oldRequest: Task<AuthResponse, any Error>
+        let oldRejection: StubGate
+        if rejectionPoint == 2 {
+            let refresh = server.hold("/auth/refresh", answeringOnArrival: true)
+            oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+            await refresh.arrived()
+            server.update { $0.authorizeStatus = 401 }
+            oldRejection = server.hold("/api/authorize", answeringOnArrival: true)
+            refresh.open()
+            await oldRejection.arrived()
+        } else {
+            _ = try await client.send(AuthEndpoints.authorize())
+            server.revokeSession()
+            oldRejection = server.hold(
+                rejectionPoint == 0 ? "/api/authorize" : "/auth/refresh", answeringOnArrival: true)
+            oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+            await oldRejection.arrived()
+        }
+        #expect(try harness.session(id)?.tokens != intermediate.tokens)
+        _ = try await manager.credentials(for: id).signIn(intermediate, customHeaders: [:])
+        server.update { $0.authorizeStatus = nil }
+        if refreshNewSession {
+            server.update {
+                $0.accessToken = "expired"
+                $0.refreshToken = intermediate.refreshToken
+            }
+            _ = try await newerClient.send(AuthEndpoints.authorize())
+        }
+        let newSession = try #require(try harness.session(id))
+        server.revokeSession()
+        oldRejection.open()
+        await #expect(throws: CancellationError.self) { try await oldRequest.value }
+        #expect(try harness.session(id) == newSession)
+        #expect(manager.state.user?.connectionID == id && manager.lastError == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func retainedClientBoundsReceiptStatesAcrossSignInsWithAnOldRequestInFlight(reuseTokens: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        server.expireAccessToken()
+        _ = try await client.send(AuthEndpoints.authorize())
+        let held = server.hold("/api/authorize", answeringOnArrival: true)
+        let oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+        await held.arrived()
+
+        for n in 0..<40 {
+            let seed = reuseTokens ? 0 : n
+            let tokens = AuthTokens(accessToken: "seed-access-\(seed)", refreshToken: "seed-refresh-\(seed)")
+            _ = try await manager.credentials(for: id).signIn(
+                StoredSession(tokens: tokens, openIDSession: nil), customHeaders: [:])
+            server.update {
+                $0.accessToken = "expired"
+                $0.refreshToken = tokens.refreshToken
+            }
+            _ = try await client.send(AuthEndpoints.authorize())
+            #expect(await client.pairStateCount <= 2)
+        }
+        held.open()
+        _ = try await oldRequest.value
+        #expect(await client.pairStateCount <= 1)
+    }
+
+    @Test func oldRequestDoesNotRetainOtherSessionsRefreshesOrExpiries() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        let held = server.hold("/api/authorize", answeringOnArrival: true)
+        let oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+        await held.arrived()
+
+        for n in 0..<40 {
+            let tokens = AuthTokens(accessToken: "seed-access-\(n)", refreshToken: "seed-refresh-\(n)")
+            _ = try await manager.credentials(for: id).signIn(
+                StoredSession(tokens: tokens, openIDSession: nil), customHeaders: [:])
+            server.update {
+                $0.accessToken = "expired"
+                $0.refreshToken = tokens.refreshToken
+            }
+            _ = try await client.send(AuthEndpoints.authorize())
+            #expect(await client.completedRefreshCount <= 1)
+            server.revokeSession()
+            await #expect(throws: APIError.sessionExpired) { try await client.send(AuthEndpoints.authorize()) }
+            #expect(await client.pairStateCount <= 1)
+            #expect(await client.completedRefreshCount <= 1)
+        }
+        held.open()
+        _ = try await oldRequest.value
+        #expect(await client.pairStateCount == 0)
+        #expect(await client.completedRefreshCount == 0)
+    }
+
+    @Test func oldRequestRetainsItsOwnSessionsLongRefreshLineage() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let client = try #require(manager.client)
+        server.expireAccessToken()
+        let held = server.hold("/api/authorize", answeringOnArrival: true)
+        let oldRequest = Task { try await client.send(AuthEndpoints.authorize()) }
+        await held.arrived()
+
+        for _ in 0..<40 {
+            server.expireAccessToken()
+            _ = try await client.send(AuthEndpoints.authorize())
+        }
+        #expect(await client.completedRefreshCount == 40)
+        server.revokeSession()
+        held.open()
+        await #expect(throws: APIError.sessionExpired) { try await oldRequest.value }
+        #expect(server.requests("/auth/refresh").count == 40)
+        #expect(try harness.session(id) == nil)
+        #expect(await client.completedRefreshCount == 0)
+    }
+
     /// A reconnect is bound to its connection: while the offline account's server is back but a
     /// cancelled sign-in has marked another connection used, reconnecting signs the offline one in
     /// (control: `restoreSession()` takes the other account).

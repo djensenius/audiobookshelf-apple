@@ -85,6 +85,8 @@ public final class RealtimeBridge: SessionParticipant {
     /// for ``LibraryStore/applyLibraryChange(_:connectionKey:)``. Nothing arrives after the
     /// session ends.
     @ObservationIgnored public var onLibraryChange: (@MainActor (LibraryChange, LibraryConnectionKey) -> Void)?
+    /// Features of the active session's account, or nil when unknown.
+    @ObservationIgnored public var serverFeatures: (@MainActor (SessionIdentity) -> ServerFeatures?)?
     /// An RSS feed was opened or closed on the session's server; with the account of the session it
     /// came from, for ``LibraryStore/applyRssFeedChange(_:connectionKey:)``. Nothing arrives after
     /// the session ends.
@@ -344,6 +346,10 @@ public final class RealtimeBridge: SessionParticipant {
             deliver(.playlist(change, userID: userID))
         case .authorChanged(let change):
             deliver(.author(change))
+        case .authorCountsUpdated(let update):
+            if let identity, serverFeatures?(identity)?.supportsAuthorCountEvents == true {
+                deliver(.authorCounts(update))
+            }
         case .rssFeedChanged(let change):
             if let key = connectionKey { onRssFeedChange?(change, key) }
         case .streamReset(let reset):

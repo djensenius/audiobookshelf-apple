@@ -127,6 +127,49 @@ struct RealtimeRoutingTests {
         }
     }
 
+    @Test func authorCountsAreGatedAndIsolatedAcrossSessions() async throws {
+        try await withLibrarySettings { settings in
+            let routed = RoutedBridge(settings: settings)
+            let keyA = LibraryConnectionKey(connectionID: identityA.connectionID, userID: identityA.userID)
+            let keyB = LibraryConnectionKey(connectionID: identityB.connectionID, userID: identityB.userID)
+            routed.store.attach(client: nil, connectionKey: keyA, isOffline: true)
+            let changesA = Recorder<LibraryChange>()
+            let changesB = Recorder<LibraryChange>()
+            routed.store.observeLibraryChanges(connectionKey: keyA, owner: changesA) { changesA.append($0) }
+            routed.store.observeLibraryChanges(connectionKey: keyB, owner: changesB) { changesB.append($0) }
+            let features = Locked<ServerFeatures?>(nil)
+            routed.bridge.serverFeatures = { _ in features.value }
+            let update = try #require(AuthorCountUpdate(libraryID: "lib1", authors: [.init(id: "a1", numBooks: 2)]))
+            let event = RealtimeEvent.authorCountsUpdated(update)
+            let first = try await routed.start()
+
+            await routed.send(event, on: first)
+            features.value = ServerFeatures(serverVersion: "2.35.9")
+            await routed.send(event, on: first)
+            #expect(changesA.values.isEmpty)
+            features.value = ServerFeatures(serverVersion: "2.36.0")
+            await routed.send(event, on: first)
+            #expect(changesA.values == [.authorCounts(update)])
+            #expect(changesB.values.isEmpty)
+
+            let handledBeforeEnd = routed.handled.values.count
+            routed.bridge.willDetach = { first.continuation.yield(event) }
+            await routed.bridge.sessionWillEnd(.switch)
+            routed.bridge.willDetach = nil
+            #expect(routed.handled.values.count == handledBeforeEnd)
+            routed.store.attach(client: nil, connectionKey: keyB, isOffline: true)
+            let second = try await routed.start(identityB)
+            first.continuation.yield(event)
+            await routed.send(event, on: second)
+            #expect(changesA.values == [.authorCounts(update)])
+            #expect(changesB.values == [.authorCounts(update)])
+            await routed.bridge.sessionWillEnd(.signOut)
+            routed.store.clear()
+            second.continuation.yield(event)
+            #expect(changesB.values == [.authorCounts(update)])
+        }
+    }
+
     @Test func userUpdatesReplaceTheSessionsBookmarks() async throws {
         try await withLibrarySettings { settings in
             let routed = RoutedBridge(settings: settings)

@@ -1,6 +1,12 @@
+import ABSAppModel
+import ABSCore
+import ABSData
+import CoreGraphics
 import Foundation
+import ImageIO
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 
 @testable import Audiobookshelf
 
@@ -15,6 +21,13 @@ private final class TrimLog: Sendable {
     var all: [Double] { fractions.withLock { $0 } }
 
     func record(_ fraction: Double) { fractions.withLock { $0.append(fraction) } }
+}
+
+private struct LaunchTestCovers: DownloadedCoverLookup {
+    let file: URL
+    func downloadedCover(for key: ImageKey) async -> DownloadedCover? {
+        DownloadedCover(fileURL: file, updatedAt: Int.max)
+    }
 }
 
 @MainActor
@@ -42,6 +55,60 @@ private final class TrimLog: Sendable {
             try? await Task.sleep(for: .milliseconds(1))
         }
         return log.all.count == count
+    }
+
+    /// The launch pass may finish before the writer is even constructed. Only a valid shared
+    /// snapshot protects its old cover; missing, malformed and non-shared snapshots protect none.
+    @Test(arguments: ["shared", "missing", "malformed", "inMemory"])
+    func launchMaintenanceUsesPersistedWidgetCover(_ scenario: String) async throws {
+        let directory = URL.temporaryDirectory.appending(path: "ImageServicesTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appending(path: "source.jpg")
+        let bitmap = try #require(
+            CGContext(
+                data: nil, width: 10, height: 10, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let destination = try #require(
+            CGImageDestinationCreateWithURL(source as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(bitmap.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(destination))
+
+        let images = directory.appending(path: "Images")
+        let seed = ImagePipeline(
+            limits: .iPhone, fileStore: CoverFileStore(directory: images, limit: 1_000_000),
+            downloadedCovers: LaunchTestCovers(file: source), isOnline: { false })
+        let server = UUID()
+        let old = ImageKey(
+            serverID: server, kind: .itemCover, entityID: "old", updatedAt: 1, bucket: .small,
+            externalURL: URL(string: "https://example.com/cover?token=secret"))
+        let other = ImageKey(serverID: server, kind: .itemCover, entityID: "other", updatedAt: 1, bucket: .small)
+        let oldFile = try await seed.ensureCoverFile(for: old)
+        let otherFile = try await seed.ensureCoverFile(for: other)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: oldFile.path)
+
+        let snapshotFile = directory.appending(path: "snapshot.json")
+        let snapshot = WidgetSnapshot(
+            serverID: server, itemID: "old", title: "Title", author: "Author",
+            currentTime: 1, duration: 10, isPlaying: false, cover: CoverLocator(old))
+        if scenario == "malformed" {
+            try Data("invalid".utf8).write(to: snapshotFile)
+        } else if scenario != "missing" {
+            try snapshot.write(to: snapshotFile)
+        }
+        let location: DataStack.Location = scenario == "inMemory" ? .inMemory : .appGroup
+        let services = AppEnvironment.makeImageServices(
+            accounts: nil, storeLocation: location, snapshotFileURL: snapshotFile,
+            covers: CoverSource(directory: images, isOnline: { false }), diskLimit: 1)
+        await services.waitForMaintenance()
+        let writer = WidgetSnapshotWriter(
+            fileURL: location == .appGroup ? snapshotFile : nil, reloader: NoWidgetReloads(),
+            pipeline: location == .appGroup ? services.pipeline : nil)
+
+        #expect(FileManager.default.fileExists(atPath: oldFile.path) == (scenario == "shared"))
+        #expect(!FileManager.default.fileExists(atPath: otherFile.path))
+        withExtendedLifetime(writer) {}
     }
 
     @Test func memoryEventsTrimFromABackgroundQueue() async {

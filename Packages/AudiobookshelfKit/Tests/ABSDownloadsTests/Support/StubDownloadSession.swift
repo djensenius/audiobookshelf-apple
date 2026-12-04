@@ -6,6 +6,13 @@ import Synchronization
 /// Holds stub replies back until the test opens it.
 final class StubGate: Sendable {
     private let state = Mutex<(isOpen: Bool, pending: [@Sendable () -> Void])>((false, []))
+    /// Yields once for each action ``run(_:)`` holds; ``open()`` then runs it before returning.
+    let queued: AsyncStream<Void>
+    private let queuedContinuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (queued, queuedContinuation) = AsyncStream.makeStream()
+    }
 
     func open() {
         let pending = state.withLock { state in
@@ -23,7 +30,7 @@ final class StubGate: Sendable {
             if !state.isOpen { state.pending.append(action) }
             return state.isOpen
         }
-        if runsNow { action() }
+        if runsNow { action() } else { queuedContinuation.yield() }
     }
 }
 
@@ -57,11 +64,13 @@ enum StubReply: Sendable {
 final class StubDownloadProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> StubReply
 
-    private static let routes = Mutex<[String: (handler: Handler, requests: [URLRequest])]>([:])
+    /// An optional gate before the request is recorded, to control its ordering across sessions.
+    typealias HandlerHook = @Sendable (URLRequest) -> StubGate?
+    private static let routes = Mutex<[String: (handler: Handler, before: HandlerHook?, requests: [URLRequest])]>([:])
     private let isStopped = Mutex(false)
 
-    static func register(host: String, handler: @escaping Handler) {
-        routes.withLock { $0[host] = (handler, []) }
+    static func register(host: String, before: HandlerHook? = nil, handler: @escaping Handler) {
+        routes.withLock { $0[host] = (handler, before, []) }
     }
 
     static func requests(host: String) -> [URLRequest] {
@@ -80,6 +89,17 @@ final class StubDownloadProtocol: URLProtocol {
     override func startLoading() {
         guard let url = request.url, let host = url.host() else { return }
         let request = request
+        if let gate = Self.routes.withLock({ $0[host]?.before })?(request) {
+            let box = UncheckedProtocol(value: self)
+            gate.run { box.value.startRequest(request, url: url, host: host) }
+        } else {
+            startRequest(request, url: url, host: host)
+        }
+    }
+
+    private func startRequest(_ request: URLRequest, url: URL, host: String) {
+        // A request cancelled while held never reached the server.
+        guard !isStopped.withLock({ $0 }) else { return }
         guard
             let handler = Self.routes.withLock({ routes -> Handler? in
                 routes[host]?.requests.append(request)

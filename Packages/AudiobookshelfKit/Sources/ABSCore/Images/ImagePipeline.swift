@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 /// affecting the others, and work is cancelled once nobody waits for it.
 public actor ImagePipeline {
     private let limits: ImageCacheLimits
-    private let fileStore: CoverFileStore
+    private nonisolated let fileStore: CoverFileStore
     private let downloadedCovers: (any DownloadedCoverLookup)?
     private let isOnline: @Sendable () -> Bool
     private let session: URLSession
@@ -146,14 +146,29 @@ public actor ImagePipeline {
     ///
     /// Offline, or when the fetch or the write fails, it throws and stores nothing.
     public func ensureCoverFile(for key: ImageKey) async throws -> URL {
+        try Task.checkCancellation()
         guard !removedServers.contains(key.serverID) else { throw ImagePipelineError.noRequest }
         ensuring[key.serverID, default: 0] += 1
         defer {
             ensuring[key.serverID, default: 1] -= 1
             if ensuring[key.serverID] == 0 { ensuring[key.serverID] = nil }
         }
-        if let stored = await fileStore.lookup(key) { return stored.url }
+        if let stored = await fileStore.lookup(key) {
+            do {
+                _ = try await ImageThumbnail.decode(contentsOf: stored.url, maxPixelSize: 600)
+                try Task.checkCancellation()
+                return stored.url
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                // A concurrent replacement must not be discarded with the damaged version.
+                await fileStore.discard(stored.url, version: stored.version)
+            }
+        }
+        try Task.checkCancellation()
         if let cover = await downloadedCovers?.downloadedCover(for: key), Self.isFresh(cover, for: key) {
+            try Task.checkCancellation()
             let generation = await fileStore.generation(for: key.serverID)
             // The server may have been removed while the lookup was suspended, and `generation`
             // is then the post-removal one, which `insert` would accept.
@@ -161,13 +176,25 @@ public actor ImagePipeline {
             // A damaged or oversized download falls through to the network, as on display.
             if let jpeg = try? await Self.downsampledJPEG(of: cover.fileURL, bucket: key.bucket, in: temporaryFolder) {
                 defer { try? FileManager.default.removeItem(at: jpeg) }
+                try Task.checkCancellation()
                 return try await fileStore.insert(moving: jpeg, for: key, pathExtension: "jpg", generation: generation)
                     .url
             }
         }
+        try Task.checkCancellation()
         let fetched = try await fetchedFile(for: FetchKey(key: key, skipsDownloaded: true))
         // A store that isn't writable hands back the bare download, which isn't the file asked for.
-        guard fetched.storedVersion != nil else { throw CocoaError(.fileWriteUnknown) }
+        guard let version = fetched.storedVersion else { throw CocoaError(.fileWriteUnknown) }
+        do {
+            _ = try await ImageThumbnail.decode(contentsOf: fetched.url, maxPixelSize: 600)
+            try Task.checkCancellation()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            await fileStore.discard(fetched.url, version: version)
+            throw error
+        }
         return fetched.url
     }
 
@@ -175,6 +202,11 @@ public actor ImagePipeline {
     /// passed before: pass the current widget snapshot's (``CoverFileStore/exemptFromEviction(_:)``).
     public func exemptFromEviction(_ keys: Set<ImageKey>) async {
         await fileStore.exemptFromEviction(keys)
+    }
+
+    /// Exempts persisted widget locators without needing their original external URLs (#729).
+    public nonisolated func exemptLocatorsFromEviction(_ locators: Set<CoverLocator>) {
+        fileStore.exemptLocatorsFromEviction(locators)
     }
 
     /// Evicts memory LRU entries until it holds at most `fraction` of the cap: 0 on a memory
@@ -531,7 +563,9 @@ public actor ImagePipeline {
     @concurrent private static func downsampledJPEG(
         of url: URL, bucket: ImageWidthBucket, in folder: URL
     ) async throws -> URL {
+        try Task.checkCancellation()
         let info = try await ImageDecoder.inspect(url)
+        try Task.checkCancellation()
         let scale = min(Double(bucket.rawValue) / Double(info.width), 1)
         let longSide = max(1, Int((Double(max(info.width, info.height)) * scale).rounded()))
         guard
@@ -544,8 +578,11 @@ public actor ImagePipeline {
                     kCGImageSourceCreateThumbnailWithTransform: true,
                 ] as CFDictionary)
         else { throw ImagePipelineError.unsupportedImage }
+        try Task.checkCancellation()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let output = folder.appending(path: "\(UUID().uuidString).jpg")
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: output) } }
         guard
             let destination = CGImageDestinationCreateWithURL(
                 output as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
@@ -553,9 +590,10 @@ public actor ImagePipeline {
         CGImageDestinationAddImage(
             destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
-            try? FileManager.default.removeItem(at: output)
             throw CocoaError(.fileWriteUnknown)
         }
+        try Task.checkCancellation()
+        completed = true
         return output
     }
 
