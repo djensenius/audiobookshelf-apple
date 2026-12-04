@@ -161,15 +161,15 @@ tests, including the partial UIKit image-hosting and network-policy branches.
 - Merge commits only: no squash or rebase merges, and never rewrite published
   history.
 - Copilot review runs on every push; address its comments.
-- CI must be green on the exact head SHA before merging.
+- CI must be green on the exact head SHA before merging. UI tests may be skipped, and the PR can be merged
+  if all other CI passes and that is skipped.
 - The UI tests take over an hour, so they run only on pull requests labelled
   `ready-to-ship`, and nightly on `main` (#712). Once review is done, add the label to any
   PR that changes the app, its packages or its UI tests, and merge only after a *UI tests*
   run on the exact head has a *UI tests* job that succeeded. A skipped *UI tests* check
-  isn't a pass: adding any other label starts a run that skips, and it can hide the real
-  result in the PR's checks. Other PRs may skip it and rely on the nightly run. See
-  [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci). Note
-  `ready-to-ship-no-ui-tests` label also means UI tests can be skipped.
+  isn't a pass UNLESS `ready-to-ship-no-ui-tests` label is attached:
+  result in the PR's checks. See [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci).
+- You may add the `ready-to-ship-no-ui-tests` label to a PR if I ask you to.
 
 ## Upstream
 

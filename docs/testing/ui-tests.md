@@ -33,7 +33,8 @@ runner, so it doesn't run on every push (#712). It runs:
 Otherwise its *UI tests* job is skipped, and a small gate job notes why. Add the label once a
 change has passed review, as the last check before merging. Any PR that changes the app, its
 packages or the UI tests needs it, and merges only after a *UI tests* run on its head commit has
-a *UI tests* job that succeeded (see `AGENTS.md`). A skipped *UI tests* check isn't a pass:
+a *UI tests* job that succeeded (see `AGENTS.md`). A skipped *UI tests* check isn't a pass
+UNLESS `ready-to-ship-no-ui-tests` label is attached:
 adding any other label to a labelled PR starts a run whose job skips, and the PR's checks may then
 show that run rather than the real result, so look in *Actions*. A UI regression in a PR merged
 without the label shows up in the next nightly run, if someone checks it: GitHub emails a
