@@ -1,0 +1,107 @@
+#if os(macOS)
+    import ABSAppModel
+    import ABSData
+    import ABSPlayback
+    import ABSUI
+    import AppKit
+    import SwiftUI
+    import Testing
+
+    @testable import Audiobookshelf
+
+    /// Now Playing activation can outlive the audio start and the screen's play task.
+    @MainActor
+    private final class HeldNowPlayingActivation: NowPlayingHandle {
+        private let gate = AsyncStream<Void>.makeStream()
+        private(set) var isHeld = false
+        private(set) var returned = false
+
+        func invalidate() { release() }
+        func release() { gate.continuation.finish() }
+
+        func claimSystemPrimary(while isStillWanted: @MainActor () -> Bool) async {
+            isHeld = true
+            for await _ in gate.stream {}
+            isHeld = false
+            returned = true
+        }
+    }
+
+    @MainActor
+    @Suite(.timeLimit(.minutes(1)))
+    struct ItemDetailPlaybackActivationTests {
+        @Test func loadedPlaybackCanPauseWhileNowPlayingActivationHoldsTheScreensPlayTask() async throws {
+            try await AccessibilityTree.with {
+                let item = ItemDetailPreviewData.book
+                let model = ItemDetailModel(
+                    itemID: item.id, service: PreviewItemDetailService(item: item, behavior: .succeed),
+                    cache: ProgressCache())
+                await model.load()
+                let details = try #require(model.details)
+                let current = CurrentPlayback()
+                let control = PreviewPlaybackControl(loaded: false)
+                current.bind(control)
+                let server = UUID()
+                let activation = HeldNowPlayingActivation()
+                defer { activation.release() }
+                var starts = 0
+                let play = PlayItemAction { itemID, _, _ in
+                    starts += 1
+                    control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: itemID)
+                    control.phase = .loaded
+                    await control.resume(rewindingBy: nil)
+                    await activation.claimSystemPrimary { control.isPlaybackRequested }
+                }
+                let hosting = NSHostingView(
+                    rootView: ItemDetailContent(model: model, details: details)
+                        .environment(\.serverID, server)
+                        .environment(\.currentPlayback, current)
+                        .environment(\.playItem, play))
+                let window = NSWindow(
+                    contentRect: CGRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.titled],
+                    backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = hosting
+                defer { window.close() }
+
+                @MainActor func button(_ key: String) async throws -> NSObject {
+                    let label = L10n.string(key)
+                    for _ in 0..<300 {
+                        hosting.layoutSubtreeIfNeeded()
+                        if let element = AccessibilityTree.element(labelled: label, in: hosting) {
+                            return element
+                        }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    return try #require(AccessibilityTree.element(labelled: label, in: hosting))
+                }
+
+                // SwiftUI's nodes implement these selectors without declaring NSAccessibility conformance.
+                @MainActor func call(_ name: String, on element: NSObject) throws -> Bool {
+                    let selector = NSSelectorFromString(name)
+                    try #require(element.responds(to: selector))
+                    typealias Method = @convention(c) (NSObject, Selector) -> Bool
+                    let method = unsafeBitCast(element.method(for: selector), to: Method.self)
+                    return method(element, selector)
+                }
+
+                let initial = try await button("ButtonPlay")
+                #expect(try call("isAccessibilityEnabled", on: initial))
+                #expect(try call("accessibilityPerformPress", on: initial))
+                let pause = try await button("ButtonPause")
+                #expect(activation.isHeld)
+                #expect(!activation.returned)
+                #expect(control.isPlaying)
+                #expect(try call("isAccessibilityEnabled", on: pause))
+                #expect(try call("accessibilityPerformPress", on: pause))
+                #expect(!control.isPlaybackRequested)
+                #expect(!control.isPlaying)
+                #expect(activation.isHeld)
+                let paused = try await button("ButtonPlay")
+                // Pause doesn't free the local task: a second Play (and chapters) must still wait.
+                #expect(try !call("isAccessibilityEnabled", on: paused))
+                #expect(starts == 1)
+            }
+        }
+    }
+#endif

@@ -12,7 +12,8 @@ import SwiftUI
 ///
 /// Play and chapters start playback through the environment's `playItem`, which is `nil` while
 /// signed out (and until the shell provides it), so starts are disabled then, while a start is
-/// in progress, and while the item is gone. Playback controls are disabled during startup.
+/// in progress, and while the item is gone. Pause becomes available once playback is loaded,
+/// even if the original play task is still awaiting Now Playing activation.
 /// A failed start shows an alert through `playFailure`.
 struct ItemDetailContent: View {
     let model: ItemDetailModel
@@ -42,7 +43,7 @@ struct ItemDetailContent: View {
         let button = ItemDetailPlayPresentation.button(
             model.playButton, playback: playback, serverID: serverID, itemID: model.itemID)
         let pauseTarget =
-            !isGone && !isStarting && model.playButton != .unavailable
+            !isGone && model.playButton != .unavailable
             ? ItemDetailPauseTarget(playback: playback, serverID: serverID, itemID: model.itemID) : nil
         let playbackSnapshot = ItemDetailPlaybackSnapshot(playback)
         let actions = ItemDetailActions(
