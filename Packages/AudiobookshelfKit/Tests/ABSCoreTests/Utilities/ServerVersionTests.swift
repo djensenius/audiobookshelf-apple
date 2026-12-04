@@ -36,6 +36,16 @@ import Testing
 
 @Suite struct ServerFeaturesTests {
     @Test(arguments: [
+        ("2.26.9", false, false), ("2.27.0", true, false), ("2.28.9", true, false),
+        ("2.29.0", true, true), ("3.0.0", true, true),
+    ])
+    func progressSortBoundaries(version: String, progress: Bool, dates: Bool) throws {
+        let features = try #require(ServerFeatures(serverVersion: version))
+        #expect(features.supportsProgressSort == progress)
+        #expect(features.supportsProgressDateSorts == dates)
+    }
+
+    @Test(arguments: [
         ("2.25.9", false), ("2.26.0", true), ("2.26.2", true), ("2.26.3", true), ("2.37.2", true), ("1.0.0", false),
     ])
     func minimumSupportedIs2_26_0(version: String, supported: Bool) throws {

@@ -42,6 +42,7 @@ public final class LibraryParticipant: SessionSeeding {
 
     public let store: LibraryStore
     private let defaultLibraryID: @MainActor () -> String?
+    private let features: @MainActor (SessionIdentity) -> ServerFeatures?
     private let service: @MainActor (APIClient) -> any LibraryService
     private let fetchProgress: FetchProgress
     private let retryDelays: [Duration]
@@ -64,6 +65,7 @@ public final class LibraryParticipant: SessionSeeding {
     ///   - sleep: waits out a backoff; tests replace it so they don't wait.
     public init(
         store: LibraryStore, defaultLibraryID: @escaping @MainActor () -> String? = { nil },
+        features: @escaping @MainActor (SessionIdentity) -> ServerFeatures? = { _ in nil },
         service: @escaping @MainActor (APIClient) -> any LibraryService = { $0 },
         fetchProgress: @escaping FetchProgress = { try await $0.send(UserEndpoints.progress()) },
         retryDelays: [Duration] = LibraryParticipant.defaultRetryDelays,
@@ -71,6 +73,7 @@ public final class LibraryParticipant: SessionSeeding {
     ) {
         self.store = store
         self.defaultLibraryID = defaultLibraryID
+        self.features = features
         self.service = service
         self.fetchProgress = fetchProgress
         self.retryDelays = retryDelays
@@ -187,7 +190,7 @@ public final class LibraryParticipant: SessionSeeding {
         let key = LibraryConnectionKey(connectionID: context.identity.connectionID, userID: context.identity.userID)
         store.attach(
             client: context.client.map(service), connectionKey: key, defaultLibraryID: defaultLibraryID(),
-            isOffline: context.isOffline)
+            isOffline: context.isOffline, features: features(context.identity))
         refreshTask?.cancel()
         refreshTask = nil
         guard context.client != nil, !context.isOffline else {

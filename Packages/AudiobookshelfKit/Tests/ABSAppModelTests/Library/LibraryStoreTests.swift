@@ -23,6 +23,59 @@ private func service(_ libraries: [Library]) -> FakeLibraryService {
 
 @MainActor
 @Suite struct LibraryStoreTests {
+    @Test func retargetRejectsStaleSortsAndPagesBeforeTheyReachTheNewClient() async throws {
+        try await withLibrarySettings { settings in
+            let oldGate = GatedCalls<LibraryQuery, PagedResults<LibraryItem>>()
+            let newGate = GatedCalls<LibraryQuery, PagedResults<LibraryItem>>()
+            let oldClient = FakeLibraryService(itemsHandler: { _, query in try await oldGate.call(query) })
+            let newClient = FakeLibraryService(itemsHandler: { _, query in try await newGate.call(query) })
+            let store = LibraryStore(settings: settings)
+            store.attach(
+                client: oldClient, connectionKey: serverA, features: ServerFeatures(serverVersion: "2.29.0"))
+            let services = try #require(store.makeServices())
+            let model = LibraryBrowseModel(
+                client: services, libraryID: "books", mediaType: .book,
+                stored: LibraryViewPreferences(sort: .progressFinished, descending: false),
+                connectionKey: serverA, features: store.features, map: { Slim(id: $0.id) })
+            store.observeService(connectionKey: serverA, owner: model) { [weak model] features in
+                model?.reconnect(features: features)
+            }
+            var oldCalls = oldGate.calls.makeAsyncIterator()
+            var newCalls = newGate.calls.makeAsyncIterator()
+            let oldLoad = model.load()
+            let stale = try #require(await oldCalls.next())
+            #expect(stale.request.sort == "progress.finishedAt")
+            store.attach(
+                client: newClient, connectionKey: serverA, features: ServerFeatures(serverVersion: "2.26.0"))
+            let fresh = try #require(await newCalls.next())
+            #expect(fresh.request.sort == "addedAt")
+            #expect(fresh.request.descending)
+            stale.reply.resume(
+                returning: PagedResults(results: try [makeLibraryItem("old")], total: 1, limit: 20, page: 0))
+            await oldLoad?.value
+            #expect(model.items.isEmpty)
+            fresh.reply.resume(
+                returning: PagedResults(results: try [makeLibraryItem("new")], total: 1, limit: 20, page: 0))
+            await model.load()?.value
+            #expect(model.items.map(\.id) == ["new"])
+            #expect(model.preferences.sort == .progressFinished)
+
+            // A query queued before retarget cannot be dispatched through the new service.
+            do {
+                _ = try await services.items(
+                    libraryID: "books", query: LibraryQuery(sort: LibrarySortKey.progressFinished.rawValue))
+                Issue.record("unsupported stale query was accepted")
+            } catch is CancellationError {
+            }
+            store.attach(client: newClient, connectionKey: serverB, features: ServerFeatures(serverVersion: "2.29.0"))
+            do {
+                _ = try await services.items(libraryID: "books", query: LibraryQuery())
+                Issue.record("old account was accepted")
+            } catch is CancellationError {
+            }
+        }
+    }
+
     @Test func connectLoadsTheLibraries() async throws {
         try await withLibrarySettings { settings in
             let store = LibraryStore(settings: settings)
@@ -383,8 +436,9 @@ private func service(_ libraries: [Library]) -> FakeLibraryService {
             let model = LibraryBrowseModel(
                 client: FakeLibraryService(), libraryID: "books", mediaType: .book,
                 stored: store.viewPreferences(libraryID: "books"), pinnedFilter: .init(group: .narrators, value: "N"),
-                persist: { [weak store] id, previous, preferences in
-                    store?.saveViewPreferences(preferences, changedFrom: previous, libraryID: id, connectionKey: key)
+                persist: { [weak store] id, previous, preferences, forceSort in
+                    store?.saveViewPreferences(
+                        preferences, changedFrom: previous, libraryID: id, connectionKey: key, forceSort: forceSort)
                 },
                 map: { Slim(id: $0.id) })
             await model.update { $0.viewMode = .list }?.value
@@ -413,9 +467,9 @@ private func service(_ libraries: [Library]) -> FakeLibraryService {
                 let model = LibraryBrowseModel(
                     client: FakeLibraryService(), libraryID: libraryID, mediaType: .book,
                     stored: store.viewPreferences(libraryID: libraryID), pinnedFilter: pinned,
-                    persist: { [weak store] id, previous, preferences in
+                    persist: { [weak store] id, previous, preferences, forceSort in
                         store?.saveViewPreferences(
-                            preferences, changedFrom: previous, libraryID: id, connectionKey: key)
+                            preferences, changedFrom: previous, libraryID: id, connectionKey: key, forceSort: forceSort)
                     },
                     map: { Slim(id: $0.id) })
                 store.observeViewPreferences(connectionKey: key, owner: model) { [weak model] id, preferences in

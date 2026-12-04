@@ -34,6 +34,8 @@ public final class LibraryStore {
     public private(set) var connectionKey: LibraryConnectionKey?
     /// The client for ``connectionKey``.
     public private(set) var client: (any LibraryService)?
+    /// Capabilities of the client attached for this account; nil is unknown.
+    public private(set) var features: ServerFeatures?
     /// The libraries the user can access, in server order.
     public private(set) var libraries: [Library] = []
     /// A refresh has succeeded for this account, so an empty ``libraries`` means there are none.
@@ -61,6 +63,7 @@ public final class LibraryStore {
     @ObservationIgnored private let settings: AppSettings
     /// Bumped by ``clear()``, so responses for an earlier account are dropped.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var serviceRevision = 0
     @ObservationIgnored private var refreshSequence = 0
     @ObservationIgnored private var detailRequestCount = 0
     /// The latest detail request per library whose response may still be stored. A successful
@@ -82,6 +85,7 @@ public final class LibraryStore {
     @ObservationIgnored private let mediaLeases: MediaLeases?
     /// Told of each view preferences save (``observeViewPreferences(connectionKey:owner:_:)``).
     @ObservationIgnored private var viewPreferencesObservers: [ViewPreferencesObserver] = []
+    @ObservationIgnored private var serviceObservers: [LibraryServiceObserver] = []
     /// Told of each socket change (``observeLibraryChanges(connectionKey:owner:_:)``).
     @ObservationIgnored private var libraryChangeObservers: [LibraryChangeObserver] = []
     /// Told of each live RSS feed change (``observeRssFeedChanges(connectionKey:owner:_:)``).
@@ -128,17 +132,23 @@ public final class LibraryStore {
     /// `isOffline` bumps ``onlineRevision``.
     public func attach(
         client: (any LibraryService)?, connectionKey: LibraryConnectionKey, defaultLibraryID: String? = nil,
-        isOffline: Bool = false
+        isOffline: Bool = false, features: ServerFeatures? = nil
     ) {
         if connectionKey != self.connectionKey {
             clear()
             self.connectionKey = connectionKey
         }
         self.client = client
+        self.features = features
+        serviceRevision += 1
         // Reconnecting the same account (for example with a new client) without a default keeps
         // the one from login; a new account was cleared above.
         if let defaultLibraryID { self.defaultLibraryID = defaultLibraryID }
         if client != nil, !isOffline { onlineRevision += 1 }
+        serviceObservers.removeAll { $0.owner == nil }
+        for observer in serviceObservers where observer.connectionKey == connectionKey {
+            observer.apply(features)
+        }
     }
 
     /// Reloads the libraries list. Loaded details take the refreshed libraries (for example a
@@ -201,6 +211,8 @@ public final class LibraryStore {
         generation += 1
         connectionKey = nil
         client = nil
+        features = nil
+        serviceRevision += 1
         libraries = []
         hasLoaded = false
         details = [:]
@@ -424,6 +436,31 @@ public final class LibraryStore {
         guard connectionKey == self.connectionKey, generation == self.generation else { throw CancellationError() }
     }
 
+    /// Captures the client and its capability in one main-actor operation. A stale query must
+    /// fail rather than be rewritten mid-page, which would mix offsets from different sorts.
+    fileprivate func itemsClient(
+        for key: LibraryConnectionKey, query: LibraryQuery
+    ) throws -> (client: any LibraryService, revision: Int) {
+        let (client, _) = try client(for: key, as: (any LibraryService).self)
+        if let sort = query.sort.flatMap(LibrarySortKey.init(rawValue:)), !sort.isSupported(by: features) {
+            throw CancellationError()
+        }
+        return (client, serviceRevision)
+    }
+
+    fileprivate func checkItemsServing(_ key: LibraryConnectionKey, revision: Int) throws {
+        guard key == connectionKey, revision == serviceRevision else { throw CancellationError() }
+    }
+
+    /// Live browse models follow retargets synchronously, including offline/unknown capabilities.
+    public func observeService(
+        connectionKey: LibraryConnectionKey, owner: AnyObject,
+        _ apply: @escaping @MainActor (ServerFeatures?) -> Void
+    ) {
+        serviceObservers.removeAll { $0.owner == nil }
+        serviceObservers.append(LibraryServiceObserver(owner: owner, connectionKey: connectionKey, apply: apply))
+    }
+
     // MARK: Last-used library
 
     /// The account's last-used library as saved, even if it no longer exists.
@@ -465,7 +502,7 @@ public final class LibraryStore {
     /// them for. Does nothing unless the store still serves that account, so a model left over
     /// from before a logout or an account switch can't write into another account. The whole value
     /// is written and the account's observers are told; a model saves only its changes with
-    /// ``saveViewPreferences(_:changedFrom:libraryID:connectionKey:)``.
+    /// ``saveViewPreferences(_:changedFrom:libraryID:connectionKey:forceSort:)``.
     public func saveViewPreferences(
         _ preferences: LibraryViewPreferences, libraryID: String, connectionKey: LibraryConnectionKey
     ) {
@@ -478,24 +515,27 @@ public final class LibraryStore {
     /// had) and `preferences` are merged into the latest saved value (or into `previous` when none
     /// is saved), so writers that race keep each other's fields. Like
     /// ``saveViewPreferences(_:libraryID:connectionKey:)``, it does nothing for an account the store
-    /// no longer serves, and tells the observers of the account.
+    /// no longer serves, and tells the observers of the account. `forceSort` makes an explicit
+    /// selection replace both sort fields even when one matches `previous`.
     ///
     /// Use it as ``LibraryBrowseModel``'s `persist`, capturing the model's account:
     ///
     /// ```swift
     /// guard let key = store.connectionKey else { return }
-    /// let persist: LibraryBrowseModel<Item>.Persist = { [weak store] libraryID, previous, preferences in
-    ///     store?.saveViewPreferences(preferences, changedFrom: previous, libraryID: libraryID, connectionKey: key)
+    /// let persist: LibraryBrowseModel<Item>.Persist = { [weak store] libraryID, previous, preferences, forceSort in
+    ///     store?.saveViewPreferences(
+    ///         preferences, changedFrom: previous, libraryID: libraryID, connectionKey: key, forceSort: forceSort)
     /// }
     /// ```
     public func saveViewPreferences(
         _ preferences: LibraryViewPreferences, changedFrom previous: LibraryViewPreferences, libraryID: String,
-        connectionKey: LibraryConnectionKey
+        connectionKey: LibraryConnectionKey, forceSort: Bool = false
     ) {
         guard connectionKey == self.connectionKey else { return }
         let latest = settings.libraryViewPreferences(for: connectionKey, libraryID: libraryID) ?? previous
         saveViewPreferences(
-            latest.merging(preferences, from: previous), libraryID: libraryID, connectionKey: connectionKey)
+            latest.merging(preferences, from: previous, forceSort: forceSort),
+            libraryID: libraryID, connectionKey: connectionKey)
     }
 
     /// Calls `apply` with a library's saved preferences each time they are saved for
@@ -573,6 +613,12 @@ private struct ViewPreferencesObserver {
     weak var owner: AnyObject?
     let connectionKey: LibraryConnectionKey
     let apply: @MainActor (_ libraryID: String, _ preferences: LibraryViewPreferences) -> Void
+}
+
+private struct LibraryServiceObserver {
+    weak var owner: AnyObject?
+    let connectionKey: LibraryConnectionKey
+    let apply: @MainActor (ServerFeatures?) -> Void
 }
 
 /// An observer of ``LibraryStore``'s socket changes, kept while its owner lives.
@@ -664,7 +710,16 @@ public struct LibraryStoreServices: LibraryService, ItemDetailService, SearchSer
         try await send((any LibraryService).self) { try await $0.personalizedShelves(libraryID: libraryID) }
     }
     public func items(libraryID: String, query: LibraryQuery) async throws -> PagedResults<LibraryItem> {
-        try await send((any LibraryService).self) { try await $0.items(libraryID: libraryID, query: query) }
+        guard let store else { throw CancellationError() }
+        let (client, revision) = try await store.itemsClient(for: connectionKey, query: query)
+        do {
+            let result = try await client.items(libraryID: libraryID, query: query)
+            try await store.checkItemsServing(connectionKey, revision: revision)
+            return result
+        } catch {
+            try await store.checkItemsServing(connectionKey, revision: revision)
+            throw error
+        }
     }
 
     // MARK: ItemDetailService
