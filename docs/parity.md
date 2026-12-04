@@ -177,7 +177,7 @@ The settings mapping is in [Settings](settings.md); this table records status.
 | Playback: jump amounts, auto-rewind, MP3 index seeking, media-control seeking | `SettingsView` | #91 (closed) | Done | |
 | Sleep timer settings | `SleepTimerSettingsSection` | #91 (closed), #600 (closed), PR #604 | Done | Each account's timer uses the saved settings (#600, PR #604). |
 | Data: cellular download and stream policy | `SettingsView` | #91 (closed) | Done | |
-| Android Auto | — | #79 (open), #80 (closed), #81 (open) | Dropped | Replaced by CarPlay ([Settings](settings.md)). Continue, Library, Latest and Downloads tabs (#80), the scene (#79), and Now Playing buttons (#81) are implemented. The scene and controls still need Apple's CarPlay entitlement (#77) and device checks in #210. |
+| Android Auto | — | #79 (open), #80 (closed), #81 (open) | Dropped | Replaced by CarPlay ([Settings](settings.md)). Continue, Library, Latest and Downloads tabs (#80), the scene (#79), and Now Playing buttons (#81) are implemented. Signed-device and real-CarPlay validation remain in #739 and #210. |
 
 ## Offline native references
 

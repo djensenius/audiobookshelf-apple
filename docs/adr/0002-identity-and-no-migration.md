@@ -109,7 +109,7 @@ all of these with `NSAllowsArbitraryLoads` (`ios/App/App/Info.plist`).
 Entitlements:
 
 - `Audiobookshelf/Audiobookshelf-iOS.entitlements` (`iphoneos`, `iphonesimulator`): App
-  Group and keychain access group. CarPlay goes here once Apple grants it.
+  Group, keychain access group and CarPlay audio.
 - `Audiobookshelf/Audiobookshelf.entitlements` (`macosx`): App Sandbox, network client,
   App Group and keychain access group.
 - `Audiobookshelf/Audiobookshelf-AdHoc.entitlements`: App Sandbox and network client only.
