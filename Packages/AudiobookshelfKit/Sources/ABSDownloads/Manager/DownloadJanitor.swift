@@ -196,6 +196,9 @@ public actor DownloadJanitor {
             }
         }
         report.removedFiles += unheld.filter {
+            if DownloadedCoverPublisher.isStagingPath($0) {
+                return DownloadedCoverPublisher.removeAbandoned($0, locations: locations, before: cutoff)
+            }
             guard let url = try? locations.fileURL(forRelativePath: $0) else { return false }
             // Checked again: the snapshot was read since the listing.
             return Self.isModified(url, before: cutoff) && Self.remove(url)

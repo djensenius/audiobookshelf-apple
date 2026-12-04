@@ -66,6 +66,47 @@ public enum LibraryEntityChange<Entity: Sendable & Hashable>: Sendable, Hashable
     }
 }
 
+/// Counts from `authors_num_books_updated`. The whole payload must be valid.
+public struct AuthorCountUpdate: Sendable, Hashable, Decodable {
+    public struct Count: Sendable, Hashable, Decodable {
+        public let id: String
+        public let numBooks: Int
+
+        public init(id: String, numBooks: Int) {
+            self.id = id
+            self.numBooks = numBooks
+        }
+    }
+
+    public let libraryID: String
+    public let authors: [Count]
+
+    public init?(libraryID: String, authors: [Count]) {
+        guard !libraryID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            authors.allSatisfy({ !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.numBooks >= 0 }),
+            Set(authors.map(\.id)).count == authors.count
+        else { return nil }
+        self.libraryID = libraryID
+        self.authors = authors
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case libraryID = "libraryId"
+        case authors
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let libraryID = try container.decode(String.self, forKey: .libraryID)
+        let authors = try container.decode([Count].self, forKey: .authors)
+        guard let update = Self(libraryID: libraryID, authors: authors) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .authors, in: container, debugDescription: "Invalid author count update")
+        }
+        self = update
+    }
+}
+
 /// An RSS feed was opened or closed. The server sends both to every user, with the feed as
 /// `Feed.toOldJSONMinified`.
 public enum RssFeedChange: Sendable, Hashable {
@@ -111,6 +152,8 @@ public enum RealtimeEvent: Sendable, Equatable {
     case playlistChanged(LibraryEntityChange<Playlist>, userID: String)
     /// `author_added`, `author_updated` or `author_removed`.
     case authorChanged(LibraryEntityChange<Author>)
+    /// `authors_num_books_updated`, emitted after a scan.
+    case authorCountsUpdated(AuthorCountUpdate)
     /// `rss_feed_open` or `rss_feed_closed`.
     case rssFeedChanged(RssFeedChange)
     /// `stream_reset`, for any user's stream.
@@ -164,6 +207,8 @@ extension RealtimeEvent {
         case "author_removed":
             let removed = try argument(LibraryScoped<EntityID>.self, from: arguments)
             return .authorChanged(.removed(id: removed.value.id, libraryID: removed.libraryID))
+        case "authors_num_books_updated":
+            return .authorCountsUpdated(try argument(AuthorCountUpdate.self, from: arguments))
         case "rss_feed_open":
             return .rssFeedChanged(.opened(try argument(RssFeed.self, from: arguments)))
         case "rss_feed_closed":

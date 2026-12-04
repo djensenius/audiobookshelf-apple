@@ -7,6 +7,9 @@ public struct ServerFeatures: Sendable, Hashable {
     /// episode tracks whose `index` is `null` (episodes created before 2.21.0).
     public static let nullIndexEpisodeTrackRoute = ServerVersion(2, 26, 3)
 
+    /// The scanner broadcasts author book count changes from this version.
+    public static let authorCountEvents = ServerVersion(2, 36, 0)
+
     public let version: ServerVersion
 
     public init(version: ServerVersion) {
@@ -25,6 +28,8 @@ public struct ServerFeatures: Sendable, Hashable {
     /// Whether a podcast episode track with a `null` index can be played via the public
     /// session track route.
     public var supportsNullIndexEpisodeTracks: Bool { version >= Self.nullIndexEpisodeTrackRoute }
+
+    public var supportsAuthorCountEvents: Bool { version >= Self.authorCountEvents }
 
     /// Whether a podcast episode track with this `index` must use the `?token=` file URL
     /// fallback instead of the public session track route. Remove when `minimumSupported`

@@ -33,12 +33,13 @@ extension AppEnvironment {
     /// writes nothing and reloads nothing, so its empty accounts can't clear the user's widget.
     /// Without an App Group container (an unsigned macOS build) it writes nothing either.
     static func makeWidgetSnapshotWriter(
-        accounts: AccountManager?, lifecycle: SessionLifecycle, storeLocation: DataStack.Location
+        accounts: AccountManager?, lifecycle: SessionLifecycle, storeLocation: DataStack.Location,
+        pipeline: ImagePipeline
     ) -> WidgetSnapshotWriter {
         let shared = storeLocation == .appGroup
         let writer = WidgetSnapshotWriter(
             fileURL: shared ? WidgetSnapshot.defaultFileURL() : nil,
-            reloader: shared ? WidgetCenterReloader() : NoWidgetReloads())
+            reloader: shared ? WidgetCenterReloader() : NoWidgetReloads(), pipeline: shared ? pipeline : nil)
         // Weakly: the lifecycle keeps the writer, whose observers keep these closures.
         writer.followLaunch { [weak lifecycle] in lifecycle?.gate ?? .launching }
         writer.followRejectedSwitches { [weak lifecycle] in

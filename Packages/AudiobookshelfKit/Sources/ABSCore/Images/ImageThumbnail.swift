@@ -8,6 +8,19 @@ import ImageIO
 /// snapshot, and the checks and the decode both use that snapshot, so a file replaced in between
 /// can't skip them.
 public enum ImageThumbnail {
+    /// Reads the first decodable cached copy. Retired copies may remain while another consumer
+    /// leases them, including a damaged copy that precedes its replacement.
+    public static func cachedCover(for locator: CoverLocator, in directory: URL, maxPixelSize: Int) -> CGImage? {
+        for url in CoverFileStore.cachedFiles(for: locator, in: directory) {
+            if let data = try? snapshot(of: url),
+                let image = try? decode(data, url: url, maxPixelSize: maxPixelSize)
+            {
+                return image
+            }
+        }
+        return nil
+    }
+
     /// The image in `url`, downsampled so its long side is at most `maxPixelSize`.
     ///
     /// - Throws: ``ImagePipelineError/tooLarge`` for a file over 4 MiB or a source over

@@ -156,8 +156,9 @@ final class AppEnvironment {
                 mediaLeases: mediaLeases)
         }
         self.library = library
-        let images = ImageServices(
-            accounts: accounts, sweepsRemovedConnections: dataStack?.resolvedLocation == .appGroup, covers: covers,
+        let images = Self.makeImageServices(
+            accounts: accounts, storeLocation: storeLocation,
+            sweepsRemovedConnections: dataStack?.resolvedLocation == .appGroup, covers: covers,
             downloadedCovers: downloads?.covers)
         let playback = AppPlayback.make(
             writer: localProgress, accounts: accounts, lifecycle: lifecycle, settings: settings,
@@ -186,7 +187,7 @@ final class AppEnvironment {
 
         // Widgets (#89).
         let widgetSnapshots = Self.makeWidgetSnapshotWriter(
-            accounts: accounts, lifecycle: lifecycle, storeLocation: storeLocation)
+            accounts: accounts, lifecycle: lifecycle, storeLocation: storeLocation, pipeline: images.pipeline)
         lifecycle.register(widgetSnapshots, stage: .connect)
         // The app's one player, across every account's session: its item and play state.
         widgetSnapshots.follow(playback.player)

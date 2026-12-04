@@ -1,6 +1,5 @@
 import ABSCore
 import ABSUI
-import ImageIO
 import SwiftUI
 import WidgetKit
 
@@ -62,17 +61,11 @@ struct ContinueListeningProvider: TimelineProvider {
     private static func cover(for locator: CoverLocator) -> CGImage? {
         let directory = CoverFileStore.defaultDirectory()
         for bucket in ImageWidthBucket.allCases {
-            guard let url = CoverFileStore.cachedFile(for: locator.with(bucket: bucket), in: directory),
-                let source = CGImageSourceCreateWithURL(
-                    url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
-            else { continue }
-            let options =
-                [
-                    kCGImageSourceThumbnailMaxPixelSize: 600,
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                ] as CFDictionary
-            if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) { return image }
+            if let image = ImageThumbnail.cachedCover(
+                for: locator.with(bucket: bucket), in: directory, maxPixelSize: 600)
+            {
+                return image
+            }
         }
         return nil
     }

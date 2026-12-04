@@ -138,6 +138,8 @@ actor ConnectionCredentials: TokenProvider {
     /// Legacy sessions get a candidate on load, but it is not exposed until a write succeeds.
     private var sessionInstanceID: UUID?
     private var persistedSessionInstanceID: UUID?
+    /// The pair that began this process's session, unchanged by refreshes.
+    private var sessionInitialTokens: AuthTokens?
     private var customHeaders: [String: String] = [:]
     private var isLoaded = false
     /// The session or its identity hasn't been written to the Keychain yet.
@@ -148,8 +150,8 @@ actor ConnectionCredentials: TokenProvider {
     /// The ``AccountManager`` call whose sign-in stored `session`, or 0 if it was read from the
     /// Keychain, so a sign-out can keep a session that a newer call stored.
     private var sessionOperation = 0
-    /// The refresh running for each pair, from whichever client started it.
-    private var refreshes: [AuthTokens: (id: Int, task: Task<Bool, any Error>)] = [:]
+    /// The refresh running for each pair and session, from whichever client started it.
+    private var refreshes: [TokenSnapshot: (id: Int, task: Task<Bool, any Error>)] = [:]
     private var nextRefreshID = 0
     /// Test hook: called whenever a refresh waits for one another client started, and whenever an
     /// expiry waits for a refresh of the rejected pair.
@@ -208,6 +210,7 @@ actor ConnectionCredentials: TokenProvider {
         session = new
         sessionInstanceID = identity
         persistedSessionInstanceID = identity
+        sessionInitialTokens = new.tokens
         customHeaders = headers
         isLoaded = true
         needsWrite = false
@@ -246,6 +249,7 @@ actor ConnectionCredentials: TokenProvider {
         session = nil
         sessionInstanceID = nil
         persistedSessionInstanceID = nil
+        sessionInitialTokens = nil
         customHeaders = [:]
         isLoaded = true
         needsWrite = false
@@ -280,12 +284,23 @@ actor ConnectionCredentials: TokenProvider {
         return session?.tokens
     }
 
+    func tokenSnapshot() async -> TokenSnapshot? {
+        tokens().map {
+            TokenSnapshot(tokens: $0, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens)
+        }
+    }
+
     func replaceTokens(expected: AuthTokens, with new: AuthTokens) -> Bool {
         guard let current = session, current.tokens == expected else { return false }
         session = StoredSession(tokens: new, openIDSession: current.openIDSession)
         needsWrite = true
         writeIfNeeded()
         return true
+    }
+
+    func replaceTokens(expected: TokenSnapshot, with new: AuthTokens) async -> Bool {
+        guard expected.sessionGeneration == generation else { return false }
+        return replaceTokens(expected: expected.tokens, with: new)
     }
 
     func expireSession(ifCurrent rejected: AuthTokens) async -> Bool {
@@ -295,22 +310,51 @@ actor ConnectionCredentials: TokenProvider {
         return true
     }
 
+    func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool {
+        guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
+        let deleteFailed = clearSession() != nil
+        let expiredGeneration = generation
+        await onExpire(connectionID, expiredGeneration, deleteFailed)
+        return true
+    }
+
     /// Waits for every refresh of `rejected`, from any client, then compares. The wait and the
     /// comparison run without a suspension between them, so a refresh can't start in between and
     /// be cut off from saving its pair.
     func expireSessionAfterRefreshes(ifCurrent rejected: AuthTokens) async -> Bool {
+        await expireSessionAfterRefreshes(
+            ifCurrent: TokenSnapshot(
+                tokens: rejected, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens))
+    }
+
+    func expireSessionAfterRefreshes(ifCurrent rejected: TokenSnapshot) async -> Bool {
         while let running = refreshes[rejected] {
             refreshJoinObserver?()
             _ = try? await running.task.value
         }
-        return await expireSession(ifCurrent: rejected)
+        // Compare and clear without suspending after the last flight check.
+        guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
+        let deleteFailed = clearSession() != nil
+        let expiredGeneration = generation
+        await onExpire(connectionID, expiredGeneration, deleteFailed)
+        return true
     }
 
     @discardableResult
     func refreshTokens(_ tokens: AuthTokens, using refresh: @escaping @Sendable () async throws -> Void) async throws
         -> Bool
     {
-        if let running = refreshes[tokens] {
+        try await refreshTokens(
+            TokenSnapshot(tokens: tokens, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens),
+            using: refresh)
+    }
+
+    @discardableResult
+    func refreshTokens(
+        _ snapshot: TokenSnapshot, using refresh: @escaping @Sendable () async throws -> Void
+    ) async throws -> Bool {
+        guard snapshot.sessionGeneration == generation else { return false }
+        if let running = refreshes[snapshot] {
             refreshJoinObserver?()
             return try await running.task.value
         }
@@ -318,14 +362,15 @@ actor ConnectionCredentials: TokenProvider {
         let id = nextRefreshID
         let task = Task {
             // Unregistered before it finishes, as in `APIClient`, so nothing joins it once done.
-            defer { if refreshes[tokens]?.id == id { refreshes[tokens] = nil } }
+            defer { if refreshes[snapshot]?.id == id { refreshes[snapshot] = nil } }
             // Another sign-in or refresh replaced the pair while this waited for the actor: its
             // refresh token may have rotated, so don't send it. The caller reads the stored pair.
-            if let stored = try? load().session, stored.tokens != tokens { return false }
+            guard snapshot.sessionGeneration == generation else { return false }
+            if let stored = try? load().session, stored.tokens != snapshot.tokens { return false }
             try await refresh()
             return true
         }
-        refreshes[tokens] = (id, task)
+        refreshes[snapshot] = (id, task)
         return try await task.value
     }
 
@@ -336,6 +381,7 @@ actor ConnectionCredentials: TokenProvider {
         session = nil
         sessionInstanceID = nil
         persistedSessionInstanceID = nil
+        sessionInitialTokens = nil
         generation += 1
         sessionOperation = 0
         needsWrite = true
@@ -351,6 +397,7 @@ actor ConnectionCredentials: TokenProvider {
             persistedSessionInstanceID = stored.sessionInstanceID
             sessionInstanceID = session == nil ? nil : stored.sessionInstanceID ?? UUID()
             needsWrite = sessionInstanceID != persistedSessionInstanceID
+            sessionInitialTokens = session?.tokens
         }
         customHeaders = stored.customHeaders
         isLoaded = true
