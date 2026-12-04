@@ -24,6 +24,8 @@ public protocol WidgetTimelineReloading: AnyObject {
 ///   connection does (``followRejectedSwitches(of:)``), since then no session starts or ends,
 ///   and when its connection's credentials expire while it isn't the running session's
 ///   (``connectionExpired(_:)``), or its running session ends as a switch after they did.
+/// - A failed publication retries five times with backoff, retaining the latest snapshot;
+///   a later update can start another retry sequence after that.
 /// - It ignores snapshots for any connection but the running session's, so a tick from the
 ///   ending session can't write the snapshot back after a sign-out cleared it.
 @MainActor
@@ -33,6 +35,27 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     /// Where the snapshot goes; `nil` when nothing is written.
     public let fileURL: URL?
     public let reloader: any WidgetTimelineReloading
+    private let pipeline: ImagePipeline?
+    private var coverTask: Task<Void, Never>?
+    private var preparingCover: ImageKey?
+    private var preparedCover: (key: ImageKey, url: URL, stamp: CoverFileStamp?)?
+    private struct CoverFileStamp: Equatable {
+        let modified: Date
+        let size: Int
+
+        init?(_ url: URL) {
+            var url = url
+            url.removeAllCachedResourceValues()
+            guard
+                let values = try? url.resourceValues(forKeys: [
+                    .isRegularFileKey, .contentModificationDateKey, .fileSizeKey,
+                ]),
+                values.isRegularFile == true, let modified = values.contentModificationDate, let size = values.fileSize
+            else { return nil }
+            self.modified = modified
+            self.size = size
+        }
+    }
     private let now: () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// The running session's connection; `nil` when none runs.
@@ -45,7 +68,11 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     private var lastWrite: Date?
     /// A throttled position, written when ``minimumInterval`` has passed.
     private var pending: WidgetSnapshot?
+    private var pendingCoverKey: ImageKey?
     private var trailing: Task<Void, Never>?
+    /// The latest snapshot whose immediate publication failed.
+    private var publicationPending: (snapshot: WidgetSnapshot, coverKey: ImageKey?)?
+    private var publicationRetry: Task<Void, Never>?
     private var following: Task<Void, Never>?
     private var removals: Task<Void, Never>?
     private var launch: Task<Void, Never>?
@@ -54,58 +81,85 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     /// - Parameter fileURL: Where the snapshot goes (``WidgetSnapshot/defaultFileURL(appGroup:isAppGroupAvailable:)``);
     ///   `nil` without an App Group, when nothing is written but the session is still followed.
     /// - Parameters:
+    ///   - pipeline: The shared cover cache; `nil` when no widget cover is written.
     ///   - now: The clock the interval is measured with.
     ///   - sleep: Waits the given seconds before a throttled position is written; tests resume
     ///     it by hand.
     public init(
-        fileURL: URL?, reloader: any WidgetTimelineReloading, minimumInterval: TimeInterval = 300,
+        fileURL: URL?, reloader: any WidgetTimelineReloading, pipeline: ImagePipeline? = nil,
+        minimumInterval: TimeInterval = 300,
         now: @escaping () -> Date = Date.init,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) {
         self.fileURL = fileURL
         self.reloader = reloader
+        self.pipeline = pipeline
         self.minimumInterval = minimumInterval
         self.now = now
         self.sleep = sleep
         written = fileURL.flatMap(WidgetSnapshot.read(from:))
+        if let cover = written?.cover { setExemption(cover) }
     }
 
     isolated deinit {
         following?.cancel()
+        coverTask?.cancel()
         removals?.cancel()
         launch?.cancel()
         rejectedSwitches?.cancel()
         trailing?.cancel()
+        publicationRetry?.cancel()
     }
 
     /// Records the current item's snapshot, subject to the rules above. `nil` (no item, as after
-    /// the player closes) keeps the last one, so the widget still offers it.
-    public func update(_ snapshot: WidgetSnapshot?) {
+    /// the player closes) keeps the last one, so the widget still offers it. Pass the original
+    /// cover key, including any external URL, to prepare the file named by the snapshot locator.
+    public func update(_ snapshot: WidgetSnapshot?, coverKey: ImageKey? = nil) {
         guard let snapshot, snapshot.serverID == connectionID else { return }
         guard snapshot != written else {
             // Back where it was written: a throttled position mustn't overwrite it later.
             cancelTrailingWrite()
+            cancelPublicationRetry()
+            prepareCover(coverKey)
+            return
+        }
+        if publicationPending != nil {
+            if publicationRetry != nil {
+                // Keep the latest state without retrying on every playback tick.
+                publicationPending = (snapshot, coverKey)
+            } else {
+                // A new observation can restart recovery after the bounded retries ended.
+                publish(snapshot, coverKey: coverKey)
+            }
             return
         }
         if let written, let lastWrite, Self.positionOnly(written, snapshot) {
             let wait = minimumInterval - now().timeIntervalSince(lastWrite)
             if wait > 0 {
                 pending = snapshot
+                pendingCoverKey = coverKey
+                prepareCover(coverKey)
                 if trailing == nil { scheduleTrailingWrite(after: wait) }
                 return
             }
         }
-        write(snapshot)
+        publish(snapshot, coverKey: coverKey)
     }
 
     /// Deletes the snapshot, so the widget shows its empty state.
     public func clear() {
+        coverTask?.cancel()
+        coverTask = nil
+        preparingCover = nil
+        preparedCover = nil
         if let fileURL {
             try? FileManager.default.removeItem(at: fileURL)
         }
         written = nil
+        setExemptions([])
         lastWrite = nil
         cancelTrailingWrite()
+        cancelPublicationRetry()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
     }
 
@@ -116,7 +170,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         following = Task { [weak self] in
             for await snapshot in Observations({ @MainActor in player.widgetSnapshot }) {
                 guard !Task.isCancelled, let self else { return }
-                self.update(snapshot)
+                self.update(snapshot, coverKey: player.coverKey)
             }
         }
     }
@@ -201,8 +255,13 @@ public final class WidgetSnapshotWriter: SessionParticipant {
     /// isn't suspended before the trailing write (a seek while paused, then leaving the app).
     /// Nothing is pending after ``sessionWillEnd(_:)``, so a late flush writes nothing.
     public func flush() async {
+        if let publicationPending, publicationPending.snapshot.serverID == connectionID {
+            publish(publicationPending.snapshot, coverKey: publicationPending.coverKey)
+            return
+        }
         guard let pending, pending.serverID == connectionID else { return }
-        write(pending)
+        let key = pendingCoverKey
+        publish(pending, coverKey: key)
     }
 
     public func sessionWillEnd(_ reason: SessionEndReason) async {
@@ -210,6 +269,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         connectionID = nil
         runningSessionExpired = false
         cancelTrailingWrite()
+        cancelPublicationRetry()
         switch reason {
         case .signOut, .removed, .expired: clear()
         // Its credentials expired while the switch began: it's signed out now.
@@ -219,20 +279,129 @@ public final class WidgetSnapshotWriter: SessionParticipant {
 
     // MARK: - Writing
 
-    private func write(_ snapshot: WidgetSnapshot) {
+    private func publish(_ snapshot: WidgetSnapshot, coverKey: ImageKey?) {
+        if write(snapshot) {
+            prepareCover(coverKey)
+        } else {
+            // A stale position must not overwrite a failed item transition.
+            cancelTrailingWrite()
+            publicationPending = (snapshot, coverKey)
+            if publicationRetry == nil { schedulePublicationRetry() }
+        }
+    }
+
+    /// Retry a bounded number of times without requiring a new player observation.
+    private func schedulePublicationRetry() {
+        let sleep = self.sleep
+        publicationRetry = Task { [weak self] in
+            var delay: TimeInterval = 30
+            for _ in 0..<5 {
+                do {
+                    try await sleep(delay)
+                } catch {
+                    if !Task.isCancelled { self?.publicationRetry = nil }
+                    return
+                }
+                guard !Task.isCancelled, let self, let pending = self.publicationPending,
+                    pending.snapshot.serverID == self.connectionID
+                else { return }
+                if self.write(pending.snapshot) {
+                    self.prepareCover(pending.coverKey)
+                    return
+                }
+                delay = min(delay * 2, 300)
+            }
+            self?.publicationRetry = nil
+        }
+    }
+
+    private func cancelPublicationRetry() {
+        publicationRetry?.cancel()
+        publicationRetry = nil
+        publicationPending = nil
+    }
+
+    private func write(_ snapshot: WidgetSnapshot) -> Bool {
+        // Keep both covers protected until the new snapshot is on disk. A failed write keeps
+        // the old exemption; eviction and exemption changes are serialized by the store.
+        let oldCover = written?.cover
+        setExemptions(Set([oldCover, snapshot.cover].compactMap { $0 }))
         if let fileURL {
             do {
                 try snapshot.write(to: fileURL)
             } catch {
+                setExemptions(Set(oldCover.map { [$0] } ?? []))
                 let reason = Log.redact(String(describing: error))
                 Log.data.error("The widget snapshot couldn't be written: \(reason, privacy: .public)")
-                return
+                return false
             }
         }
+        setExemption(snapshot.cover)
         written = snapshot
         lastWrite = now()
         cancelTrailingWrite()
+        cancelPublicationRetry()
         reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
+        return true
+    }
+
+    private func setExemption(_ locator: CoverLocator?) {
+        setExemptions(Set(locator.map { [$0] } ?? []))
+    }
+
+    private func setExemptions(_ locators: Set<CoverLocator>) {
+        guard let pipeline, fileURL != nil else { return }
+        pipeline.exemptLocatorsFromEviction(locators)
+    }
+
+    /// The locator omits external URLs, so use the player's full key for the fetch (#729).
+    /// Reload once the file is ready without holding up snapshot and play-state updates. Failures
+    /// retry with backoff even while paused. After success, an OS purge is unobservable here:
+    /// the next player update detects it, but a paused item without updates cannot.
+    private func prepareCover(_ key: ImageKey?) {
+        guard let pipeline, fileURL != nil else { return }
+        if key == nil, written?.cover != nil,
+            preparingCover.map(CoverLocator.init) == written?.cover
+                || preparedCover.map({ CoverLocator($0.key) }) == written?.cover
+        {
+            return
+        }
+        let key = key?.with(bucket: .small)
+        guard let key, written?.cover == CoverLocator(key) else {
+            coverTask?.cancel()
+            coverTask = nil
+            preparingCover = nil
+            preparedCover = nil
+            return
+        }
+        guard key != preparingCover else { return }
+        if let preparedCover, preparedCover.key == key,
+            let stamp = preparedCover.stamp, stamp == CoverFileStamp(preparedCover.url)
+        {
+            return
+        }
+        coverTask?.cancel()
+        preparingCover = key
+        preparedCover = nil
+        let sleep = self.sleep
+        coverTask = Task { [weak self] in
+            // At most one attempt per five minutes after the initial exponential backoff.
+            var delay: TimeInterval = 30
+            while !Task.isCancelled {
+                let url = try? await pipeline.ensureCoverFile(for: key)
+                guard !Task.isCancelled, self?.written?.cover == CoverLocator(key) else { return }
+                if let url {
+                    guard let self else { return }
+                    self.coverTask = nil
+                    self.preparingCover = nil
+                    self.preparedCover = (key, url, CoverFileStamp(url))
+                    self.reloader.reloadTimelines(ofKind: WidgetSnapshot.continueListeningKind)
+                    return
+                }
+                do { try await sleep(delay) } catch { return }
+                delay = min(delay * 2, 300)
+            }
+        }
     }
 
     private func scheduleTrailingWrite(after wait: TimeInterval) {
@@ -241,7 +410,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
             do { try await sleep(wait) } catch { return }
             guard !Task.isCancelled, let self else { return }
             self.trailing = nil
-            if let pending = self.pending { self.update(pending) }
+            if let pending = self.pending { self.update(pending, coverKey: self.pendingCoverKey) }
         }
     }
 
@@ -249,6 +418,7 @@ public final class WidgetSnapshotWriter: SessionParticipant {
         trailing?.cancel()
         trailing = nil
         pending = nil
+        pendingCoverKey = nil
     }
 
     /// Whether `new` differs from `old` only in its position.
