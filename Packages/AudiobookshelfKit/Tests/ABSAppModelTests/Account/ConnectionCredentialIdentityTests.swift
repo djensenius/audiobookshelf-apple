@@ -1,0 +1,501 @@
+import ABSAPI
+import ABSCore
+import Foundation
+import Security
+import Synchronization
+import Testing
+
+@testable import ABSAppModel
+
+/// Records successful storage mutations, and can hold a write before it commits. The blocking
+/// gate models Keychain IPC on ConnectionCredentials' dedicated serial executor, not the pool.
+private final class IdentityKeychain: KeychainStoring {
+    let backing = InMemoryKeychain()
+    private let mutations = Mutex<[Data?]>([])
+    private let nextWrite = Mutex<StubGate?>(nil)
+
+    var writes: [Data?] { mutations.withLock { $0 } }
+
+    func holdNextWrite() -> StubGate {
+        let gate = StubGate()
+        nextWrite.withLock { $0 = gate }
+        return gate
+    }
+
+    func data(for item: KeychainItem) throws(KeychainError) -> Data? {
+        try backing.data(for: item)
+    }
+
+    func add(_ data: Data, for item: KeychainItem, accessibility: KeychainAccessibility) throws(KeychainError) -> Bool {
+        let added = try backing.add(data, for: item, accessibility: accessibility)
+        if added { mutations.withLock { $0.append(data) } }
+        return added
+    }
+
+    func set(_ data: Data, for item: KeychainItem, accessibility: KeychainAccessibility) throws(KeychainError) {
+        let gate = nextWrite.withLock { gate in
+            defer { gate = nil }
+            return gate
+        }
+        if let gate {
+            let opened = DispatchSemaphore(value: 0)
+            gate.hold { opened.signal() }
+            if opened.wait(timeout: .now() + 20) == .timedOut {
+                Issue.record("A held credential write wasn't released")
+            }
+        }
+        try backing.set(data, for: item, accessibility: accessibility)
+        mutations.withLock { $0.append(data) }
+    }
+
+    func delete(_ item: KeychainItem) throws(KeychainError) {
+        try backing.delete(item)
+        mutations.withLock { $0.append(nil) }
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct ConnectionCredentialIdentityTests {
+    private struct Envelope: Decodable {
+        let session: StoredSession?
+        let customHeaders: [String: String]
+        let sessionInstanceID: UUID?
+    }
+
+    private let first = AuthTokens(accessToken: "access-1", refreshToken: "refresh-1")
+    private let second = AuthTokens(accessToken: "access-2", refreshToken: "refresh-2")
+    private let headers = ["X-Proxy": "old"]
+
+    private func provider(_ keychain: IdentityKeychain, _ id: UUID) -> ConnectionCredentials {
+        ConnectionCredentials(connectionID: id, vault: CredentialVault(keychain: keychain)) { _, _, _ in
+            Issue.record("Storage identity must not expire a session")
+        }
+    }
+
+    private func stored(_ keychain: IdentityKeychain, _ id: UUID) throws -> Envelope {
+        let data = try #require(try keychain.backing.data(for: CredentialVault.item(id)))
+        return try JSONDecoder().decode(Envelope.self, from: data)
+    }
+
+    /// Old envelopes, including ones whose optional identity field is not usable.
+    private func seed(_ keychain: IdentityKeychain, _ id: UUID, identityJSON: String?) throws {
+        let identity = identityJSON.map { #","sessionInstanceID":\#($0)"# } ?? ""
+        let json =
+            #"{"session":{"accessToken":"access-1","refreshToken":"refresh-1"},"customHeaders":{"X-Proxy":"old"}\#(identity)}"#
+        try keychain.backing.set(
+            Data(json.utf8), for: CredentialVault.item(id), accessibility: .afterFirstUnlock)
+    }
+
+    @Test func identicalSignInsHaveDistinctPersistedIdentities() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let credentials = provider(keychain, id)
+        let cookies = try #require(OpenIDSessionCookies(authMethod: "openid-mobile", idToken: "id-token"))
+        let session = StoredSession(tokens: first, openIDSession: cookies)
+        _ = try await credentials.signIn(session, customHeaders: headers)
+        let original = try #require(try await credentials.loadIdentifiedSession().sessionInstanceID)
+        _ = try await credentials.signIn(session, customHeaders: headers)
+        let replacement = try #require(try await credentials.loadIdentifiedSession().sessionInstanceID)
+
+        #expect(original != replacement)
+        #expect(keychain.writes.count == 2)
+        for (data, identity) in zip(keychain.writes, [original, replacement]) {
+            let envelope = try JSONDecoder().decode(Envelope.self, from: #require(data))
+            #expect(envelope.session == session && envelope.customHeaders == headers)
+            #expect(envelope.sessionInstanceID == identity)
+        }
+        let relaunched = try await provider(keychain, id).loadIdentifiedSession()
+        #expect(relaunched.session == session && relaunched.sessionInstanceID == replacement)
+        #expect(keychain.writes.count == 2)
+        #expect(keychain.backing.accessibility(of: CredentialVault.item(id)) == .afterFirstUnlock)
+    }
+
+    @Test(arguments: [nil, "null", #""not-a-uuid""#, "42", "{}", "[]", "true"] as [String?])
+    func legacyOrMalformedIdentityMigratesWithoutLosingCredentials(identityJSON: String?) async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: identityJSON)
+        let credentials = provider(keychain, id)
+        let loaded = try await credentials.loadIdentifiedSession()
+        let identity = try #require(loaded.sessionInstanceID)
+
+        #expect(loaded.session?.tokens == first)
+        #expect(try await credentials.load().customHeaders == headers)
+        #expect(try await credentials.loadSession().generation == 0)
+        #expect(try await !credentials.loadSession().storedBySignIn)
+        #expect(keychain.writes.count == 1)
+        let envelope = try stored(keychain, id)
+        #expect(envelope.session == loaded.session && envelope.customHeaders == headers)
+        #expect(envelope.sessionInstanceID == identity)
+        #expect(try await provider(keychain, id).loadIdentifiedSession().sessionInstanceID == identity)
+        #expect(keychain.writes.count == 1)
+    }
+
+    @Test func legacyOpenIDCookiesSurviveMigrationAndReconstruction() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let legacy = #"""
+            {
+                "session": {
+                    "accessToken": "access-1",
+                    "refreshToken": "refresh-1",
+                    "openIDSession": {"authMethod": "openid-mobile", "idToken": "legacy-id-token"}
+                },
+                "customHeaders": {"X-Proxy": "old"}
+            }
+            """#
+        try keychain.backing.set(
+            Data(legacy.utf8), for: CredentialVault.item(id), accessibility: .afterFirstUnlock)
+        #expect(try stored(keychain, id).sessionInstanceID == nil)
+        let cookies = try #require(OpenIDSessionCookies(authMethod: "openid-mobile", idToken: "legacy-id-token"))
+        let expected = StoredSession(tokens: first, openIDSession: cookies)
+
+        let migrated = try await provider(keychain, id).loadIdentifiedSession()
+        let identity = try #require(migrated.sessionInstanceID)
+        #expect(migrated.session == expected)
+        let envelope = try stored(keychain, id)
+        #expect(envelope.session == expected && envelope.customHeaders == headers)
+        #expect(envelope.sessionInstanceID == identity)
+        let reconstructed = try await provider(keychain, id).loadIdentifiedSession()
+        #expect(reconstructed.session == expected && reconstructed.sessionInstanceID == identity)
+        #expect(keychain.writes.count == 1)
+    }
+
+    @Test func failedMigrationKeepsCredentialsAndRetriesWithoutPublishingIdentity() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: nil)
+        let originalData = try keychain.backing.data(for: CredentialVault.item(id))
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        let credentials = provider(keychain, id)
+        let loaded = try await credentials.loadIdentifiedSession()
+
+        #expect(loaded.session?.tokens == first && loaded.sessionInstanceID == nil)
+        #expect(await credentials.tokens() == first)
+        #expect(try await credentials.load().customHeaders == headers)
+        #expect(try keychain.backing.data(for: CredentialVault.item(id)) == originalData)
+        #expect(keychain.writes.isEmpty)
+        let failedRelaunch = try await provider(keychain, id).loadIdentifiedSession()
+        #expect(failedRelaunch.session?.tokens == first && failedRelaunch.sessionInstanceID == nil)
+
+        keychain.backing.failWrites(with: nil)
+        let identity = try #require(try await credentials.loadIdentifiedSession().sessionInstanceID)
+        #expect(try stored(keychain, id).sessionInstanceID == identity)
+        #expect(try await provider(keychain, id).loadIdentifiedSession().sessionInstanceID == identity)
+        #expect(keychain.writes.count == 1)
+    }
+
+    @Test func refreshCanPersistAPendingMigrationTogetherWithRotatedTokens() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: nil)
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        let credentials = provider(keychain, id)
+        _ = try await credentials.load()
+        #expect(await credentials.replaceTokens(expected: first, with: second))
+        let pending = try await credentials.loadIdentifiedSession()
+        #expect(pending.session?.tokens == second && pending.sessionInstanceID == nil)
+        #expect(try stored(keychain, id).session?.tokens == first)
+
+        keychain.backing.failWrites(with: nil)
+        let saved = try await credentials.loadIdentifiedSession()
+        let identity = try #require(saved.sessionInstanceID)
+        let envelope = try stored(keychain, id)
+        #expect(envelope.session?.tokens == second && envelope.sessionInstanceID == identity)
+        #expect(envelope.customHeaders == headers && keychain.writes.count == 1)
+        let relaunched = try await provider(keychain, id).loadIdentifiedSession()
+        #expect(relaunched.session == saved.session && relaunched.sessionInstanceID == identity)
+    }
+
+    @Test func failedSignInPreservesTheEntirePreviousEnvelope() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let credentials = provider(keychain, id)
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        let before = try await credentials.loadIdentifiedSession()
+        let originalData = try keychain.backing.data(for: CredentialVault.item(id))
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+
+        await #expect(throws: KeychainError.self) {
+            try await credentials.signIn(
+                StoredSession(tokens: second, openIDSession: nil), customHeaders: ["New": "yes"])
+        }
+        let after = try await credentials.loadIdentifiedSession()
+        #expect(after.session == before.session && after.sessionInstanceID == before.sessionInstanceID)
+        #expect(try keychain.backing.data(for: CredentialVault.item(id)) == originalData)
+        #expect(keychain.writes.count == 1)
+        #expect(try await provider(keychain, id).loadIdentifiedSession().sessionInstanceID == before.sessionInstanceID)
+    }
+
+    @Test func failedRefreshWriteKeepsIdentityAndRetriesTheRotatedPair() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let credentials = provider(keychain, id)
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        let identity = try #require(try await credentials.loadIdentifiedSession().sessionInstanceID)
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        #expect(await credentials.replaceTokens(expected: first, with: second))
+        let pending = try await credentials.loadIdentifiedSession()
+        #expect(pending.session?.tokens == second && pending.sessionInstanceID == identity)
+        let old = try stored(keychain, id)
+        #expect(old.session?.tokens == first && old.sessionInstanceID == identity)
+        #expect(keychain.writes.count == 1)
+
+        keychain.backing.failWrites(with: nil)
+        _ = try await credentials.load()
+        let relaunched = try await provider(keychain, id).loadIdentifiedSession()
+        #expect(relaunched.session?.tokens == second && relaunched.sessionInstanceID == identity)
+        #expect(keychain.writes.count == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func legacyMigrationKeepsRefreshAndExpiryBoundToTheirSession(migrationWriteFails: Bool) async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: nil)
+        let expiries = Mutex(0)
+        let credentials = ConnectionCredentials(connectionID: id, vault: CredentialVault(keychain: keychain)) {
+            _, _, deleteFailed in
+            #expect(!deleteFailed)
+            expiries.withLock { $0 += 1 }
+        }
+        if migrationWriteFails { keychain.backing.failWrites(with: errSecInteractionNotAllowed) }
+        let old = try #require(await credentials.tokenSnapshot())
+        let original = try await credentials.loadIdentifiedSession()
+        #expect(old.tokens == first && old.sessionInitialTokens == first)
+        #expect((original.sessionInstanceID == nil) == migrationWriteFails)
+
+        // A failed identical-token sign-in must leave the old snapshot usable, even when its
+        // identity migration is also pending. Neither headers nor credentials may be replaced.
+        let beforeFailedSignIn = try keychain.backing.data(for: CredentialVault.item(id))
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        await #expect(throws: KeychainError.self) {
+            try await credentials.signIn(
+                StoredSession(tokens: first, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
+        }
+        #expect(await credentials.tokenSnapshot() == old)
+        #expect(try await credentials.loadIdentifiedSession().sessionInstanceID == original.sessionInstanceID)
+        #expect(try keychain.backing.data(for: CredentialVault.item(id)) == beforeFailedSignIn)
+
+        let refreshGate = StubGate()
+        defer { refreshGate.open() }
+        let refreshing = Task {
+            try await credentials.refreshTokens(old) {
+                await refreshGate.pass()
+                #expect(await !credentials.replaceTokens(expected: old, with: second))
+            }
+        }
+        await refreshGate.arrived()
+        let expiryJoined = StubGate()
+        await credentials.observeRefreshJoins { expiryJoined.reach() }
+        let expiring = Task { await credentials.expireSessionAfterRefreshes(ifCurrent: old) }
+        await expiryJoined.arrived()
+
+        keychain.backing.failWrites(with: nil)
+        let migrated = try await credentials.loadIdentifiedSession()
+        let migratedIdentity = try #require(migrated.sessionInstanceID)
+        #expect(migrated.session?.tokens == first)
+        #expect(await credentials.tokenSnapshot() == old)
+        #expect(try stored(keychain, id).sessionInstanceID == migratedIdentity)
+        // Publishing a successfully migrated identity must not split an existing refresh.
+        let refreshJoined = StubGate()
+        await credentials.observeRefreshJoins { refreshJoined.reach() }
+        let joining = Task {
+            let snapshot = try #require(await credentials.tokenSnapshot())
+            return try await credentials.refreshTokens(snapshot) { Issue.record("Migration split a refresh") }
+        }
+        await refreshJoined.arrived()
+
+        _ = try await credentials.signIn(
+            StoredSession(tokens: first, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
+        let replacement = try #require(await credentials.tokenSnapshot())
+        let replacementIdentity = try #require(try await credentials.loadIdentifiedSession().sessionInstanceID)
+        #expect(replacement.tokens == old.tokens && replacement != old)
+        #expect(replacementIdentity != migratedIdentity)
+        #expect(await !credentials.replaceTokens(expected: old, with: second))
+        #expect(await !credentials.expireSession(ifCurrent: old))
+        #expect(try await !credentials.refreshTokens(old) { Issue.record("Stale refresh ran") })
+        refreshGate.open()
+        #expect(try await refreshing.value)
+        #expect(try await joining.value)
+        #expect(await !expiring.value)
+        #expect(expiries.withLock { $0 } == 0)
+        let kept = try stored(keychain, id)
+        #expect(kept.session?.tokens == first && kept.sessionInstanceID == replacementIdentity)
+        #expect(kept.customHeaders == ["X-Proxy": "new"])
+
+        // A rotated pair whose write fails remains usable with the replacement's snapshot
+        // generation and durable identity. Retrying persistence must not create another session.
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        #expect(await credentials.replaceTokens(expected: replacement, with: second))
+        let pending = try #require(await credentials.tokenSnapshot())
+        #expect(pending.tokens == second && pending.sessionInitialTokens == first)
+        #expect(pending.sessionGeneration == replacement.sessionGeneration)
+        #expect(try await credentials.loadIdentifiedSession().sessionInstanceID == replacementIdentity)
+        #expect(try stored(keychain, id).session?.tokens == first)
+        #expect(await !credentials.expireSession(ifCurrent: replacement))
+        keychain.backing.failWrites(with: nil)
+        let saved = try await credentials.loadIdentifiedSession()
+        #expect(saved.session?.tokens == second && saved.sessionInstanceID == replacementIdentity)
+        #expect(await credentials.tokenSnapshot() == pending)
+        let reconstructed = try await provider(keychain, id).loadIdentifiedSession()
+        #expect(reconstructed.session == saved.session && reconstructed.sessionInstanceID == replacementIdentity)
+
+        // Stale rejection was harmless, but a rejection of the actual current pair still ends
+        // the session and removes its durable identity.
+        #expect(await credentials.expireSessionAfterRefreshes(ifCurrent: pending))
+        #expect(expiries.withLock { $0 } == 1)
+        #expect(await credentials.tokenSnapshot() == nil)
+        let ended = try await credentials.loadIdentifiedSession()
+        #expect(ended.session == nil && ended.sessionInstanceID == nil)
+        let cleared = try stored(keychain, id)
+        #expect(cleared.session == nil && cleared.sessionInstanceID == nil)
+        #expect(cleared.customHeaders == ["X-Proxy": "new"])
+    }
+
+    @Test(arguments: [false, true])
+    func storageBeforeCommitAndSessionReadsAfterCommitStayConsistent(signingIn: Bool) async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let credentials = provider(keychain, id)
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        let original = try await credentials.loadIdentifiedSession()
+        let gate = keychain.holdNextWrite()
+        defer { gate.open() }
+        let writing = Task {
+            if signingIn {
+                _ = try await credentials.signIn(
+                    StoredSession(tokens: second, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
+            } else {
+                #expect(await credentials.replaceTokens(expected: first, with: second))
+            }
+        }
+        await gate.arrived()
+        let during = try stored(keychain, id)
+        #expect(during.session == original.session && during.sessionInstanceID == original.sessionInstanceID)
+        #expect(during.customHeaders == headers && keychain.writes.count == 1)
+        gate.open()
+        // Awaiting the writer establishes the read's ordering. A signal before an actor call
+        // would not prove the call was queued, so this test makes no mailbox-ordering claim.
+        try await writing.value
+        let observed = try await credentials.loadIdentifiedSession()
+        let committed = try stored(keychain, id)
+        #expect(observed.session?.tokens == second && observed.session == committed.session)
+        #expect(observed.sessionInstanceID != nil && observed.sessionInstanceID == committed.sessionInstanceID)
+        #expect((observed.sessionInstanceID != original.sessionInstanceID) == signingIn)
+        #expect(committed.customHeaders == (signingIn ? ["X-Proxy": "new"] : headers))
+        #expect(keychain.writes.count == 2)
+    }
+
+    @Test func signInAfterMigrationReplacesItsIdentityAndCredentials() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: nil)
+        let credentials = provider(keychain, id)
+        let gate = keychain.holdNextWrite()
+        defer { gate.open() }
+        let migrating = Task { try await credentials.loadIdentifiedSession() }
+        await gate.arrived()
+        #expect(try stored(keychain, id).sessionInstanceID == nil)
+        gate.open()
+        let migrated = try await migrating.value
+        // Complete migration before submitting sign-in; do not infer actor submission order
+        // from work a different task performs before its actor call.
+        _ = try await credentials.signIn(
+            StoredSession(tokens: second, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
+        let current = try await credentials.loadIdentifiedSession()
+        let committed = try stored(keychain, id)
+        #expect(migrated.session?.tokens == first && migrated.sessionInstanceID != nil)
+        #expect(current.session?.tokens == second && current.sessionInstanceID != nil)
+        #expect(current.sessionInstanceID != migrated.sessionInstanceID)
+        #expect(committed.session == current.session && committed.sessionInstanceID == current.sessionInstanceID)
+        #expect(committed.customHeaders == ["X-Proxy": "new"] && keychain.writes.count == 2)
+        let migrationWrite = try JSONDecoder().decode(Envelope.self, from: #require(keychain.writes.first ?? nil))
+        #expect(
+            migrationWrite.session == migrated.session && migrationWrite.sessionInstanceID == migrated.sessionInstanceID
+        )
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func readOrSignInStartsWhileMigrationWriteIsHeld(signingIn: Bool) async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: nil)
+        let credentials = provider(keychain, id)
+        let gate = keychain.holdNextWrite()
+        defer { gate.open() }
+        let migrating = Task { try await credentials.loadIdentifiedSession() }
+        await gate.arrived()
+
+        let started = Mutex(false)
+        // Both this test and the closure run on MainActor, so immediate runs synchronously
+        // until its first suspension: the sign-in or read's hop to the blocked credential
+        // actor. The flag only checks that the closure entered: a completion flag here could
+        // not independently prove noncompletion, since the continuation also needs MainActor.
+        // Check held raw storage and eventual credential results, not mailbox submission order.
+        let overlapping = Task.immediate { @MainActor in
+            started.withLock { $0 = true }
+            if signingIn {
+                _ = try await credentials.signIn(
+                    StoredSession(tokens: second, openIDSession: nil), customHeaders: ["X-Proxy": "new"])
+            }
+            let loaded = try await credentials.loadIdentifiedSession()
+            return loaded
+        }
+        #expect(started.withLock { $0 })
+        let held = try stored(keychain, id)
+        #expect(held.session?.tokens == first && held.sessionInstanceID == nil)
+        #expect(keychain.writes.isEmpty)
+
+        gate.open()
+        let migrated = try await migrating.value
+        let observed = try await overlapping.value
+        let identity = try #require(migrated.sessionInstanceID)
+        #expect(migrated.session?.tokens == first)
+        #expect(observed.session?.tokens == (signingIn ? second : first))
+        #expect(observed.sessionInstanceID != nil)
+        #expect((observed.sessionInstanceID != identity) == signingIn)
+        let committed = try stored(keychain, id)
+        #expect(committed.session == observed.session && committed.sessionInstanceID == observed.sessionInstanceID)
+        #expect(committed.customHeaders == (signingIn ? ["X-Proxy": "new"] : headers))
+        #expect(keychain.writes.count == (signingIn ? 2 : 1))
+    }
+
+    @Test(arguments: [false, true])
+    func expiryAndRemovalClearThePersistedIdentity(removing: Bool) async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let credentials = ConnectionCredentials(connectionID: id, vault: CredentialVault(keychain: keychain)) {
+            _, _, _ in
+        }
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        if removing {
+            _ = try await credentials.removeAll()
+            #expect(try keychain.backing.data(for: CredentialVault.item(id)) == nil)
+        } else {
+            #expect(await credentials.expireSession(ifCurrent: first))
+            let cleared = try stored(keychain, id)
+            #expect(cleared.session == nil && cleared.sessionInstanceID == nil && cleared.customHeaders == headers)
+        }
+        let ended = try await credentials.loadIdentifiedSession()
+        #expect(ended.session == nil && ended.sessionInstanceID == nil)
+        #expect(try await provider(keychain, id).loadIdentifiedSession().sessionInstanceID == nil)
+        #expect(keychain.writes.count == 2)
+    }
+
+    @Test func signOutDoesNotExposeIdentityEvenWhenItsWriteFails() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let credentials = provider(keychain, id)
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        #expect(await credentials.signOut()?.deleteError != nil)
+        let ended = try await credentials.loadIdentifiedSession()
+        #expect(ended.session == nil && ended.sessionInstanceID == nil)
+        #expect(try stored(keychain, id).sessionInstanceID != nil)
+        keychain.backing.failWrites(with: nil)
+        _ = try await credentials.load()
+        let cleared = try stored(keychain, id)
+        #expect(cleared.session == nil && cleared.sessionInstanceID == nil && cleared.customHeaders == headers)
+        #expect(try await provider(keychain, id).loadIdentifiedSession().sessionInstanceID == nil)
+    }
+}
