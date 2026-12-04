@@ -64,6 +64,41 @@ private func routeModel(
 
 @MainActor
 @Suite struct LibraryFilterPresentationTests {
+    @Test func bothBrowsePathsFollowCapabilityChangesWithoutLosingTheirPreferences() async throws {
+        let client = RecordingLibraryClient()
+        try await withStore(client) { store in
+            let saved = LibraryViewPreferences(
+                sort: .progressFinished, descending: false, filter: .init(group: .genres, value: "Romance"))
+            store.saveViewPreferences(saved, libraryID: "lib_a", connectionKey: account)
+            let key = try #require(BrowseModelKey(store: store, libraryID: "lib_a"))
+            let tab = try #require(LibraryPresentation.updated(nil, for: key, mediaType: .book, store: store)).model
+            let route = try routeModel(store, "lib_a", kind: .narrators, value: "N")
+            await tab.load()?.value
+            await route.load()?.value
+            #expect(tab.effectivePreferences.sort == .addedAt && route.effectivePreferences.sort == .addedAt)
+            #expect(await client.requests.allSatisfy { $0.query.sort == "addedAt" && $0.query.descending })
+            #expect(tab.update { $0.viewMode = .list } == nil)
+            #expect(store.viewPreferences(libraryID: "lib_a")?.sort == .progressFinished)
+            #expect(route.preferences.filter == .init(group: .narrators, value: "N"))
+
+            store.attach(client: client, connectionKey: account, features: ServerFeatures(serverVersion: "2.29.0"))
+            await tab.load()?.value
+            await route.load()?.value
+            #expect(tab.list.query.query.sort == "progress.finishedAt")
+            #expect(route.list.query.query.sort == "progress.finishedAt")
+            store.attach(client: client, connectionKey: account, isOffline: true, features: nil)
+            await tab.load()?.value
+            await route.load()?.value
+            #expect(tab.list.query.query.sort == "addedAt")
+            #expect(route.list.query.query.sort == "addedAt")
+            await route.setDescending(false)?.value
+            #expect(store.viewPreferences(libraryID: "lib_a")?.sort == .addedAt)
+            #expect(store.viewPreferences(libraryID: "lib_a")?.descending == false)
+            #expect(store.viewPreferences(libraryID: "lib_a")?.filter == saved.filter)
+            #expect(tab.preferences.sort == .addedAt)
+        }
+    }
+
     @Test func titleForEachKind() {
         let titles: [LibraryFilterKind: String] = [
             .narrators: "Narrator: Stephen Fry", .tags: "Tag: Stephen Fry", .genres: "Genre: Stephen Fry",

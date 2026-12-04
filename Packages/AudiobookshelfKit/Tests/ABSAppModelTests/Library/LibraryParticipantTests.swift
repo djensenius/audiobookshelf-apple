@@ -79,6 +79,29 @@ private struct Harness {
 
 @MainActor
 @Suite struct LibraryParticipantTests {
+    @Test func attachesAccountCapabilitiesOfflineAndOnReconnect() async throws {
+        try await withLibrarySettings { settings in
+            let store = LibraryStore(settings: settings)
+            let version = Locked(ServerFeatures(serverVersion: "2.27.0"))
+            let participant = LibraryParticipant(
+                store: store, features: { identity in identity == identityA ? version.value : nil },
+                service: { _ in FakeLibraryService() })
+            let offline = SessionContext(identity: identityA, client: nil, isOffline: true, sessionID: 1)
+            await participant.sessionDidStart(offline)
+            #expect(store.features == ServerFeatures(serverVersion: "2.27.0"))
+            version.value = ServerFeatures(serverVersion: "2.29.0")
+            let online = SessionContext(identity: identityA, client: try makeClient(), isOffline: false, sessionID: 1)
+            await participant.sessionDidReconnect(online)
+            #expect(store.features == ServerFeatures(serverVersion: "2.29.0"))
+            await participant.sessionWillEnd(.switch)
+            #expect(store.features == nil)
+            let other = SessionContext(identity: identityB, client: nil, isOffline: true, sessionID: 2)
+            await participant.sessionDidStart(other)
+            #expect(store.connectionKey == keyB && store.features == nil)
+            await participant.sessionWillEnd(.signOut)
+        }
+    }
+
     @Test func startAttachesPromptlyAndRefreshesInItsOwnTask() async throws {
         try await withLibrarySettings { settings in
             let harness = Harness(settings: settings, defaultLibraryID: "default", gatesLibraries: true)

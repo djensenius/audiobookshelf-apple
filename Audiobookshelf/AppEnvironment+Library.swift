@@ -43,7 +43,13 @@ extension AppEnvironment {
             mediaLeases: mediaLeases)
         let participant = LibraryParticipant(
             store: store,
-            defaultLibraryID: { [weak accounts] in accounts?.authorization?.userDefaultLibraryId })
+            defaultLibraryID: { [weak accounts] in accounts?.authorization?.userDefaultLibraryId },
+            features: { [weak accounts] identity in
+                guard accounts?.state.user?.connectionID == identity.connectionID,
+                    accounts?.state.user?.userId == identity.userID
+                else { return nil }
+                return accounts?.features
+            })
         lifecycle.register(seeder: participant)
         return participant
     }

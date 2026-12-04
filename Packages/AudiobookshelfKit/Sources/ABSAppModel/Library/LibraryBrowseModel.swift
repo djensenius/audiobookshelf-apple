@@ -23,10 +23,11 @@ public struct LibraryBrowseQuery: Sendable, Hashable {
 ///
 /// ``preferences`` are always the stored ones repaired for the library's type
 /// (``LibraryViewPreferences/resolved(for:)``), with the ``pinnedFilter`` in place of the stored
-/// filter when one is pinned. Nothing is saved until the user changes something with
-/// ``update(_:)``, which hands `persist` the repaired value before and after the change, so only
-/// the changed fields are saved; opening a library, or switching to a library of another type,
-/// never writes. Another model's save for the same library arrives through
+/// filter when one is pinned. ``effectivePreferences`` supplies the supported sort for display
+/// and queries without changing the saved choice. Nothing is saved until the user changes
+/// something; persistence merges only changed fields, or both sort fields for an explicit sort
+/// or direction selection. Opening a library, or switching to a library of another type, never
+/// writes. Another model's save for the same library arrives through
 /// ``applySaved(_:libraryID:)``, which takes it without saving.
 ///
 /// A pinned filter (for example a narrator's route) is shown and queried but never saved: the
@@ -39,19 +40,26 @@ public struct LibraryBrowseQuery: Sendable, Hashable {
 @MainActor
 @Observable
 public final class LibraryBrowseModel<Item: Identifiable & Sendable> {
-    /// Saves a library's preferences after the user changed them from `previous`: only the fields
-    /// that differ are to be saved
-    /// (``LibraryStore/saveViewPreferences(_:changedFrom:libraryID:connectionKey:)``).
+    /// Saves changed fields; an explicit sort choice also forces both sort fields into the merge
+    /// (``LibraryStore/saveViewPreferences(_:changedFrom:libraryID:connectionKey:forceSort:)``).
     public typealias Persist =
         @MainActor (
-            _ libraryID: String, _ previous: LibraryViewPreferences, _ preferences: LibraryViewPreferences
+            _ libraryID: String, _ previous: LibraryViewPreferences, _ preferences: LibraryViewPreferences,
+            _ forceSort: Bool
         ) -> Void
 
     public private(set) var libraryID: String
     public private(set) var mediaType: MediaType
-    /// What to show and query with: the stored preferences repaired for ``mediaType``, with the
-    /// ``pinnedFilter`` (as is, even if unsupported) in place of their filter.
+    /// The stored preferences repaired for ``mediaType``, with the ``pinnedFilter`` (as is, even
+    /// if unsupported) in place of their filter. Use ``effectivePreferences`` for the sort shown.
     public private(set) var preferences: LibraryViewPreferences
+    public private(set) var features: ServerFeatures?
+    /// Preferences displayed and queried, without overwriting an unsupported saved sort.
+    public var effectivePreferences: LibraryViewPreferences {
+        var effective = preferences.effective(for: mediaType, features: features)
+        if let pinnedFilter { effective.filter = pinnedFilter }
+        return effective
+    }
     /// A filter shown and queried instead of the stored one, and never saved. It stays pinned
     /// across ``switchLibrary(id:mediaType:stored:)``.
     public let pinnedFilter: LibraryViewPreferences.Filter?
@@ -89,20 +97,22 @@ public final class LibraryBrowseModel<Item: Identifiable & Sendable> {
         client: any LibraryService, libraryID: String, mediaType: MediaType, stored: LibraryViewPreferences? = nil,
         pinnedFilter: LibraryViewPreferences.Filter? = nil, defaults: LibraryViewPreferences = LibraryViewPreferences(),
         pageSize: Int = 20, prefetchThreshold: Int = 5, connectionKey: LibraryConnectionKey? = nil,
-        persist: Persist? = nil, map: @escaping @Sendable (LibraryItem) -> Item
+        features: ServerFeatures? = nil, persist: Persist? = nil, map: @escaping @Sendable (LibraryItem) -> Item
     ) {
         self.libraryID = libraryID
         self.mediaType = mediaType
         self.pinnedFilter = pinnedFilter
         self.defaults = defaults
         self.persist = persist
+        self.features = features
         let storedPreferences = (stored ?? defaults).resolved(for: mediaType)
         self.storedPreferences = storedPreferences
         let preferences = Self.pinning(pinnedFilter, to: storedPreferences)
         self.preferences = preferences
         list = ItemListModel(
             query: Self.makeBrowseQuery(
-                libraryID: libraryID, mediaType: mediaType, preferences: preferences, pinnedFilter: pinnedFilter),
+                libraryID: libraryID, mediaType: mediaType, preferences: preferences, pinnedFilter: pinnedFilter,
+                features: features),
             pageSize: pageSize, prefetchThreshold: prefetchThreshold, connectionKey: connectionKey
         ) { browse, page, limit in
             // The query lacks the unsupported filter: sending it would list the whole library.
@@ -129,10 +139,44 @@ public final class LibraryBrowseModel<Item: Identifiable & Sendable> {
         let previous = storedPreferences
         storedPreferences = changed.resolved(for: mediaType)
         isSaving = true
-        persist?(libraryID, previous, storedPreferences)
+        persist?(libraryID, previous, storedPreferences, false)
         isSaving = false
         preferences = Self.pinning(pinnedFilter, to: storedPreferences)
         return list.setQuery(browseQuery)
+    }
+
+    /// Explicit sort and direction choices operate on the displayed fallback, and replace a
+    /// previously unsupported sort. Both fields are intentional even if one equals the old value.
+    @discardableResult
+    public func selectSort(_ key: LibrarySortKey) -> Task<Void, Never>? {
+        guard key.isSupported(by: features), LibrarySortKey.keys(for: mediaType).contains(key) else { return nil }
+        var selected = effectivePreferences
+        selected.selectSort(key)
+        return setSort(selected.sort, descending: selected.descending)
+    }
+
+    @discardableResult
+    public func setDescending(_ descending: Bool) -> Task<Void, Never>? {
+        setSort(effectivePreferences.sort, descending: descending)
+    }
+
+    private func setSort(_ sort: LibrarySortKey, descending: Bool) -> Task<Void, Never>? {
+        let previous = storedPreferences
+        storedPreferences.sort = sort
+        storedPreferences.descending = descending
+        isSaving = true
+        persist?(libraryID, previous, storedPreferences, true)
+        isSaving = false
+        preferences = Self.pinning(pinnedFilter, to: storedPreferences)
+        return list.setQuery(browseQuery)
+    }
+
+    /// Called synchronously when the store retargets its service. Restart even for an unchanged
+    /// query: pages from different clients must never be combined.
+    @discardableResult
+    public func reconnect(features: ServerFeatures?) -> Task<Void, Never>? {
+        self.features = features
+        return list.setQuery(browseQuery) ?? list.reset()
     }
 
     /// Takes the preferences another model saved for `libraryID` (another screen's sort or view
@@ -164,15 +208,17 @@ public final class LibraryBrowseModel<Item: Identifiable & Sendable> {
 
     private var browseQuery: LibraryBrowseQuery {
         Self.makeBrowseQuery(
-            libraryID: libraryID, mediaType: mediaType, preferences: preferences, pinnedFilter: pinnedFilter)
+            libraryID: libraryID, mediaType: mediaType, preferences: preferences, pinnedFilter: pinnedFilter,
+            features: features)
     }
 
     private static func makeBrowseQuery(
         libraryID: String, mediaType: MediaType, preferences: LibraryViewPreferences,
-        pinnedFilter: LibraryViewPreferences.Filter?
+        pinnedFilter: LibraryViewPreferences.Filter?, features: ServerFeatures?
     ) -> LibraryBrowseQuery {
         LibraryBrowseQuery(
-            libraryID: libraryID, query: preferences.query(for: mediaType),
+            libraryID: libraryID,
+            query: preferences.effective(for: mediaType, features: features).query(for: mediaType),
             isFilterUnsupported: isUnsupported(pinnedFilter, in: preferences, mediaType: mediaType))
     }
 

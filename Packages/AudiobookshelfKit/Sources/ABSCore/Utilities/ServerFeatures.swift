@@ -29,6 +29,10 @@ public struct ServerFeatures: Sendable, Hashable {
     /// session track route.
     public var supportsNullIndexEpisodeTracks: Bool { version >= Self.nullIndexEpisodeTrackRoute }
 
+    /// Progress sorting was exposed by the upstream client in 2.27; its date sorts in 2.29.
+    public var supportsProgressSort: Bool { version >= ServerVersion(2, 27, 0) }
+    public var supportsProgressDateSorts: Bool { version >= ServerVersion(2, 29, 0) }
+
     public var supportsAuthorCountEvents: Bool { version >= Self.authorCountEvents }
 
     /// Whether a podcast episode track with this `index` must use the `?token=` file URL

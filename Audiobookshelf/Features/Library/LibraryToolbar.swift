@@ -41,9 +41,9 @@ struct LibraryToolbar: ToolbarContent {
             filterButton(choices: filterModel.choices)
         }
         LibrarySortMenu(
-            mediaType: model.mediaType, preferences: model.preferences,
+            mediaType: model.mediaType, preferences: model.effectivePreferences, features: model.features,
             select: { LibraryPresentation.selectSort($0, in: model) },
-            setDescending: { descending in model.update { $0.descending = descending } })
+            setDescending: { descending in model.setDescending(descending) })
     }
 
     private func filterButton(choices: LibraryFilterModel.Choices?) -> some View {

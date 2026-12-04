@@ -8,11 +8,13 @@ import SwiftUI
 struct LibrarySortMenu: View {
     let mediaType: MediaType
     let preferences: LibraryViewPreferences
+    var features: ServerFeatures? = nil
     let select: (LibrarySortKey) -> Void
     let setDescending: (Bool) -> Void
 
     var body: some View {
-        let options = LibraryPresentation.sortOptions(for: mediaType, preferences: preferences)
+        let preferences = preferences.effective(for: mediaType, features: features)
+        let options = LibraryPresentation.sortOptions(for: mediaType, preferences: preferences, features: features)
         let title = L10n.string("HeaderLibrarySort")
         let sortTitle = L10n.string(LibraryPresentation.titleKey(for: preferences.sort))
         let direction = L10n.string(LibraryPresentation.directionKey(descending: preferences.descending))
