@@ -56,7 +56,7 @@ App Group `group.org.davidjensenius.Audiobookshelf`; keychain access group
 `$(AppIdentifierPrefix)org.davidjensenius.Audiobookshelf`. See
 [ADR 0002](docs/adr/0002-identity-and-no-migration.md).
 
-CarPlay: the scene and `CarPlaySceneDelegate` exist. Apple granted the
+CarPlay: the scene and `CarPlaySceneDelegate` exist. The owner reports Apple granted the
 `com.apple.developer.carplay-audio` entitlement, which belongs in
 `Audiobookshelf/Audiobookshelf-iOS.entitlements` (used for the `iphoneos` and
 `iphonesimulator` SDKs), not in the macOS `Audiobookshelf/Audiobookshelf.entitlements`.
