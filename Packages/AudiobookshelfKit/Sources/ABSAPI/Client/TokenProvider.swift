@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// An access and refresh token pair for one server connection.
 public struct AuthTokens: Sendable, Hashable {
@@ -32,25 +33,47 @@ extension ExternalCredentialSnapshot: CustomStringConvertible, CustomDebugString
     public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }
 
+/// Provider-owned, process-local proof for one session lifetime. A snapshot retains this cell
+/// across suspension, so a guarded server expiry remains observable even after its refresh
+/// flight has finished. There is no history table: only the current session and retained
+/// snapshots own cells. Contains no tokens, identifiers or timestamps and is never persisted
+/// or included in external credentials or HTTP requests.
+public final class SessionExpiryProof: Sendable {
+    private let expired = Mutex(false)
+
+    public init() {}
+
+    public var wasExpiredByServer: Bool { expired.withLock { $0 } }
+
+    /// Only call inside a successful guarded server-expiry operation, before clearing the
+    /// session or suspending. Sign-out, removal and replacement must not mark the old cell.
+    public func recordServerExpiry() {
+        expired.withLock { $0 = true }
+    }
+}
+
 /// A token pair bound to the saved session that supplied it. The generation and initial pair
 /// are process-scoped; the optional persisted identity also survives provider reconstruction.
 /// All remain unchanged across refreshes; replacement or expiry changes the session.
 /// Equality and hashing use the process-scoped pair/generation key, not persistence metadata:
 /// publishing a previously unavailable identity must not split an in-flight legacy refresh.
+/// The expiry proof likewise does not participate in the flight key.
 public struct TokenSnapshot: Sendable, Hashable {
     public let tokens: AuthTokens
     public let sessionGeneration: Int?
     public let sessionInitialTokens: AuthTokens?
     public let sessionInstanceID: UUID?
+    public let expiryProof: SessionExpiryProof?
 
     public init(
         tokens: AuthTokens, sessionGeneration: Int? = nil, sessionInitialTokens: AuthTokens? = nil,
-        sessionInstanceID: UUID? = nil
+        sessionInstanceID: UUID? = nil, expiryProof: SessionExpiryProof? = nil
     ) {
         self.tokens = tokens
         self.sessionGeneration = sessionGeneration
         self.sessionInitialTokens = sessionInitialTokens
         self.sessionInstanceID = sessionInstanceID
+        self.expiryProof = expiryProof
     }
 
     var accessToken: String { tokens.accessToken }
@@ -127,6 +150,10 @@ public protocol TokenProvider: Sendable {
     /// Providers without durable identity leave it `nil`; external rejection recovery fails closed.
     /// Providers supplying durable identity must also implement the generation-safe snapshot
     /// operations with non-`nil` process generations; identity alone is not an atomic guard.
+    /// They supply one `expiryProof` per process session, retained across token refreshes and
+    /// marked only by a successful server-expiry comparison. Replacement creates a new cell.
+    /// Snapshots retain the cell for overlapping reads; providers must not retain ended cells
+    /// in a history collection. Legacy providers can leave it `nil`.
     func tokenSnapshot() async -> TokenSnapshot?
     func replaceTokens(expected: TokenSnapshot, with new: AuthTokens) async -> Bool
     func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool

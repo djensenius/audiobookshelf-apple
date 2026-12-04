@@ -73,6 +73,56 @@ private actor ExternalLegacyProvider: TokenProvider {
     }
 }
 
+/// Captures exactly one real provider snapshot, then delays its delivery until the test has
+/// completed a different client's operation. All comparisons still run in the real provider.
+private actor DelayedExternalSnapshotProvider: TokenProvider {
+    let base: ConnectionCredentials
+    private var gate: StubGate?
+
+    init(base: ConnectionCredentials, gate: StubGate) {
+        self.base = base
+        self.gate = gate
+    }
+
+    func tokenSnapshot() async -> TokenSnapshot? {
+        let held = gate
+        gate = nil
+        let snapshot = await base.tokenSnapshot()
+        if let held { await held.pass() }
+        return snapshot
+    }
+
+    func tokens() async -> AuthTokens? { await base.tokens() }
+    func replaceTokens(expected: AuthTokens, with new: AuthTokens) async -> Bool {
+        await base.replaceTokens(expected: expected, with: new)
+    }
+    func replaceTokens(expected: TokenSnapshot, with new: AuthTokens) async -> Bool {
+        await base.replaceTokens(expected: expected, with: new)
+    }
+    func expireSession(ifCurrent rejected: AuthTokens) async -> Bool {
+        await base.expireSession(ifCurrent: rejected)
+    }
+    func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool {
+        await base.expireSession(ifCurrent: rejected)
+    }
+    func expireSessionAfterRefreshes(ifCurrent rejected: AuthTokens) async -> Bool {
+        await base.expireSessionAfterRefreshes(ifCurrent: rejected)
+    }
+    func expireSessionAfterRefreshes(ifCurrent rejected: TokenSnapshot) async -> Bool {
+        await base.expireSessionAfterRefreshes(ifCurrent: rejected)
+    }
+    func refreshTokens(
+        _ tokens: AuthTokens, using refresh: @escaping @Sendable () async throws -> Void
+    ) async throws -> Bool {
+        try await base.refreshTokens(tokens, using: refresh)
+    }
+    func refreshTokens(
+        _ snapshot: TokenSnapshot, using refresh: @escaping @Sendable () async throws -> Void
+    ) async throws -> Bool {
+        try await base.refreshTokens(snapshot, using: refresh)
+    }
+}
+
 @Suite(.timeLimit(.minutes(1))) struct ExternalCredentialTests {
     enum SharedRefreshEnding: CaseIterable, Sendable {
         case revoked, signedOut, replaced
@@ -355,6 +405,105 @@ private actor ExternalLegacyProvider: TokenProvider {
         // server-expiry history. Only the new API consumes shared revocation provenance.
         await #expect(throws: APIError.notAuthenticated) { try await joining.value }
         #expect(fixture.expiries.count == 1 && fixture.requests.count == 1)
+    }
+
+    @Test(arguments: SharedRefreshEnding.allCases, [false, true])
+    func completedExpiryBeforeTheNextReadRetainsSessionSpecificProvenance(
+        ending: SharedRefreshEnding, legacyReader: Bool
+    ) async throws {
+        let fixture = ExternalFixture(response: .json("{}", status: 401))
+        let tokens = try nearExpiry()
+        try await fixture.signIn(tokens)
+        let originalID = try await fixture.credentials.loadIdentifiedSession().sessionInstanceID
+        let read = StubGate()
+        defer { read.open() }
+        let delayed = DelayedExternalSnapshotProvider(base: fixture.credentials, gate: read)
+        let reader = try fixture.client(provider: delayed)
+        let owner = try fixture.client()
+        await reader.setNow { Date(timeIntervalSince1970: 2000) }
+        await owner.setNow { Date(timeIntervalSince1970: 2000) }
+        await fixture.credentials.observeRefreshJoins { Issue.record("The delayed read must not join a flight") }
+        let reading = Task {
+            if legacyReader { return try await reader.accessToken(replacing: nil) }
+            return try await reader.externalCredential().accessToken
+        }
+        await read.arrived()
+        switch ending {
+        case .revoked:
+            // The refresh, guarded expiry, callback and flight cleanup all finish before the
+            // reader receives its old snapshot. There is no flight left to convey an error.
+            await #expect(throws: APIError.sessionExpired) { try await owner.externalCredential() }
+        case .signedOut: _ = await fixture.credentials.signOut()
+        case .replaced: try await fixture.signIn(tokens)
+        }
+        read.open()
+        switch ending {
+        case .revoked:
+            let expected: APIError = legacyReader ? .notAuthenticated : .sessionExpired
+            await #expect(throws: expected) { try await reading.value }
+            #expect(fixture.expiries.count == 1 && fixture.requests.count == 1)
+            #expect(try fixture.vault.session(for: fixture.id) == nil)
+        case .signedOut:
+            await #expect(throws: APIError.notAuthenticated) { try await reading.value }
+            #expect(fixture.expiries.count == 0 && fixture.requests.isEmpty)
+            #expect(try fixture.vault.session(for: fixture.id) == nil)
+        case .replaced:
+            if legacyReader {
+                #expect(try await reading.value == tokens.accessToken)
+            } else {
+                await #expect(throws: CancellationError.self) { try await reading.value }
+            }
+            let stored = try fixture.vault.credentials(for: fixture.id)
+            #expect(stored.session?.tokens == tokens && stored.sessionInstanceID != originalID)
+            #expect(fixture.expiries.count == 0 && fixture.requests.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func endedProofsAreReleasedWhenTheirLastSnapshotIsReleased(revoked: Bool) async throws {
+        let fixture = ExternalFixture()
+        let client = try fixture.client()
+        for _ in 0..<16 {
+            try await fixture.signIn()
+            let external = try await client.externalCredential()
+            var snapshot = await fixture.credentials.tokenSnapshot()
+            weak let proof = snapshot?.expiryProof
+            #expect(proof != nil && proof?.wasExpiredByServer == false)
+            if revoked {
+                let expired = await fixture.credentials.expireSession(ifCurrent: try #require(snapshot))
+                #expect(expired)
+            } else {
+                _ = await fixture.credentials.signOut()
+            }
+            #expect(proof?.wasExpiredByServer == revoked)
+            snapshot = nil
+            // Neither the provider nor a retained external credential keeps ended proof.
+            #expect(proof == nil && external.accessToken == externalFirst.accessToken)
+        }
+    }
+
+    @Test func expiryProofIsStableAcrossRefreshButNeverFollowsReplacement() async throws {
+        let fixture = ExternalFixture()
+        try await fixture.signIn()
+        let old = try #require(await fixture.credentials.tokenSnapshot())
+        let oldProof = try #require(old.expiryProof)
+        let rotated = AuthTokens(accessToken: "access-2", refreshToken: "refresh-secret-2")
+        #expect(await fixture.credentials.replaceTokens(expected: old, with: rotated))
+        let refreshed = try #require(await fixture.credentials.tokenSnapshot())
+        #expect(refreshed.expiryProof === oldProof)
+        try await fixture.signIn(rotated)
+        let replacement = try #require(await fixture.credentials.tokenSnapshot())
+        let replacementProof = try #require(replacement.expiryProof)
+        #expect(replacementProof !== oldProof)
+        #expect(await !fixture.credentials.expireSession(ifCurrent: refreshed))
+        #expect(!oldProof.wasExpiredByServer && !replacementProof.wasExpiredByServer)
+        #expect(await fixture.credentials.expireSession(ifCurrent: replacement))
+        #expect(!oldProof.wasExpiredByServer && replacementProof.wasExpiredByServer)
+        try await fixture.signIn(rotated)
+        let newest = try #require(await fixture.credentials.tokenSnapshot())
+        #expect(newest.expiryProof !== replacementProof && newest.expiryProof?.wasExpiredByServer == false)
+        #expect(await !fixture.credentials.expireSessionAfterRefreshes(ifCurrent: replacement))
+        #expect(newest.expiryProof?.wasExpiredByServer == false && fixture.expiries.count == 1)
     }
 
     @Test(arguments: [403, 0], [false, true])

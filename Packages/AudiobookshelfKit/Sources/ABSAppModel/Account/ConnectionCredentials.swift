@@ -140,6 +140,8 @@ actor ConnectionCredentials: TokenProvider {
     /// Legacy sessions get a candidate on load, but it is not exposed until a write succeeds.
     private var sessionInstanceID: UUID?
     private var persistedSessionInstanceID: UUID?
+    /// Shared only with snapshots of this process session; no ended-session history is kept.
+    private var expiryProof: SessionExpiryProof?
     private var customHeaders: [String: String] = [:]
     private var isLoaded = false
     /// The session or its identity hasn't been written to the Keychain yet.
@@ -211,6 +213,7 @@ actor ConnectionCredentials: TokenProvider {
         sessionInitialTokens = new.tokens
         sessionInstanceID = identity
         persistedSessionInstanceID = identity
+        expiryProof = SessionExpiryProof()
         customHeaders = headers
         isLoaded = true
         needsWrite = false
@@ -250,6 +253,7 @@ actor ConnectionCredentials: TokenProvider {
         sessionInitialTokens = nil
         sessionInstanceID = nil
         persistedSessionInstanceID = nil
+        expiryProof = nil
         customHeaders = [:]
         isLoaded = true
         needsWrite = false
@@ -288,7 +292,7 @@ actor ConnectionCredentials: TokenProvider {
         tokens().map {
             TokenSnapshot(
                 tokens: $0, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
-                sessionInstanceID: persistedSessionInstanceID)
+                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof)
         }
     }
 
@@ -307,6 +311,7 @@ actor ConnectionCredentials: TokenProvider {
 
     func expireSession(ifCurrent rejected: AuthTokens) async -> Bool {
         guard let current = session, current.tokens == rejected else { return false }
+        expiryProof?.recordServerExpiry()
         let deleteFailed = clearSession() != nil
         await onExpire(connectionID, generation, deleteFailed)
         return true
@@ -314,6 +319,7 @@ actor ConnectionCredentials: TokenProvider {
 
     func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool {
         guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
+        expiryProof?.recordServerExpiry()
         let deleteFailed = clearSession() != nil
         let expiredGeneration = generation
         await onExpire(connectionID, expiredGeneration, deleteFailed)
@@ -327,7 +333,7 @@ actor ConnectionCredentials: TokenProvider {
         await expireSessionAfterRefreshes(
             ifCurrent: TokenSnapshot(
                 tokens: rejected, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
-                sessionInstanceID: persistedSessionInstanceID))
+                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof))
     }
 
     func expireSessionAfterRefreshes(ifCurrent rejected: TokenSnapshot) async -> Bool {
@@ -337,6 +343,7 @@ actor ConnectionCredentials: TokenProvider {
         }
         // Compare and clear without suspending after the last flight check.
         guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
+        expiryProof?.recordServerExpiry()
         let deleteFailed = clearSession() != nil
         let expiredGeneration = generation
         await onExpire(connectionID, expiredGeneration, deleteFailed)
@@ -350,7 +357,7 @@ actor ConnectionCredentials: TokenProvider {
         try await refreshTokens(
             TokenSnapshot(
                 tokens: tokens, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
-                sessionInstanceID: persistedSessionInstanceID),
+                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof),
             using: refresh)
     }
 
@@ -387,6 +394,7 @@ actor ConnectionCredentials: TokenProvider {
         sessionInitialTokens = nil
         sessionInstanceID = nil
         persistedSessionInstanceID = nil
+        expiryProof = nil
         generation += 1
         sessionOperation = 0
         needsWrite = true
@@ -400,6 +408,7 @@ actor ConnectionCredentials: TokenProvider {
         if !needsWrite {
             session = stored.session
             sessionInitialTokens = session?.tokens
+            expiryProof = session == nil ? nil : SessionExpiryProof()
             persistedSessionInstanceID = stored.sessionInstanceID
             sessionInstanceID = session == nil ? nil : stored.sessionInstanceID ?? UUID()
             needsWrite = sessionInstanceID != persistedSessionInstanceID
