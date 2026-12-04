@@ -177,7 +177,7 @@ actor ConnectionCredentials: TokenProvider {
     /// Reads the session and its persisted identity together, retrying pending writes.
     /// A failed identity migration leaves usable credentials but returns no identity. Only the
     /// identity is known to be durable: refreshed tokens may still have a pending write.
-    /// This metadata does not yet guard authentication or identify existing external requests.
+    /// Existing token-only external requests do not carry this metadata.
     func loadIdentifiedSession() throws(KeychainError) -> (session: StoredSession?, sessionInstanceID: UUID?) {
         let loaded = try load()
         return (loaded.session, persistedSessionInstanceID)
@@ -286,7 +286,9 @@ actor ConnectionCredentials: TokenProvider {
 
     func tokenSnapshot() async -> TokenSnapshot? {
         tokens().map {
-            TokenSnapshot(tokens: $0, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens)
+            TokenSnapshot(
+                tokens: $0, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
+                sessionInstanceID: persistedSessionInstanceID)
         }
     }
 
@@ -324,7 +326,8 @@ actor ConnectionCredentials: TokenProvider {
     func expireSessionAfterRefreshes(ifCurrent rejected: AuthTokens) async -> Bool {
         await expireSessionAfterRefreshes(
             ifCurrent: TokenSnapshot(
-                tokens: rejected, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens))
+                tokens: rejected, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
+                sessionInstanceID: persistedSessionInstanceID))
     }
 
     func expireSessionAfterRefreshes(ifCurrent rejected: TokenSnapshot) async -> Bool {
@@ -345,7 +348,9 @@ actor ConnectionCredentials: TokenProvider {
         -> Bool
     {
         try await refreshTokens(
-            TokenSnapshot(tokens: tokens, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens),
+            TokenSnapshot(
+                tokens: tokens, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
+                sessionInstanceID: persistedSessionInstanceID),
             using: refresh)
     }
 

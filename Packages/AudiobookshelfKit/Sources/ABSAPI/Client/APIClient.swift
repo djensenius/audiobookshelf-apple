@@ -284,6 +284,10 @@ public actor APIClient {
 
     /// An access token for a request made outside this client (downloads, streaming).
     ///
+    /// Compatibility API: a token string cannot identify its originating sign-in when a later
+    /// sign-in reuses it. Existing callers retain token-only behavior; new callers should retain
+    /// an ``ExternalCredentialSnapshot`` and use ``externalCredential(replacing:)`` instead.
+    ///
     /// Refreshes go through the same single refresh 401s use, joining one already in flight.
     /// Callers that retry after a 401 should cap their retries: if the server rejects a freshly
     /// refreshed token, each call with it refreshes again.
@@ -307,40 +311,89 @@ public actor APIClient {
     ///   sign-in replaces the session during the refresh. A caller whose task is cancelled may get
     ///   `CancellationError` on either path.
     public func accessToken(replacing rejected: String?) async throws -> String {
+        try await accessTokenSnapshot(replacing: rejected).accessToken
+    }
+
+    /// Credentials for an external request, or recovery after that request's 401. Only pass a
+    /// rejection for a request that actually sent this access token to the authenticated origin.
+    /// Callers must bound retries, as with ``accessToken(replacing:)``.
+    ///
+    /// With no rejection, follows the legacy early-refresh policy for identified sessions. If
+    /// durable identity is unavailable, returns the stored token without refreshing. With a
+    /// rejection, an old or unknown identity throws `CancellationError` without refreshing or
+    /// expiring any session, even if the current bearer token is identical. A current rejection
+    /// refreshes once (or reuses the newer token of that session). Revocation still throws
+    /// ``APIError/sessionExpired``; 403 and transient errors retain the existing policy.
+    ///
+    /// Identity and generation are captured in one provider read before any refresh. Its atomic
+    /// generation comparisons prevent refresh/expiry from affecting a replacement during a
+    /// suspension; this call never returns a replacement session's credentials after refreshing.
+    /// No legacy caller or background task is migrated by this API alone.
+    public func externalCredential(
+        replacing rejected: ExternalCredentialSnapshot? = nil
+    ) async throws -> ExternalCredentialSnapshot {
+        let snapshot = try await accessTokenSnapshot(
+            replacing: rejected?.accessToken, originating: rejected, requiresIdentity: true)
+        return ExternalCredentialSnapshot(
+            accessToken: snapshot.accessToken, sessionInstanceID: snapshot.sessionInstanceID)
+    }
+
+    private func accessTokenSnapshot(
+        replacing rejected: String?, originating: ExternalCredentialSnapshot? = nil, requiresIdentity: Bool = false
+    ) async throws -> TokenSnapshot {
         let readGeneration = refreshGeneration
         let requestID = beginRequest(readAt: readGeneration)
         defer { endRequest(requestID) }
         guard let tokens = await initialSnapshot(for: requestID) else { throw APIError.notAuthenticated }
         defer { endSessions(Set(tokens.sessionGeneration.map { [$0] } ?? [])) }
+        if requiresIdentity {
+            if let originating {
+                guard tokens.sessionGeneration != nil, let identity = originating.sessionInstanceID,
+                    identity == tokens.sessionInstanceID
+                else {
+                    throw CancellationError()
+                }
+            } else if tokens.sessionInstanceID == nil || tokens.sessionGeneration == nil {
+                // Usable credentials with a failed identity migration must not gain authority to
+                // refresh or expire an unidentified session.
+                return tokens
+            }
+        }
+        func checked(_ result: TokenSnapshot) throws -> TokenSnapshot {
+            guard !requiresIdentity || result.sessionInstanceID == tokens.sessionInstanceID else {
+                throw CancellationError()
+            }
+            return result
+        }
         if let rejected {
-            guard rejected == tokens.accessToken else { return tokens.accessToken }
+            guard rejected == tokens.accessToken else { return tokens }
             // The caller's rejection is treated as if the pair was sent when it was read here.
             let outcome = try await refreshedTokens(
                 replacing: tokens, readAt: readGeneration, sentAt: readGeneration,
-                allowDifferentTokenReplacement: true)
+                allowDifferentTokenReplacement: !requiresIdentity)
             // The shared refresh isn't cancelled with this caller, but its result isn't returned.
             try Task.checkCancellation()
-            return outcome.tokens.accessToken
+            return try checked(outcome.tokens)
         }
         guard let expiry = earlyRefreshExpiry(of: tokens),
             expiry.expiresAt.timeIntervalSince(now()) <= expiry.leeway
-        else { return tokens.accessToken }
+        else { return tokens }
         // A refresh that returned the same token can't help again before it expires.
         if let unchangedAt = pairStates[tokens]?.unchangedAt,
             now() < max(expiry.expiresAt, unchangedAt.addingTimeInterval(Self.earlyRefreshRetryInterval))
         {
-            return tokens.accessToken
+            return tokens
         }
         if let failedAt = pairStates[tokens]?.earlyFailureAt, now() < expiry.validUntil,
             now().timeIntervalSince(failedAt) < min(Self.earlyRefreshRetryInterval, expiry.leeway / 4)
         {
-            return tokens.accessToken
+            return tokens
         }
         do {
             let outcome = try await refreshedTokens(replacing: tokens, readAt: readGeneration, sentAt: readGeneration)
             // The shared refresh isn't cancelled with this caller, but its result isn't returned.
             try Task.checkCancellation()
-            return outcome.tokens.accessToken
+            return try checked(outcome.tokens)
         } catch let error as APIError where error.isTransient {
             pairStates[tokens, default: PairState()].earlyFailureAt = now()
             // The session may have ended or changed while the refresh was failing.
@@ -348,9 +401,9 @@ public actor APIClient {
                 throw await endedSessionError(of: tokens, readAt: readGeneration)
             }
             try Task.checkCancellation()
-            guard current == tokens else { return current.accessToken }
+            guard current == tokens else { return try checked(current) }
             guard now() < expiry.validUntil else { throw error }
-            return current.accessToken
+            return try checked(current)
         } catch APIError.sessionExpired {
             let error = await endedSessionError(of: tokens, readAt: readGeneration)
             guard error == .notAuthenticated else { throw error }
@@ -358,7 +411,7 @@ public actor APIClient {
             // from it, so the session was ended or replaced locally while the refresh ran.
             guard let current = await tokenProvider.tokenSnapshot() else { throw error }
             try Task.checkCancellation()
-            return current.accessToken
+            return try checked(current)
         } catch is CancellationError where !Task.isCancelled {
             // A sign-out or new sign-in replaced the session during the refresh.
             guard let current = await tokenProvider.tokenSnapshot() else {
@@ -366,7 +419,7 @@ public actor APIClient {
             }
             guard current != tokens else { throw CancellationError() }
             try Task.checkCancellation()
-            return current.accessToken
+            return try checked(current)
         }
     }
 
@@ -709,7 +762,7 @@ public actor APIClient {
             )
             let refreshed = TokenSnapshot(
                 tokens: refreshedTokens, sessionGeneration: tokens.sessionGeneration,
-                sessionInitialTokens: tokens.sessionInitialTokens)
+                sessionInitialTokens: tokens.sessionInitialTokens, sessionInstanceID: tokens.sessionInstanceID)
             // Recorded provisionally before the swap, which may make the new pair visible before
             // it returns, so no lookup sees the new pair without a receipt; adopted only if the
             // swap succeeds.

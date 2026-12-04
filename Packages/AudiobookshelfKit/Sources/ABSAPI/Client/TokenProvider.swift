@@ -1,3 +1,5 @@
+import Foundation
+
 /// An access and refresh token pair for one server connection.
 public struct AuthTokens: Sendable, Hashable {
     public var accessToken: String
@@ -9,23 +11,63 @@ public struct AuthTokens: Sendable, Hashable {
     }
 }
 
-/// A token pair bound to the saved session that supplied it. The identity and initial pair
-/// remain unchanged across refreshes; a replacement or expiry changes the identity.
+/// Credentials for a request made outside ``APIClient``. Retain the whole snapshot until the
+/// request finishes and pass it to ``APIClient/externalCredential(replacing:)`` after a 401.
+/// The opaque identity is local metadata, never an HTTP header or parameter. It survives provider
+/// reconstruction when storage supports it; it does not assert that the token itself is durable.
+/// A missing identity permits an initial request, but cannot authorize rejection recovery.
+public struct ExternalCredentialSnapshot: Sendable, Hashable {
+    public let accessToken: String
+    public let sessionInstanceID: UUID?
+
+    public init(accessToken: String, sessionInstanceID: UUID?) {
+        self.accessToken = accessToken
+        self.sessionInstanceID = sessionInstanceID
+    }
+}
+
+extension ExternalCredentialSnapshot: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ExternalCredentialSnapshot(<redacted>)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
+/// A token pair bound to the saved session that supplied it. The generation and initial pair
+/// are process-scoped; the optional persisted identity also survives provider reconstruction.
+/// All remain unchanged across refreshes; replacement or expiry changes the session.
+/// Equality and hashing use the process-scoped pair/generation key, not persistence metadata:
+/// publishing a previously unavailable identity must not split an in-flight legacy refresh.
 public struct TokenSnapshot: Sendable, Hashable {
     public let tokens: AuthTokens
     public let sessionGeneration: Int?
     public let sessionInitialTokens: AuthTokens?
+    public let sessionInstanceID: UUID?
 
     public init(
-        tokens: AuthTokens, sessionGeneration: Int? = nil, sessionInitialTokens: AuthTokens? = nil
+        tokens: AuthTokens, sessionGeneration: Int? = nil, sessionInitialTokens: AuthTokens? = nil,
+        sessionInstanceID: UUID? = nil
     ) {
         self.tokens = tokens
         self.sessionGeneration = sessionGeneration
         self.sessionInitialTokens = sessionInitialTokens
+        self.sessionInstanceID = sessionInstanceID
     }
 
     var accessToken: String { tokens.accessToken }
     var refreshToken: String { tokens.refreshToken }
+
+    // Flight keys remain process-scoped. Successfully retrying an identity-migration write
+    // publishes metadata, not a new session, and must not split an in-flight legacy refresh.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tokens == rhs.tokens && lhs.sessionGeneration == rhs.sessionGeneration
+            && lhs.sessionInitialTokens == rhs.sessionInitialTokens
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(tokens)
+        hasher.combine(sessionGeneration)
+        hasher.combine(sessionInitialTokens)
+    }
 }
 
 /// Supplies and persists the tokens ``APIClient`` uses for one server connection.
@@ -77,8 +119,14 @@ public protocol TokenProvider: Sendable {
     /// Reads the pair, session identity and initial pair atomically. The initial pair is the pair
     /// saved by sign-in, or first loaded in this process; it does not change on refresh. Providers
     /// that can replace a session with identical tokens must implement all snapshot operations
-    /// atomically. Non-`nil` identities strictly increase for each replacement or expiry, are
+    /// atomically. Non-`nil` process generations strictly increase for each replacement or expiry, are
     /// scoped to this provider, and need not survive process exit.
+    /// `sessionInstanceID`, when supplied, is read atomically with the pair and generation and
+    /// identifies a successfully persisted session instance. It must change for every successful
+    /// sign-in, even with identical tokens, and remain stable across refreshes and reconstruction.
+    /// Providers without durable identity leave it `nil`; external rejection recovery fails closed.
+    /// Providers supplying durable identity must also implement the generation-safe snapshot
+    /// operations with non-`nil` process generations; identity alone is not an atomic guard.
     func tokenSnapshot() async -> TokenSnapshot?
     func replaceTokens(expected: TokenSnapshot, with new: AuthTokens) async -> Bool
     func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool
