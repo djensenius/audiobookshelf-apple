@@ -41,11 +41,12 @@ treat failed, pending, cancelled or missing results as skipped.
 
 A skipped *UI tests* check isn't a pass: adding any other label to a labelled PR starts a run
 whose job skips, and the PR's checks may then show that run rather than the real result. A skipped
-unrelated-label run cannot override a failed, pending or cancelled suite on the same head; look
-in *Actions*. A UI regression in a PR merged without the label shows up in the next nightly run,
-if someone checks it: GitHub emails a scheduled run's failure only to whoever last changed its
-cron. Documentation-only changes (`docs/**`, `**/*.md` except `THIRD_PARTY_NOTICES.md`, which
-ships in the app) skip both this workflow and the CI workflow's *Lint, build, and test*.
+run cannot override a failed, pending or cancelled suite on the same head, regardless of why it
+skipped; look in *Actions*. A UI regression in a PR merged without the label shows up in the next
+nightly run, if someone checks it: GitHub emails a scheduled run's failure only to whoever last
+changed its cron. Documentation-only changes (`docs/**`, `**/*.md` except
+`THIRD_PARTY_NOTICES.md`, which ships in the app) skip both this workflow and the CI workflow's
+*Lint, build, and test*.
 
 On a push, the *UI tests* job runs beside the CI workflow's *Lint, build, and test*, so its cold
 builds don't lengthen that job. It creates its own iPhone Duo simulator (`abs-ui-<run>-<attempt>`), boots it

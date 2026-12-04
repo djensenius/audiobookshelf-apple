@@ -172,9 +172,9 @@ tests, including the partial UIKit image-hosting and network-policy branches.
   requirements are met. Record the authorization and skipped result on the PR or its linked
   issue. This exception takes precedence over repository instructions requiring UI tests to
   pass; it does not bypass branch protection or treat failed, pending, cancelled or missing
-  results as skipped. An unrelated-label run can produce a skipped check that hides a real
-  suite result, but cannot override a failed, pending or cancelled suite on that head. Check the
-  head's runs in *Actions*; a skipped check isn't a pass.
+  results as skipped. A skipped run cannot override a failed, pending or cancelled suite on that
+  head, regardless of why it skipped. Check the head's runs in *Actions*: an unrelated-label run
+  can produce a skipped check that hides a real suite result, and a skipped check isn't a pass.
   Other PRs may skip it and rely on the nightly run. See
   [docs/testing/ui-tests.md](docs/testing/ui-tests.md#in-ci).
 
