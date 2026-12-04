@@ -28,6 +28,7 @@ public protocol PlayerPlaybackControlling: AnyObject, Observable {
     var duration: Double { get }
     var rate: Double { get }
     var isPlaying: Bool { get }
+    var isAtEnd: Bool { get }
     var isBuffering: Bool { get }
     /// The play intent: `true` while starting, playing or stalled with play requested.
     var isPlaybackRequested: Bool { get }

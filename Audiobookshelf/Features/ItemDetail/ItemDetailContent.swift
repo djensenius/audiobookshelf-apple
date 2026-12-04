@@ -36,22 +36,26 @@ struct ItemDetailContent: View {
         let snapshot = ItemDetailGoneState.Snapshot(model: model)
         let isGone = goneState.isGone(snapshot)
         let refreshFailure = ItemDetailRefreshFailure(model: model, isGone: isGone)
-        let canPlay = playItem != nil && !isStarting && !isGone
+        let canPlay =
+            playItem != nil && !isStarting && !isGone
+            && ItemDetailPlaybackSnapshot.canStart(playback: playback)
+        let button = ItemDetailPlayPresentation.button(
+            model.playButton, playback: playback, serverID: serverID, itemID: model.itemID)
         let pauseTarget =
             !isGone && model.playButton != .unavailable
             ? ItemDetailPauseTarget(playback: playback, serverID: serverID, itemID: model.itemID) : nil
         let playbackSnapshot = ItemDetailPlaybackSnapshot(playback)
-        let actions = ItemDetailActions(model: model, canPlay: canPlay, canPause: pauseTarget != nil) {
+        let actions = ItemDetailActions(model: model, button: button, canPlay: canPlay, canPause: pauseTarget != nil) {
             guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
             else { return }
             if let pauseTarget {
                 pauseTarget.pause(ifCurrent: playback)
                 return
             }
-            guard playbackSnapshot.isCurrent(playback) else { return }
+            guard canPlay, playbackSnapshot.isCurrent(playback) else { return }
             // `0` for Play again, so a finished book starts over; `nil` resumes from the server's
             // position.
-            play(startTime: model.playStartTime)
+            play(startTime: ItemDetailPlayPresentation.startTime(for: button), snapshot: playbackSnapshot)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: ABSSpacing.large) {
@@ -141,7 +145,7 @@ struct ItemDetailContent: View {
                 guard canPlay, let startTime = model.chapterToPlay(confirming: pending.chapter),
                     startTime == pending.startTime
                 else { return }
-                play(startTime: startTime)
+                play(startTime: startTime, snapshot: ItemDetailPlaybackSnapshot(playback))
             } label: {
                 Text(verbatim: L10n.string("ButtonPlay"))
             }
@@ -162,14 +166,17 @@ struct ItemDetailContent: View {
 
     /// Starts playback from `startTime`, or from the server's position when it's `nil`, and
     /// shows an alert if that fails.
-    private func play(startTime: TimeInterval?) {
+    private func play(startTime: TimeInterval?, snapshot: ItemDetailPlaybackSnapshot) {
         guard let playItem, !isStarting else { return }
         let itemID = model.itemID
         isStarting = true
         Task {
             defer { isStarting = false }
+            guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
+            else { return }
             do {
-                try await playItem(itemID: itemID, startTime: startTime)
+                try await snapshot.playIfCurrent(
+                    playback: playback, action: playItem, itemID: itemID, startTime: startTime)
             } catch {
                 guard let failure = ItemDetailPlayFailure(error: error) else { return }
                 Log.playback.error(
@@ -309,6 +316,7 @@ private struct PendingChapter {
 /// `openReader` (``ReaderPresenter``), and ``ItemDownloadButton`` downloads a book with audio.
 private struct ItemDetailActions: View {
     let model: ItemDetailModel
+    let button: ItemDetailModel.PlayButton
     @Environment(\.openReader) private var openReader
     /// There's a `playItem` action, no start in progress, and the item isn't gone from the server
     /// (``ItemDetailGoneState``).
@@ -318,7 +326,7 @@ private struct ItemDetailActions: View {
 
     var body: some View {
         let play = ItemDetailPlayPresentation(
-            button: model.playButton, isMissing: model.isMissing, canPlay: canPlay, canPause: canPause)
+            button: button, isMissing: model.isMissing, canPlay: canPlay, canPause: canPause)
         HStack(spacing: ABSSpacing.small) {
             Button(action: onPlay) {
                 let label = Label {

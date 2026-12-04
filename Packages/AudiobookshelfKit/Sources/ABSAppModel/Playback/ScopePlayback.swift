@@ -32,6 +32,7 @@ final class ScopePlayback: PlayerPlaybackControlling {
     var duration: Double { coordinator.duration }
     var rate: Double { coordinator.rate }
     var isPlaying: Bool { coordinator.isPlaying }
+    var isAtEnd: Bool { coordinator.isAtEnd }
     var isBuffering: Bool { coordinator.isBuffering }
     var isPlaybackRequested: Bool { coordinator.isPlaybackRequested }
     var isWaitingForNetwork: Bool { coordinator.isWaitingForNetwork }

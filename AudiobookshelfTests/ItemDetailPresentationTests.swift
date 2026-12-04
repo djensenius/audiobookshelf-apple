@@ -132,6 +132,144 @@ import Testing
         #expect(!control.isPlaybackRequested)
     }
 
+    @Test func aSameSessionPlayDoesNotMakeTheVisiblePauseInert() throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.session = PlaybackSession(id: "first", libraryItemId: "book", mediaType: .book)
+        control.isPlaybackRequested = true
+        current.bind(control)
+        let target = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        let changed = Mutex(false)
+        let snapshotChanged = Mutex(false)
+        withObservationTracking {
+            _ = ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book")
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        withObservationTracking {
+            _ = ItemDetailPlaybackSnapshot(current)
+        } onChange: {
+            snapshotChanged.withLock { $0 = true }
+        }
+        control.playRequestCount += 1
+        #expect(!changed.withLock { $0 })
+        #expect(snapshotChanged.withLock { $0 })
+        target.pause(ifCurrent: current)
+        #expect(!control.isPlaybackRequested)
+
+        control.isPlaybackRequested = true
+        let oldSession = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        control.session = PlaybackSession(id: "second", libraryItemId: "book", mediaType: .book)
+        oldSession.pause(ifCurrent: current)
+        #expect(control.isPlaybackRequested)
+    }
+
+    @Test func aDifferentPendingPlayDisablesOldBookEvenWhenAlreadyDisplayed() async throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let recorder = PlayRecorder()
+        let server = UUID()
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "a")
+        control.session = PlaybackSession(id: "a", libraryItemId: "a", mediaType: .book)
+        current.bind(control)
+        for requested in [false, true] {
+            control.isPlaybackRequested = requested
+            let before = ItemDetailPlaybackSnapshot(current)
+            control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "b")
+            control.playRequestCount += 1
+            #expect(!ItemDetailPlaybackSnapshot.canStart(playback: current))
+            let after = ItemDetailPlaybackSnapshot(current)
+            let presentation = ItemDetailPlayPresentation(
+                button: .resume, isMissing: false, canPlay: ItemDetailPlaybackSnapshot.canStart(playback: current))
+            #expect(!presentation.isEnabled)
+            try await before.playIfCurrent(playback: current, action: recorder.action, itemID: "a", startTime: nil)
+            try await after.playIfCurrent(playback: current, action: recorder.action, itemID: "a", startTime: nil)
+            #expect(recorder.starts.isEmpty)
+            #expect(control.pendingPlayKey?.libraryItemId == "b")
+            control.pendingPlayKey = nil
+        }
+    }
+
+    @Test func pausedReplayResumesButFinishedAndOtherSessionsStillPlayAgain() async throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let recorder = PlayRecorder()
+        let server = UUID()
+        let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.mediaKey = key
+        control.phase = .loaded
+        control.isAtEnd = true
+        current.bind(control)
+        func button(_ serverID: UUID = server, _ id: String = "book") -> ItemDetailModel.PlayButton {
+            ItemDetailPlayPresentation.button(.playAgain, playback: current, serverID: serverID, itemID: id)
+        }
+        #expect(button() == .playAgain)
+        #expect(ItemDetailPlayPresentation.startTime(for: button()) == 0)
+        // A replay starts, then pauses while the cache still says finished.
+        control.isAtEnd = false
+        control.isPlaybackRequested = true
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") != nil)
+        control.isPlaybackRequested = false
+        #expect(button() == .resume)
+        let start = ItemDetailPlayPresentation.startTime(for: button())
+        #expect(start == nil)
+        try await ItemDetailPlaybackSnapshot(current).playIfCurrent(
+            playback: current, action: recorder.action, itemID: "book", startTime: start)
+        #expect(recorder.starts.count == 1)
+        #expect(recorder.starts.first?.time == nil)
+        #expect(button(UUID()) == .playAgain)
+        #expect(button(server, "other") == .playAgain)
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book", episodeId: "episode")
+        #expect(button() == .playAgain)
+        control.mediaKey = key
+        control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "other")
+        #expect(button() == .playAgain)
+        control.pendingPlayKey = nil
+        control.phase = .unloaded
+        #expect(button() == .playAgain)
+        current.bind(nil)
+        #expect(button() == .playAgain)
+    }
+
+    @Test func queuedPlayRevalidatesBeforeDispatch() async throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let recorder = PlayRecorder()
+        let server = UUID()
+        let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.mediaKey = key
+        control.phase = .loaded
+        control.session = PlaybackSession(id: "one", libraryItemId: "book", mediaType: .book)
+        current.bind(control)
+
+        // Same key and session: the new request counter alone distinguishes a newer play.
+        let same = ItemDetailPlaybackSnapshot(current)
+        let task = Task {
+            try await same.playIfCurrent(playback: current, action: recorder.action, itemID: "book", startTime: 0)
+        }
+        control.playRequestCount += 1
+        try await task.value
+        #expect(recorder.starts.isEmpty)
+
+        let differentSession = ItemDetailPlaybackSnapshot(current)
+        control.session = PlaybackSession(id: "two", libraryItemId: "book", mediaType: .book)
+        try await differentSession.playIfCurrent(
+            playback: current, action: recorder.action, itemID: "book", startTime: 0)
+        #expect(recorder.starts.isEmpty)
+
+        let differentKey = ItemDetailPlaybackSnapshot(current)
+        control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "other")
+        try await differentKey.playIfCurrent(playback: current, action: recorder.action, itemID: "book", startTime: 0)
+        #expect(recorder.starts.isEmpty)
+        control.pendingPlayKey = nil
+        try await ItemDetailPlaybackSnapshot(current).playIfCurrent(
+            playback: current, action: recorder.action, itemID: "book", startTime: 0)
+        #expect(recorder.starts.count == 1)
+        #expect(recorder.starts.first?.time == 0)
+    }
+
     @Test func playbackChangesInvalidateTheDetailAndFinishedPlaybackReturnsPlayAgain() {
         let current = CurrentPlayback()
         let control = PreviewPlaybackControl(loaded: false)
@@ -487,6 +625,14 @@ import Testing
         #expect(ItemDownloadAlert(.meteredConfirmation, onlyWhileOpen: false).message == cellular)
         // Only the question says so; failures don't.
         #expect(ItemDownloadAlert(.startFailed, onlyWhileOpen: true).message == nil)
+    }
+}
+
+@MainActor
+private final class PlayRecorder {
+    var starts: [(item: String, time: TimeInterval?)] = []
+    var action: PlayItemAction {
+        PlayItemAction { [self] item, _, time in starts.append((item, time)) }
     }
 }
 

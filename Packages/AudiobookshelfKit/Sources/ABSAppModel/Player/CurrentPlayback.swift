@@ -52,6 +52,7 @@ public final class CurrentPlayback: PlayerPlaybackControlling {
     public var duration: Double { bound?.duration ?? 0 }
     public var rate: Double { bound?.rate ?? 1 }
     public var isPlaying: Bool { bound?.isPlaying ?? false }
+    public var isAtEnd: Bool { bound?.isAtEnd ?? false }
     public var isBuffering: Bool { bound?.isBuffering ?? false }
     public var isPlaybackRequested: Bool { bound?.isPlaybackRequested ?? false }
     public var isWaitingForNetwork: Bool { bound?.isWaitingForNetwork ?? false }

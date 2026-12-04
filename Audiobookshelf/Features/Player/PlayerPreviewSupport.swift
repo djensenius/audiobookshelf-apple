@@ -22,6 +22,7 @@ final class PreviewPlaybackControl: PlayerPlaybackControlling {
     var duration: Double = 0
     var rate: Double = 1
     var isPlaying = false
+    var isAtEnd = false
     var isBuffering = false
     var isPlaybackRequested = false
     var isWaitingForNetwork = false

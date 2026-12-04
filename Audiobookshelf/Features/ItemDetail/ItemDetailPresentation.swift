@@ -1,6 +1,7 @@
 import ABSAPI
 import ABSAppModel
 import ABSData
+import ABSPlayback
 import ABSUI
 import Foundation
 import SwiftUI
@@ -12,6 +13,22 @@ struct ItemDetailPlayPresentation: Equatable {
     let titleKey: String
     let systemImage: String
     let isEnabled: Bool
+
+    /// A replay paused before its progress update is a resume, not another restart.
+    @MainActor
+    static func button(
+        _ button: ItemDetailModel.PlayButton, playback: CurrentPlayback?, serverID: UUID?, itemID: String
+    ) -> ItemDetailModel.PlayButton {
+        guard button == .playAgain, let playback, let serverID, playback.phase == .loaded,
+            playback.mediaKey == MediaKey(serverConnectionID: serverID, libraryItemId: itemID),
+            playback.pendingPlayKey == nil, !playback.isPlaybackRequested, !playback.isAtEnd
+        else { return button }
+        return .resume
+    }
+
+    static func startTime(for button: ItemDetailModel.PlayButton) -> TimeInterval? {
+        button == .playAgain ? 0 : nil
+    }
 
     /// - Parameters:
     ///   - button: The model's ``ItemDetailModel/playButton``.
@@ -51,7 +68,7 @@ struct ItemDetailPauseTarget {
     private let key: MediaKey
     private let bindingGeneration: Int
     private let generation: Int
-    private let request: Int
+    private let sessionID: String?
 
     init?(playback: CurrentPlayback?, serverID: UUID?, itemID: String) {
         guard let playback, let binding = playback.current, let serverID else { return nil }
@@ -64,13 +81,14 @@ struct ItemDetailPauseTarget {
         self.key = key
         bindingGeneration = playback.bindingGeneration
         generation = playback.startGeneration
-        request = playback.playRequestCount
+        sessionID = playback.session?.id
     }
 
     func pause(ifCurrent playback: CurrentPlayback?) {
         guard let playback, playback.current === binding,
             playback.bindingGeneration == bindingGeneration,
-            playback.startGeneration == generation, playback.playRequestCount == request,
+            playback.startGeneration == generation,
+            playback.session?.id == sessionID,
             playback.isPlaybackRequested, (playback.pendingPlayKey ?? playback.mediaKey) == key,
             playback.pendingPlayKey == nil || playback.mediaKey == nil || playback.mediaKey == key
         else { return }
@@ -85,6 +103,9 @@ struct ItemDetailPlaybackSnapshot {
     private let bindingGeneration: Int
     private let key: MediaKey?
     private let pending: MediaKey?
+    private let phase: PlaybackCoordinator.Phase?
+    private let atEnd: Bool
+    private let sessionID: String?
     private let requested: Bool
     private let generation: Int
     private let request: Int
@@ -94,6 +115,9 @@ struct ItemDetailPlaybackSnapshot {
         bindingGeneration = playback?.bindingGeneration ?? 0
         key = playback?.mediaKey
         pending = playback?.pendingPlayKey
+        phase = playback?.phase
+        atEnd = playback?.isAtEnd ?? false
+        sessionID = playback?.session?.id
         requested = playback?.isPlaybackRequested ?? false
         generation = playback?.startGeneration ?? 0
         request = playback?.playRequestCount ?? 0
@@ -102,8 +126,22 @@ struct ItemDetailPlaybackSnapshot {
     func isCurrent(_ playback: CurrentPlayback?) -> Bool {
         playback?.current === binding && playback?.mediaKey == key && playback?.pendingPlayKey == pending
             && (playback?.bindingGeneration ?? 0) == bindingGeneration
+            && playback?.phase == phase && (playback?.isAtEnd ?? false) == atEnd
+            && playback?.session?.id == sessionID
             && (playback?.isPlaybackRequested ?? false) == requested
             && (playback?.startGeneration ?? 0) == generation && (playback?.playRequestCount ?? 0) == request
+    }
+
+    static func canStart(playback: CurrentPlayback?) -> Bool {
+        playback?.pendingPlayKey == nil
+    }
+
+    /// Revalidate inside the task, immediately before dispatching the play.
+    func playIfCurrent(
+        playback: CurrentPlayback?, action: PlayItemAction, itemID: String, startTime: TimeInterval?
+    ) async throws {
+        guard isCurrent(playback), Self.canStart(playback: playback) else { return }
+        try await action(itemID: itemID, startTime: startTime)
     }
 }
 

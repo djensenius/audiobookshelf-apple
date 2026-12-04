@@ -79,6 +79,7 @@ public final class PlaybackCoordinator {
     /// same value is the one seen earlier, not one begun after a stop. Not observed; read it again.
     public var startGeneration: Int { generation }
     /// Counts plays, and what cancels a play awaiting its streaming check; each play takes the next count, at once.
+    /// Observed so a control holding a request snapshot refreshes even on a same-media no-op play.
     public var playRequestCount: Int { policyCheck }
     /// The ``playRequestCount`` of the play that began the current start; `nil` when no play did (an auto-advance
     /// began it), or after a stop or a restore. Recovery's rebuilds (the HLS fallback among them) and a gone
@@ -115,6 +116,8 @@ public final class PlaybackCoordinator {
     @ObservationIgnored private var explicitLoadedPosition = false
     public var duration: Double { phase == .loaded ? engine.duration : unloadedDuration }
     public var isPlaying: Bool { phase == .loaded && engine.state == .playing }
+    /// The loaded media has ended; a play from here starts over rather than resuming.
+    public var isAtEnd: Bool { phase == .loaded && (reachedEnd || engine.state == .ended) }
     public var isBuffering: Bool {
         switch phase {
         case .starting: true
@@ -198,12 +201,12 @@ public final class PlaybackCoordinator {
     /// A new item is starting and its resume position isn't resolved yet, so jumps (which apply
     /// after it) aren't shown: the position stays 0 rather than jump ahead and snap back.
     private var isResolvingStart = false
-    @ObservationIgnored private var policyCheck = 0
+    private var policyCheck = 0
     /// When playback was last seen playing; drives auto-rewind on resume.
     @ObservationIgnored private var lastPlayedAt: Date?
     @ObservationIgnored private var lastPlayedSavedAt: Date?
     /// The media played to its end; the next play starts again from 0.
-    @ObservationIgnored private var reachedEnd = false
+    private var reachedEnd = false
     /// A seek's `didSeek` is still owed: after `loaded`, and only once the target lands.
     @ObservationIgnored private var awaitingSeekLanding = false
     /// What an interruption cancelled (``cancelHeldPlayIntent()``): the generation and play check

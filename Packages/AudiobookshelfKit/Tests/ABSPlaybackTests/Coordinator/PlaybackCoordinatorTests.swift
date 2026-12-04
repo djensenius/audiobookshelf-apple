@@ -207,6 +207,7 @@ struct PlaybackCoordinatorTests {
         h.setServerProgress("A", time: 3000, updated: h.clock.ago(3600), finished: serverFinished)
         await coordinator.play(itemID: "A", startTime: 3500)
         engine.finish()
+        #expect(coordinator.isAtEnd)
         #expect(h.lastPlayed.record?.isFinished == true)
         #expect(h.events.events.last == .ended)
 
@@ -215,8 +216,46 @@ struct PlaybackCoordinatorTests {
         #expect(engine.seeks == [0])
         #expect(coordinator.currentTime == 0)
         #expect(coordinator.isPlaying)
+        #expect(!coordinator.isAtEnd)
         #expect(engine.loads.count == 1)
         #expect(h.lastPlayed.record?.isFinished == false)
+    }
+
+    @Test func pausedReplayIsNotAtEndAndResumesWithoutRestarting() async {
+        await coordinator.play(itemID: "A", startTime: 3500)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = coordinator.isAtEnd
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        engine.finish()
+        #expect(changed.withLock { $0 })
+        #expect(coordinator.isAtEnd)
+        await coordinator.play(itemID: "A", startTime: 0)
+        #expect(!coordinator.isAtEnd)
+        await coordinator.seek(to: 100)
+        coordinator.pause()
+        #expect(!coordinator.isAtEnd)
+        let count = engine.seeks.count
+        await coordinator.play(itemID: "A")
+        #expect(!engine.seeks.dropFirst(count).contains(0))
+        #expect(coordinator.isPlaying)
+    }
+
+    @Test func sameMediaPlayInvalidatesRequestCountObservers() async {
+        await coordinator.play(itemID: "A")
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = coordinator.playRequestCount
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        let request = coordinator.playRequestCount
+        await coordinator.play(itemID: "A")
+        #expect(coordinator.playRequestCount == request + 1)
+        #expect(changed.withLock { $0 })
+        #expect(coordinator.isPlaying)
     }
 
     @Test func finishedRecordRestartsFromZeroAfterRelaunch() async throws {
