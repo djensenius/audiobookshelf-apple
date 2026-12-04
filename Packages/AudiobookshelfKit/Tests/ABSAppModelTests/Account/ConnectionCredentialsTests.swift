@@ -158,6 +158,44 @@ private final class CallCounter: Sendable {
         #expect(try await !credentials.refreshTokens(first) {})
     }
 
+    @Test func identicalSignInKeepsItsOwnRefreshAndSurvivesWaitingExpiry() async throws {
+        let recorder = ExpiryRecorder()
+        let vault = CredentialVault(keychain: InMemoryKeychain())
+        let credentials = ConnectionCredentials(connectionID: UUID(), vault: vault) { _, generation in
+            recorder.record(generation)
+        }
+        let session = StoredSession(tokens: first, openIDSession: nil)
+        _ = try await credentials.signIn(session, customHeaders: [:])
+        let old = try #require(await credentials.tokenSnapshot())
+        let oldGate = StubGate()
+        let oldRefresh = Task { try await credentials.refreshTokens(old) { await oldGate.pass() } }
+        await oldGate.arrived()
+        let joined = StubGate()
+        await credentials.observeRefreshJoins { joined.reach() }
+        let expiry = Task { await credentials.expireSessionAfterRefreshes(ifCurrent: old) }
+        await joined.arrived()
+
+        _ = try await credentials.signIn(session, customHeaders: [:])
+        let new = try #require(await credentials.tokenSnapshot())
+        #expect(old.tokens == new.tokens && old != new)
+        #expect(await !credentials.replaceTokens(expected: old, with: second))
+        #expect(await !credentials.expireSession(ifCurrent: old))
+        #expect(try await !credentials.refreshTokens(old) { Issue.record("Stale refresh ran") })
+        let newGate = StubGate()
+        let newRefresh = Task { try await credentials.refreshTokens(new) { await newGate.pass() } }
+        await newGate.arrived()
+        oldGate.open()
+        #expect(try await oldRefresh.value)
+        #expect(await !expiry.value)
+        #expect(await credentials.tokens() == first && recorder.recorded.isEmpty)
+        newGate.open()
+        #expect(try await newRefresh.value)
+        #expect(await credentials.replaceTokens(expected: new, with: second))
+        let rotated = try #require(await credentials.tokenSnapshot())
+        #expect(rotated.tokens == second)
+        #expect(rotated.sessionGeneration == new.sessionGeneration && rotated.sessionInitialTokens == first)
+    }
+
     @Test func signOutKeepsASessionANewerCallStored() async throws {
         let vault = CredentialVault(keychain: InMemoryKeychain())
         let id = UUID()
