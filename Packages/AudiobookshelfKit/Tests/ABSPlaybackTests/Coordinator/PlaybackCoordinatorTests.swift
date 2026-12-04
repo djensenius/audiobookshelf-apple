@@ -258,6 +258,24 @@ struct PlaybackCoordinatorTests {
         #expect(coordinator.isPlaying)
     }
 
+    @Test func pauseResumeCycleAdvancesObservableIntentWithoutANewPlayRequest() async {
+        await coordinator.play(itemID: "A")
+        let revision = coordinator.playbackIntentRevision
+        let request = coordinator.playRequestCount
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = coordinator.playbackIntentRevision
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        coordinator.pause()
+        await coordinator.resume()
+        #expect(changed.withLock { $0 })
+        #expect(coordinator.playbackIntentRevision == revision + 2)
+        #expect(coordinator.playRequestCount == request)
+        #expect(coordinator.isPlaying)
+    }
+
     @Test func finishedRecordRestartsFromZeroAfterRelaunch() async throws {
         h.setServerProgress("A", time: 3000, updated: h.clock.ago(3600))
         try await h.setLocalProgress("A", time: 3000, updated: h.clock.ago(3600))
@@ -664,6 +682,21 @@ struct PlaybackCoordinatorTests {
         #expect(h.events.events.isEmpty)
     }
 
+    @Test func pendingChapterPolicyCheckKeepsExplicitPositionUntilItStarts() async {
+        let gate = Gate()
+        h.policy.gate = gate
+        let play = Task { await coordinator.play(itemID: "A", startTime: 1234) }
+        await yieldUntil { coordinator.pendingPlayKey == h.key("A") }
+        #expect(coordinator.phase == .idle)
+        #expect(coordinator.isPlaybackRequested)
+        #expect(service.starts.isEmpty)
+        gate.open()
+        await play.value
+        #expect(engine.loads.last?.time == 1234)
+        #expect(coordinator.currentTime == 1234)
+        #expect(coordinator.isPlaying)
+    }
+
     @Test func pendingPlayKeyClearsWhenThePlayCommitsOrIsBlocked() async {
         await coordinator.play(itemID: "A")
         #expect(coordinator.pendingPlayKey == nil)
@@ -1064,6 +1097,7 @@ struct PlaybackCoordinatorTests {
         let play = Task { await coordinator.play(itemID: "A") }
         await yieldUntil { service.starts == ["A"] }
         #expect(coordinator.phase == .starting)
+        #expect(coordinator.isStartingPlayback)
         #expect(coordinator.isPlaybackRequested)
 
         let changes = Mutex(0)
@@ -1079,6 +1113,7 @@ struct PlaybackCoordinatorTests {
         gate.open()
         await play.value
         #expect(coordinator.phase == .loaded)
+        #expect(!coordinator.isStartingPlayback)
         #expect(!coordinator.isPlaybackRequested)
     }
 

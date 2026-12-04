@@ -17,11 +17,13 @@ final class PreviewPlaybackControl: PlayerPlaybackControlling {
     var error: PlaybackCoordinatorError?
     var startGeneration = 0
     var playRequestCount = 0
+    var playbackIntentRevision = 0
     var startPlayRequest: Int?
     var currentTime: Double = 0
     var duration: Double = 0
     var rate: Double = 1
     var isPlaying = false
+    var isStartingPlayback = false
     var isAtEnd = false
     var isBuffering = false
     var isPlaybackRequested = false
@@ -57,11 +59,13 @@ final class PreviewPlaybackControl: PlayerPlaybackControlling {
     }
 
     func resume(rewindingBy seconds: Double?) async {
+        playbackIntentRevision += 1
         isPlaybackRequested = true
         isPlaying = true
     }
 
     func pause() {
+        playbackIntentRevision += 1
         isPlaybackRequested = false
         isPlaying = false
     }

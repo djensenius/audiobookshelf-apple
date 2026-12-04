@@ -428,6 +428,7 @@ struct PlaybackCoordinatorJumpTests {
 
         // Loaded, with the catch-up seek in flight: play is requested, but the engine hasn't started.
         #expect(coordinator.phase == .loaded)
+        #expect(coordinator.isStartingPlayback)
         #expect(coordinator.isPlaybackRequested)
         #expect(!engine.isPlaybackRequested)
         coordinator.pause()
@@ -436,6 +437,7 @@ struct PlaybackCoordinatorJumpTests {
         await play.value
 
         #expect(!coordinator.isPlaying)
+        #expect(!coordinator.isStartingPlayback)
         #expect(!engine.isPlaybackRequested)
         #expect(startCount == 0)
 

@@ -81,6 +81,8 @@ public final class PlaybackCoordinator {
     /// Counts plays, and what cancels a play awaiting its streaming check; each play takes the next count, at once.
     /// Observed so a control holding a request snapshot refreshes even on a same-media no-op play.
     public var playRequestCount: Int { policyCheck }
+    /// Changes on playback intent commands, including pause/resume cycles within one session.
+    public private(set) var playbackIntentRevision = 0
     /// The ``playRequestCount`` of the play that began the current start; `nil` when no play did (an auto-advance
     /// began it), or after a stop or a restore. Recovery's rebuilds (the HLS fallback among them) and a gone
     /// session's replacement keep it: they carry on the same play.
@@ -116,6 +118,8 @@ public final class PlaybackCoordinator {
     @ObservationIgnored private var explicitLoadedPosition = false
     public var duration: Double { phase == .loaded ? engine.duration : unloadedDuration }
     public var isPlaying: Bool { phase == .loaded && engine.state == .playing }
+    /// A session or its initial catch-up seek is still in flight.
+    public var isStartingPlayback: Bool { phase == .starting || (phase == .loaded && isFinishingLoad) }
     /// The loaded media has ended; a play from here starts over rather than resuming.
     public var isAtEnd: Bool { phase == .loaded && (reachedEnd || engine.state == .ended) }
     public var isBuffering: Bool {
@@ -374,6 +378,7 @@ public final class PlaybackCoordinator {
         itemID: String, episodeID: String?, startTime: Double?, allowingMeteredNetwork: Bool, forceTranscode: Bool
     ) async {
         guard !isRetired else { return }
+        playbackIntentRevision &+= 1
         let key = MediaKey(
             serverConnectionID: sessions.serverConnectionID, libraryItemId: itemID, episodeId: episodeID)
         policyCheck += 1
@@ -763,6 +768,7 @@ public final class PlaybackCoordinator {
     /// for the time since it last played), or starts a session for a restored or failed one.
     public func resume(rewindingBy seconds: Double? = nil) async {
         guard !isRetired, let key = mediaKey else { return }
+        playbackIntentRevision &+= 1
         switch phase {
         case .idle: return
         case .starting,
@@ -841,6 +847,7 @@ public final class PlaybackCoordinator {
     /// Pauses, and cancels a play waiting on its streaming-policy check (``pendingPlayKey``).
     /// Always emits `paused`, even when already paused, so a sleep timer's pending resume can be cancelled.
     public func pause() {
+        playbackIntentRevision &+= 1
         defer { emit(.paused(time: currentTime)) }
         dropHeldPlay()
         recovery.notePlayIntent(false)
@@ -1207,6 +1214,7 @@ public final class PlaybackCoordinator {
     /// its seek, a start's) must not restart on the speaker. Like ``pause()``, always emits `paused`,
     /// even when already paused, so a sleep timer's pending resume is cancelled too.
     private func outputLost() {
+        playbackIntentRevision &+= 1
         defer { emit(.paused(time: currentTime)) }
         dropHeldPlay()
         // As a pause does: a play awaiting its streaming check doesn't start.
@@ -1253,6 +1261,7 @@ public final class PlaybackCoordinator {
     /// charge only gets its play intent back: no rewind or seek of the coordinator's own.
     public func resumeHeldPlayIntent() {
         guard let held = heldPlay else { return }
+        playbackIntentRevision &+= 1
         heldPlay = nil
         guard held == (generation, policyCheck), mediaKey != nil else { return }
         switch phase {
@@ -2020,6 +2029,7 @@ extension PlaybackCoordinator: SleepTimerPlaybackControl {
     @discardableResult
     public func play() -> Bool {
         guard !isRetired, phase == .loaded else { return false }
+        playbackIntentRevision &+= 1
         guard !engine.isPlaybackRequested else { return true }
         resumeIntent += 1
         resumingIntent = nil

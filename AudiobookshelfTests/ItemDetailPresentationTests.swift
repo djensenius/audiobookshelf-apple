@@ -54,6 +54,7 @@ import Testing
         let server = UUID()
         let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
         current.bind(control)
+        control.phase = .loaded
         control.mediaKey = key
         control.isPlaybackRequested = true
         func target(_ id: String = "book", _ serverID: UUID? = server) -> ItemDetailPauseTarget? {
@@ -84,6 +85,7 @@ import Testing
         let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
         let other = MediaKey(serverConnectionID: server, libraryItemId: "other")
         first.mediaKey = key
+        first.phase = .loaded
         first.isPlaybackRequested = true
         current.bind(first)
         let pause = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
@@ -111,6 +113,7 @@ import Testing
 
         let oldBinding = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
         second.mediaKey = key
+        second.phase = .loaded
         second.isPlaybackRequested = true
         current.bind(second)
         oldBinding.pause(ifCurrent: current)
@@ -120,16 +123,21 @@ import Testing
         #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") == nil)
     }
 
-    @Test func pendingFirstStartCanBePaused() throws {
+    @Test func pendingFirstStartCannotBeControlled() async throws {
         let current = CurrentPlayback()
         let control = PreviewPlaybackControl(loaded: false)
+        let recorder = PlayRecorder()
         let server = UUID()
         control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "book")
         control.isPlaybackRequested = true
         current.bind(control)
-        let target = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
-        target.pause(ifCurrent: current)
-        #expect(!control.isPlaybackRequested)
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") == nil)
+        #expect(!ItemDetailPlaybackSnapshot.canStart(playback: current))
+        try await ItemDetailPlaybackSnapshot(current).playIfCurrent(
+            playback: current, action: recorder.action, itemID: "book", startTime: 1234)
+        #expect(recorder.starts.isEmpty)
+        #expect(control.isPlaybackRequested)
+        #expect(control.pendingPlayKey?.libraryItemId == "book")
     }
 
     @Test func sameSessionPlayInvalidatesPauseAndFreshControlCanPause() throws {
@@ -137,6 +145,7 @@ import Testing
         let control = PreviewPlaybackControl(loaded: false)
         let server = UUID()
         control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.phase = .loaded
         control.session = PlaybackSession(id: "first", libraryItemId: "book", mediaType: .book)
         control.isPlaybackRequested = true
         current.bind(control)
@@ -174,23 +183,22 @@ import Testing
         let control = PreviewPlaybackControl(loaded: false)
         let server = UUID()
         let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
-        control.phase = .unloaded
+        control.phase = .loaded
         control.mediaKey = key
         control.session = PlaybackSession(id: "old", libraryItemId: "book", mediaType: .book)
-        control.pendingPlayKey = key
         control.isPlaybackRequested = true
         current.bind(control)
         let stale = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        control.pendingPlayKey = key
         control.playRequestCount += 1
         stale.pause(ifCurrent: current)
         #expect(control.isPlaybackRequested)
         #expect(control.pendingPlayKey == key)
-        let fresh = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
-        fresh.pause(ifCurrent: current)
-        #expect(!control.isPlaybackRequested)
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") == nil)
+        #expect(!ItemDetailPlaybackSnapshot.canStart(playback: current))
     }
 
-    @Test func pausedStartResumesWithoutReplacingItsPosition() async throws {
+    @Test func startingAndCatchUpAreNonInteractive() async throws {
         let current = CurrentPlayback()
         let control = PreviewPlaybackControl(loaded: false)
         let recorder = PlayRecorder()
@@ -203,17 +211,14 @@ import Testing
         func button(_ serverID: UUID = server, _ id: String = "book") -> ItemDetailModel.PlayButton {
             ItemDetailPlayPresentation.button(.playAgain, playback: current, serverID: serverID, itemID: id)
         }
-        #expect(button() == .resume)
-        #expect(ItemDetailPlayPresentation.canResumeInFlight(playback: current, serverID: server, itemID: "book"))
-        let presentation = ItemDetailPlayPresentation(button: button(), isMissing: false, canPlay: true)
-        #expect(presentation.titleKey == "ButtonItemDetailResume")
-        #expect(presentation.isEnabled)
+        #expect(button() == .playAgain)
+        let presentation = ItemDetailPlayPresentation(
+            button: button(), isMissing: false, canPlay: ItemDetailPlaybackSnapshot.canStart(playback: current))
+        #expect(!presentation.isEnabled)
         let start = ItemDetailPlayPresentation.startTime(for: button())
-        #expect(start == nil)
         try await ItemDetailPlaybackSnapshot(current).playIfCurrent(
             playback: current, action: recorder.action, itemID: "book", startTime: start)
-        #expect(recorder.starts.count == 1)
-        #expect(recorder.starts.first?.time == nil)
+        #expect(recorder.starts.isEmpty)
         #expect(control.currentTime == 1_234)
         #expect(button(UUID()) == .playAgain)
         #expect(button(server, "other") == .playAgain)
@@ -222,11 +227,65 @@ import Testing
         control.mediaKey = key
         control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "other")
         #expect(button() == .playAgain)
-        #expect(!ItemDetailPlayPresentation.canResumeInFlight(playback: current, serverID: server, itemID: "book"))
         control.pendingPlayKey = nil
+        control.phase = .loaded
+        control.isStartingPlayback = true
+        control.isPlaybackRequested = true
+        #expect(!ItemDetailPlaybackSnapshot.canStart(playback: current))
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") == nil)
+        try await ItemDetailPlaybackSnapshot(current).playIfCurrent(
+            playback: current, action: recorder.action, itemID: "book", startTime: 0)
+        #expect(recorder.starts.isEmpty)
+        control.isStartingPlayback = false
+        #expect(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book") != nil)
         #expect(
             ItemDetailPlayPresentation.button(.unavailable, playback: current, serverID: server, itemID: "book")
                 == .unavailable)
+    }
+
+    @Test func staleActionsCannotUndoPauseResumeCycles() async throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let recorder = PlayRecorder()
+        let server = UUID()
+        control.phase = .loaded
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.session = PlaybackSession(id: "session", libraryItemId: "book", mediaType: .book)
+        control.isPlaybackRequested = true
+        current.bind(control)
+        let stalePause = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book")
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        control.pause()
+        await control.resume(rewindingBy: nil)
+        #expect(control.playRequestCount == 0)
+        #expect(changed.withLock { $0 })
+        stalePause.pause(ifCurrent: current)
+        #expect(control.isPlaybackRequested)
+        let fresh = try #require(ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book"))
+        fresh.pause(ifCurrent: current)
+        #expect(!control.isPlaybackRequested)
+
+        let snapshot = ItemDetailPlaybackSnapshot(current)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let queued = Task {
+            for await _ in gate { break }
+            try await snapshot.playIfCurrent(playback: current, action: recorder.action, itemID: "book", startTime: nil)
+        }
+        await control.resume(rewindingBy: nil)
+        control.pause()
+        release.yield(())
+        release.finish()
+        try await queued.value
+        #expect(recorder.starts.isEmpty)
+        #expect(!control.isPlaybackRequested)
+        try await ItemDetailPlaybackSnapshot(current).playIfCurrent(
+            playback: current, action: recorder.action, itemID: "book", startTime: nil)
+        #expect(recorder.starts.count == 1)
     }
 
     @Test func endedCurrentBookOverridesStaleProgressButNotUnavailableOrOtherMedia() async throws {
@@ -379,7 +438,7 @@ import Testing
         func target() -> ItemDetailPauseTarget? {
             ItemDetailPauseTarget(playback: current, serverID: server, itemID: "book")
         }
-        #expect(target() != nil)
+        #expect(target() == nil)
         control.phase = .loaded
         #expect(target() != nil)
         let changed = Mutex(false)

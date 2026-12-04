@@ -26,18 +26,8 @@ struct ItemDetailPlayPresentation: Equatable {
         else { return button }
         if playback.isAtEnd { return .playAgain }
         guard !playback.isPlaybackRequested else { return button }
-        if playback.phase == .starting || (playback.phase == .loaded && button == .playAgain) { return .resume }
+        if playback.phase == .loaded && !playback.isStartingPlayback && button == .playAgain { return .resume }
         return button
-    }
-
-    /// A paused start can be resumed even while this screen's original play task is in flight.
-    @MainActor
-    static func canResumeInFlight(playback: CurrentPlayback?, serverID: UUID?, itemID: String) -> Bool {
-        guard let playback, let serverID,
-            playback.mediaKey == MediaKey(serverConnectionID: serverID, libraryItemId: itemID),
-            playback.pendingPlayKey == nil, !playback.isPlaybackRequested, !playback.isAtEnd
-        else { return false }
-        return playback.phase == .starting || playback.phase == .loaded
     }
 
     static func startTime(for button: ItemDetailModel.PlayButton) -> TimeInterval? {
@@ -84,13 +74,13 @@ struct ItemDetailPauseTarget {
     private let generation: Int
     private let sessionID: String?
     private let request: Int
+    private let intent: Int
 
     init?(playback: CurrentPlayback?, serverID: UUID?, itemID: String) {
         guard let playback, let binding = playback.current, let serverID else { return nil }
         let key = MediaKey(serverConnectionID: serverID, libraryItemId: itemID)
-        guard playback.isPlaybackRequested, (playback.pendingPlayKey ?? playback.mediaKey) == key,
-            // Pausing a pending switch also pauses the old media. Don't affect another item.
-            playback.pendingPlayKey == nil || playback.mediaKey == nil || playback.mediaKey == key
+        guard playback.phase == .loaded, !playback.isStartingPlayback, playback.pendingPlayKey == nil,
+            playback.isPlaybackRequested, playback.mediaKey == key
         else { return nil }
         self.binding = binding
         self.key = key
@@ -98,6 +88,7 @@ struct ItemDetailPauseTarget {
         generation = playback.startGeneration
         sessionID = playback.session?.id
         request = playback.playRequestCount
+        intent = playback.playbackIntentRevision
     }
 
     func pause(ifCurrent playback: CurrentPlayback?) {
@@ -106,8 +97,9 @@ struct ItemDetailPauseTarget {
             playback.startGeneration == generation,
             playback.session?.id == sessionID,
             playback.playRequestCount == request,
-            playback.isPlaybackRequested, (playback.pendingPlayKey ?? playback.mediaKey) == key,
-            playback.pendingPlayKey == nil || playback.mediaKey == nil || playback.mediaKey == key
+            playback.playbackIntentRevision == intent,
+            playback.phase == .loaded, !playback.isStartingPlayback, playback.pendingPlayKey == nil,
+            playback.isPlaybackRequested, playback.mediaKey == key
         else { return }
         playback.pause()
     }
@@ -126,6 +118,7 @@ struct ItemDetailPlaybackSnapshot {
     private let requested: Bool
     private let generation: Int
     private let request: Int
+    private let intent: Int
 
     init(_ playback: CurrentPlayback?) {
         binding = playback?.current
@@ -138,6 +131,7 @@ struct ItemDetailPlaybackSnapshot {
         requested = playback?.isPlaybackRequested ?? false
         generation = playback?.startGeneration ?? 0
         request = playback?.playRequestCount ?? 0
+        intent = playback?.playbackIntentRevision ?? 0
     }
 
     func isCurrent(_ playback: CurrentPlayback?) -> Bool {
@@ -147,10 +141,12 @@ struct ItemDetailPlaybackSnapshot {
             && playback?.session?.id == sessionID
             && (playback?.isPlaybackRequested ?? false) == requested
             && (playback?.startGeneration ?? 0) == generation && (playback?.playRequestCount ?? 0) == request
+            && (playback?.playbackIntentRevision ?? 0) == intent
     }
 
     static func canStart(playback: CurrentPlayback?) -> Bool {
-        playback?.pendingPlayKey == nil
+        playback?.pendingPlayKey == nil && !(playback?.isStartingPlayback ?? false)
+            && playback?.phase != .starting
     }
 
     /// Revalidate inside the task, immediately before dispatching the play.

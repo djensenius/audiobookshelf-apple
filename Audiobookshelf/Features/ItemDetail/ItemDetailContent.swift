@@ -12,7 +12,7 @@ import SwiftUI
 ///
 /// Play and chapters start playback through the environment's `playItem`, which is `nil` while
 /// signed out (and until the shell provides it), so starts are disabled then, while a start is
-/// in progress, and while the item is gone. Pause remains available during this book's start.
+/// in progress, and while the item is gone. Playback controls are disabled during startup.
 /// A failed start shows an alert through `playFailure`.
 struct ItemDetailContent: View {
     let model: ItemDetailModel
@@ -24,8 +24,7 @@ struct ItemDetailContent: View {
     @State private var showsFullscreenCover = false
     /// Here rather than in ``ItemDetailActions``, which compact and regular width build in
     /// different places, so a size class change mid-start keeps it.
-    @State private var startsInFlight = 0
-    private var isStarting: Bool { startsInFlight > 0 }
+    @State private var isStarting = false
     @State private var playFailure: ItemDetailPlayFailure?
     /// The chapter whose confirmation is showing.
     @State private var pendingChapter: PendingChapter?
@@ -40,18 +39,14 @@ struct ItemDetailContent: View {
         let canStart =
             playItem != nil && !isStarting && !isGone
             && ItemDetailPlaybackSnapshot.canStart(playback: playback)
-        let canResumeInFlight =
-            isStarting && playItem != nil && !isGone
-            && ItemDetailPlayPresentation.canResumeInFlight(
-                playback: playback, serverID: serverID, itemID: model.itemID)
         let button = ItemDetailPlayPresentation.button(
             model.playButton, playback: playback, serverID: serverID, itemID: model.itemID)
         let pauseTarget =
-            !isGone && model.playButton != .unavailable
+            !isGone && !isStarting && model.playButton != .unavailable
             ? ItemDetailPauseTarget(playback: playback, serverID: serverID, itemID: model.itemID) : nil
         let playbackSnapshot = ItemDetailPlaybackSnapshot(playback)
         let actions = ItemDetailActions(
-            model: model, button: button, canPlay: canStart || canResumeInFlight, canPause: pauseTarget != nil
+            model: model, button: button, canPlay: canStart, canPause: pauseTarget != nil
         ) {
             guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
             else { return }
@@ -59,12 +54,10 @@ struct ItemDetailContent: View {
                 pauseTarget.pause(ifCurrent: playback)
                 return
             }
-            guard canStart || canResumeInFlight, playbackSnapshot.isCurrent(playback) else { return }
+            guard canStart, playbackSnapshot.isCurrent(playback) else { return }
             // `0` for Play again, so a finished book starts over; `nil` resumes from the server's
             // position.
-            play(
-                startTime: ItemDetailPlayPresentation.startTime(for: button), snapshot: playbackSnapshot,
-                allowWhileStarting: canResumeInFlight)
+            play(startTime: ItemDetailPlayPresentation.startTime(for: button), snapshot: playbackSnapshot)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: ABSSpacing.large) {
@@ -175,14 +168,12 @@ struct ItemDetailContent: View {
 
     /// Starts playback from `startTime`, or from the server's position when it's `nil`, and
     /// shows an alert if that fails.
-    private func play(
-        startTime: TimeInterval?, snapshot: ItemDetailPlaybackSnapshot, allowWhileStarting: Bool = false
-    ) {
-        guard let playItem, !isStarting || allowWhileStarting else { return }
+    private func play(startTime: TimeInterval?, snapshot: ItemDetailPlaybackSnapshot) {
+        guard let playItem, !isStarting else { return }
         let itemID = model.itemID
-        startsInFlight += 1
+        isStarting = true
         Task {
-            defer { startsInFlight -= 1 }
+            defer { isStarting = false }
             guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
             else { return }
             do {

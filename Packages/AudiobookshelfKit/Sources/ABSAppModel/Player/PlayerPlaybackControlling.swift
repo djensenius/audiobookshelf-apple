@@ -21,6 +21,8 @@ public protocol PlayerPlaybackControlling: AnyObject, Observable {
     var startGeneration: Int { get }
     /// ``PlaybackCoordinator/playRequestCount``.
     var playRequestCount: Int { get }
+    /// ``PlaybackCoordinator/playbackIntentRevision``.
+    var playbackIntentRevision: Int { get }
     /// ``PlaybackCoordinator/startPlayRequest``: which play began the current start.
     var startPlayRequest: Int? { get }
     /// Global seconds.
@@ -28,6 +30,7 @@ public protocol PlayerPlaybackControlling: AnyObject, Observable {
     var duration: Double { get }
     var rate: Double { get }
     var isPlaying: Bool { get }
+    var isStartingPlayback: Bool { get }
     var isAtEnd: Bool { get }
     var isBuffering: Bool { get }
     /// The play intent: `true` while starting, playing or stalled with play requested.
