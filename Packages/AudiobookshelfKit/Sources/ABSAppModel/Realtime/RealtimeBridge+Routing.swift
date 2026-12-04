@@ -29,6 +29,12 @@ extension RealtimeBridge {
             bookmarks()?.replaceAll(from: user)
         }
         onLibraryChange = { [weak library] in library?.applyLibraryChange($0, connectionKey: $1) }
+        serverFeatures = { [weak accounts] identity in
+            guard let accounts, accounts.activeConnection?.id == identity.connectionID,
+                accounts.authorization?.user.id == identity.userID
+            else { return nil }
+            return accounts.features
+        }
         onRssFeedChange = { [weak library] in library?.applyRssFeedChange($0, connectionKey: $1) }
         playbackSnapshot = { [weak playback] in playback.flatMap(Self.snapshot(of:)) }
         onStreamReset = { [weak playback] in playback?.handleStreamReset(sessionID: $0.streamId) }

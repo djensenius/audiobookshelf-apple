@@ -48,6 +48,11 @@ import Testing
         #expect(ServerFeatures(serverVersion: "unknown") == nil)
     }
 
+    @Test(arguments: [("2.35.9", false), ("2.36.0", true), ("2.36.1", true), ("3.0.0", true)])
+    func authorCountEventBoundary(version: String, supported: Bool) throws {
+        #expect(try #require(ServerFeatures(serverVersion: version)).supportsAuthorCountEvents == supported)
+    }
+
     @Test(arguments: [("2.26.0", true), ("2.26.2", true), ("2.26.3", false), ("2.28.0", false)])
     func nullIndexEpisodeTracksNeedTokenFallbackBelow2_26_3(version: String, needsFallback: Bool) throws {
         let features = try #require(ServerFeatures(serverVersion: version))
