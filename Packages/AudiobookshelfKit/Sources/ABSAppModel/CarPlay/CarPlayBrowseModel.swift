@@ -48,7 +48,6 @@ public final class CarPlayBrowseModel {
         fileprivate let destination: CarPlayDestination
         fileprivate let offset: Int
         fileprivate let operation: Int
-        fileprivate let retriedRefresh: Bool
     }
 
     public let identity: SessionIdentity
@@ -269,12 +268,20 @@ public final class CarPlayBrowseModel {
         }
     }
 
-    /// The offset to show `destination`'s list from after a refresh: `offset`, unless the loaded
-    /// list got shorter and the page from it is empty, with no "More…" to leave it; then the
-    /// first page.
+    /// Return to the first page only after a successful, finished load proves this page is empty.
     public func offset(of destination: CarPlayDestination, afterRefreshFrom offset: Int) -> Int {
-        guard offset > 0, status(destination) == .loaded, list(destination, offset: offset).rows.isEmpty else {
+        guard isServed, !Task.isCancelled, itemCapacity > 0, offset > 0, !refreshing.contains(destination),
+            failureAttempt(destination) == nil, !failedRefreshes.contains(destination),
+            status(destination) == .loaded, list(destination, offset: offset).rows.isEmpty
+        else {
             return offset
+        }
+        switch destination {
+        case .libraries, .library:
+            guard !store.isLoading, store.error == nil else { return offset }
+        default:
+            guard let pager = sources[destination]?.pager, !pager.isLoading, pager.error == nil, pager.reachedEnd
+            else { return offset }
         }
         return 0
     }
@@ -304,13 +311,16 @@ public final class CarPlayBrowseModel {
             let current =
                 navigationMore(destination, offset: offset)
                 ?? list(destination, offset: offset).rows.first { if case .more = $0.action { true } else { false } }
-            guard let current, case .more(_, let next) = current.action else { return nil }
+            guard let current, case .more(_, let next) = current.action, next > offset else {
+                let corrected = self.offset(of: destination, afterRefreshFrom: offset)
+                return corrected == offset ? nil : corrected
+            }
             let operation = operations[destination]
             await load(destination, offset: next)
             guard isServed, !Task.isCancelled else { return nil }
             if refreshing.contains(destination) || operations[destination] != operation { continue }
             if list(destination, offset: next).rows.isEmpty, navigationRetry(destination, offset: next) == nil {
-                return offset
+                return self.offset(of: destination, afterRefreshFrom: offset)
             }
             return next
         }
@@ -349,8 +359,8 @@ public final class CarPlayBrowseModel {
         guard let pager = source(for: destination)?.pager else { return }
         let needed = builder.rowsNeeded(offset: offset)
         for index in 0..<Self.maximumPagesPerLoad {
-            guard (pager.loadedCount < needed || (retry && index == 0)), !pager.reachedEnd, isServed,
-                operations[destination] == operation, sources[destination]?.pager === pager,
+            guard isServed, operations[destination] == operation, sources[destination]?.pager === pager,
+                (pager.isLoading || ((pager.loadedCount < needed || (retry && index == 0)) && !pager.reachedEnd)),
                 let page = pager.loadNextPage()
             else {
                 return
@@ -364,6 +374,14 @@ public final class CarPlayBrowseModel {
                 return
             }
             answered.insert(destination)
+        }
+        // Empty pages can start a bounded automatic load just as the loop reaches its limit.
+        // Join those already-started requests before deciding whether an offset is out of range.
+        for _ in 0..<pager.maxEmptyPagesInARow {
+            guard isServed, !Task.isCancelled, operations[destination] == operation,
+                sources[destination]?.pager === pager, pager.isLoading, let page = pager.loadNextPage()
+            else { return }
+            await page.value
         }
     }
 
@@ -386,17 +404,14 @@ public final class CarPlayBrowseModel {
         }
         guard isServed, !Task.isCancelled, operations[destination] == operation else { return nil }
         return RetryResult(
-            owner: ObjectIdentifier(self), destination: destination, offset: offset, operation: operation,
-            retriedRefresh: retriedRefresh)
+            owner: ObjectIdentifier(self), destination: destination, offset: offset, operation: operation)
     }
 
     /// Resolves a completed retry only while it still owns the same session and page.
     public func offset(afterRetry result: RetryResult, in destination: CarPlayDestination, from offset: Int) -> Int? {
-        guard isServed, result.owner == ObjectIdentifier(self), result.destination == destination,
+        guard isServed, !Task.isCancelled, result.owner == ObjectIdentifier(self), result.destination == destination,
             result.offset == offset, operations[destination] == result.operation, !refreshing.contains(destination)
         else { return nil }
-        guard result.retriedRefresh, failureAttempt(destination) == nil, !failedRefreshes.contains(destination)
-        else { return offset }
         return self.offset(of: destination, afterRefreshFrom: offset)
     }
 
@@ -585,6 +600,8 @@ private protocol CarPlayPager: AnyObject {
     var loadedCount: Int { get }
     var loadedPageCount: Int { get }
     var refreshRevision: Int { get }
+    var isLoading: Bool { get }
+    var maxEmptyPagesInARow: Int { get }
     var reachedEnd: Bool { get }
     var error: (any Error)? { get }
     func loadNextPage() -> Task<Void, Never>?

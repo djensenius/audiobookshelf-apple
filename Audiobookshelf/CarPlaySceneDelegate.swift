@@ -628,7 +628,7 @@
             }
         }
 
-        /// Both retry controls correct a page emptied by a successful first-page refresh retry.
+        /// Both retry controls correct a page emptied by a successful recovery.
         private func retry(
             _ row: CarPlayRow, from entry: BrowseTemplate, page: CarPlayList, browse: CarPlayBrowseModel, offset: Int
         ) {
@@ -638,13 +638,13 @@
                     || browse.navigationRetry(page.destination, offset: offset) == row
             else { return }
             entry.navigationGeneration += 1
-            let generation = entry.navigationGeneration
             Task { [weak self, weak entry, weak browse] in
+                // A later More tap may fail after the list shrinks. It must not invalidate this
+                // correction unless it actually moves the template to a different offset.
                 guard let self, let entry, let browse,
                     let result = await browse.retry(row, in: page.destination, offset: offset),
                     self.browse === browse, self.browseTemplates.contains(where: { $0 === entry }),
                     entry.destination == page.destination, entry.offset == offset,
-                    entry.navigationGeneration == generation,
                     let reset = browse.offset(afterRetry: result, in: page.destination, from: offset)
                 else { return }
                 guard reset != offset else { return }
@@ -696,7 +696,8 @@
             let (destination, offset) = (entry.destination, entry.offset)
             Task { [weak self, weak entry] in
                 await browse.refresh(destination, offset: offset)
-                guard let self, let entry, self.browse === browse, entry.destination == destination,
+                guard !Task.isCancelled, let self, let entry, self.browse === browse,
+                    self.browseTemplates.contains(where: { $0 === entry }), entry.destination == destination,
                     entry.offset == offset
                 else { return }
                 let reset = browse.offset(of: destination, afterRefreshFrom: offset)
