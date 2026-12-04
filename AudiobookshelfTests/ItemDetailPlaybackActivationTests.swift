@@ -1,5 +1,6 @@
 #if os(macOS)
     import ABSAppModel
+    import ABSCore
     import ABSData
     import ABSPlayback
     import ABSUI
@@ -30,7 +31,7 @@
     @MainActor
     @Suite(.timeLimit(.minutes(1)))
     struct ItemDetailPlaybackActivationTests {
-        @Test func loadedPlaybackCanPauseWhileNowPlayingActivationHoldsTheScreensPlayTask() async throws {
+        @Test func loadedPlaybackCanPauseAndResumeWhileNowPlayingActivationHoldsTheScreensPlayTask() async throws {
             try await AccessibilityTree.with {
                 let item = ItemDetailPreviewData.book
                 let model = ItemDetailModel(
@@ -48,7 +49,9 @@
                 let play = PlayItemAction { itemID, _, _ in
                     starts += 1
                     control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: itemID)
+                    control.session = PlaybackSession(id: "first", libraryItemId: itemID, mediaType: .book)
                     control.phase = .loaded
+                    control.currentTime = 1234
                     await control.resume(rewindingBy: nil)
                     await activation.claimSystemPrimary { control.isPlaybackRequested }
                 }
@@ -97,9 +100,16 @@
                 #expect(!control.isPlaybackRequested)
                 #expect(!control.isPlaying)
                 #expect(activation.isHeld)
-                let paused = try await button("ButtonPlay")
-                // Pause doesn't free the local task: a second Play (and chapters) must still wait.
-                #expect(try !call("isAccessibilityEnabled", on: paused))
+                let paused = try await button("ButtonItemDetailResume")
+                #expect(try call("isAccessibilityEnabled", on: paused))
+                #expect(try call("accessibilityPerformPress", on: paused))
+                let resumed = try await button("ButtonPause")
+                #expect(try call("isAccessibilityEnabled", on: resumed))
+                #expect(control.isPlaying)
+                #expect(control.currentTime == 1234)
+                #expect(control.session?.id == "first")
+                #expect(activation.isHeld)
+                #expect(!activation.returned)
                 #expect(starts == 1)
             }
         }

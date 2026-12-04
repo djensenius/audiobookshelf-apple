@@ -288,6 +288,97 @@ import Testing
         #expect(recorder.starts.count == 1)
     }
 
+    @Test func resumeTargetsOnlyTheLoadedPausedBook() async throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.phase = .loaded
+        control.mediaKey = key
+        control.session = PlaybackSession(id: "session", libraryItemId: "book", mediaType: .book)
+        control.currentTime = 1234
+        current.bind(control)
+        func target(_ serverID: UUID = server, _ itemID: String = "book") -> ItemDetailResumeTarget? {
+            ItemDetailResumeTarget(playback: current, serverID: serverID, itemID: itemID)
+        }
+        #expect(target(UUID()) == nil)
+        #expect(target(server, "other") == nil)
+        for fallback: ItemDetailModel.PlayButton in [.play, .resume, .playAgain] {
+            #expect(
+                ItemDetailPlayPresentation.button(fallback, playback: current, serverID: server, itemID: "book")
+                    == .resume)
+        }
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book", episodeId: "episode")
+        #expect(target() == nil)
+        control.mediaKey = key
+        control.pendingPlayKey = key
+        #expect(target() == nil)
+        control.pendingPlayKey = nil
+        control.phase = .starting
+        #expect(target() == nil)
+        control.phase = .loaded
+        control.isStartingPlayback = true
+        #expect(target() == nil)
+        control.isStartingPlayback = false
+        control.isAtEnd = true
+        #expect(target() == nil)
+        control.isAtEnd = false
+        let resume = try #require(target())
+        await resume.resume(ifCurrent: current)
+        #expect(control.isPlaying)
+        #expect(control.currentTime == 1234)
+        #expect(control.session?.id == "session")
+        #expect(control.playRequestCount == 0)
+        #expect(target() == nil)
+    }
+
+    @Test(arguments: [
+        "cycle", "requested", "session", "generation", "request", "pendingSame", "pendingOther",
+        "starting", "catchUp", "ended", "item", "account", "episode", "rebind", "unbind",
+    ])
+    func queuedResumeRejectsChangedPlayback(change: String) async throws {
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
+        control.phase = .loaded
+        control.mediaKey = key
+        control.session = PlaybackSession(id: "session", libraryItemId: "book", mediaType: .book)
+        current.bind(control)
+        let resume = try #require(ItemDetailResumeTarget(playback: current, serverID: server, itemID: "book"))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let queued = Task {
+            for await _ in gate { break }
+            await resume.resume(ifCurrent: current)
+        }
+        switch change {
+        case "cycle":
+            await control.resume(rewindingBy: nil)
+            control.pause()
+        case "requested": await control.resume(rewindingBy: nil)
+        case "session": control.session = PlaybackSession(id: "new", libraryItemId: "book", mediaType: .book)
+        case "generation": control.startGeneration += 1
+        case "request": control.playRequestCount += 1
+        case "pendingSame": control.pendingPlayKey = key
+        case "pendingOther": control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "other")
+        case "starting": control.phase = .starting
+        case "catchUp": control.isStartingPlayback = true
+        case "ended": control.isAtEnd = true
+        case "item": control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "other")
+        case "account": control.mediaKey = MediaKey(serverConnectionID: UUID(), libraryItemId: "book")
+        case "episode":
+            control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "book", episodeId: "episode")
+        case "rebind": current.bind(control)
+        case "unbind": current.bind(nil)
+        default: Issue.record("Unknown playback change")
+        }
+        let intent = control.playbackIntentRevision
+        release.yield(())
+        release.finish()
+        await queued.value
+        #expect(control.playbackIntentRevision == intent)
+    }
+
     @Test func endedCurrentBookOverridesStaleProgressButNotUnavailableOrOtherMedia() async throws {
         let current = CurrentPlayback()
         let control = PreviewPlaybackControl(loaded: false)

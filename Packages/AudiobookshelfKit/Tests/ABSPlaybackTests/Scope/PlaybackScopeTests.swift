@@ -356,6 +356,23 @@ struct PlaybackScopeTests {
         #expect(try #require(b.sessions.made.last).primaryRequests == ["application", "system"])
     }
 
+    @Test func pausedLoadedBookResumesWithoutANewSessionWhileActivationIsHeld() async throws {
+        let b = try BridgedScope()
+        defer { b.gate.open() }
+        let play = try await b.playHoldingActivation()
+        let session = try #require(b.s.coordinator.session)
+        let position = b.s.coordinator.currentTime
+        b.s.coordinator.pause()
+        let resume = Task { await b.scope.resume(rewindingBy: nil) }
+        try #require(await eventually { b.s.coordinator.isPlaying })
+        #expect(b.s.coordinator.session?.id == session.id)
+        #expect(b.s.h.service.starts == ["a"])
+        #expect(b.s.coordinator.currentTime == position)
+        #expect(!b.s.coordinator.isStartingPlayback)
+        await b.finish(play)
+        await resume.value
+    }
+
     // MARK: Retire
 
     @Test func retireStopsSynchronously() async throws {

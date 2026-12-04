@@ -26,7 +26,7 @@ struct ItemDetailPlayPresentation: Equatable {
         else { return button }
         if playback.isAtEnd { return .playAgain }
         guard !playback.isPlaybackRequested else { return button }
-        if playback.phase == .loaded && !playback.isStartingPlayback && button == .playAgain { return .resume }
+        if playback.phase == .loaded && !playback.isStartingPlayback { return .resume }
         return button
     }
 
@@ -102,6 +102,32 @@ struct ItemDetailPauseTarget {
             playback.isPlaybackRequested, playback.mediaKey == key
         else { return }
         playback.pause()
+    }
+}
+
+/// Resume only the loaded, paused book that was presented, never a restored or ended session.
+/// Unlike a new play, this can run while the original play still awaits Now Playing activation.
+@MainActor
+struct ItemDetailResumeTarget {
+    private let snapshot: ItemDetailPlaybackSnapshot
+
+    init?(playback: CurrentPlayback?, serverID: UUID?, itemID: String) {
+        guard let playback, let serverID, playback.current != nil, playback.session != nil,
+            playback.mediaKey == MediaKey(serverConnectionID: serverID, libraryItemId: itemID),
+            Self.canResume(playback)
+        else { return nil }
+        snapshot = ItemDetailPlaybackSnapshot(playback)
+    }
+
+    private static func canResume(_ playback: CurrentPlayback) -> Bool {
+        playback.phase == .loaded && ItemDetailPlaybackSnapshot.canStart(playback: playback)
+            && !playback.isPlaybackRequested && !playback.isAtEnd
+    }
+
+    /// Called inside the task: validate again immediately before dispatching to the current binding.
+    func resume(ifCurrent playback: CurrentPlayback?) async {
+        guard let playback, snapshot.isCurrent(playback), Self.canResume(playback) else { return }
+        await playback.resume(rewindingBy: nil)
     }
 }
 
