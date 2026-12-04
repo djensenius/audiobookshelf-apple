@@ -35,10 +35,11 @@ codesign -d --entitlements :- "$app"
 security cms -D -i "$app/embedded.mobileprovision"
 ```
 
-Both entitlement sets must include `com.apple.developer.carplay-audio` as
-`true` for the expected app ID. Do not publish the provisioning profile.
-For TestFlight, follow [the release guide](release.md); a successful Debug
-build does not verify distribution signing.
+The signed iOS app's entitlements and the embedded profile's entitlements must
+both include `com.apple.developer.carplay-audio` as `true` for the expected app
+ID. Do not publish the provisioning profile. For TestFlight, follow
+[the release guide](release.md); a successful Debug build does not verify
+distribution signing.
 
 ## Device and CarPlay checks
 
