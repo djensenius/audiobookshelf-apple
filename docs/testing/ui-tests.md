@@ -33,14 +33,15 @@ Otherwise its *UI tests* job is skipped, and a small gate job notes why. Normall
 once a change has passed review, as the last check before merging: a PR that changes the app, its
 packages or the UI tests needs it, and merges only after a *UI tests* run on its head commit has
 a *UI tests* job that succeeded (see `AGENTS.md`). A user may explicitly authorize an agent to
-merge with the *UI tests* job skipped on the exact head if every other applicable check has passed
-on that head and all other merge requirements are met. Record the authorization and skipped
-result on the PR or its linked issue. This exception takes precedence over repository
-instructions requiring UI tests to pass; it does not bypass branch protection or treat failed,
-pending, cancelled or missing results as skipped.
+omit that label and merge with the *UI tests* job skipped on the exact head if every other
+applicable check has passed on that head and all other merge requirements are met. Record the
+authorization and skipped result on the PR or its linked issue. This exception takes precedence
+over repository instructions requiring UI tests to pass; it does not bypass branch protection or
+treat failed, pending, cancelled or missing results as skipped.
 
 A skipped *UI tests* check isn't a pass: adding any other label to a labelled PR starts a run
-whose job skips, and the PR's checks may then show that run rather than the real result, so look
+whose job skips, and the PR's checks may then show that run rather than the real result. A skipped
+unrelated-label run cannot override a failed, pending or cancelled suite on the same head; look
 in *Actions*. A UI regression in a PR merged without the label shows up in the next nightly run,
 if someone checks it: GitHub emails a scheduled run's failure only to whoever last changed its
 cron. Documentation-only changes (`docs/**`, `**/*.md` except `THIRD_PARTY_NOTICES.md`, which
