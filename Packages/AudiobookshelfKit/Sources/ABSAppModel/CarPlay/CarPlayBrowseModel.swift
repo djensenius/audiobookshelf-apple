@@ -59,6 +59,7 @@ public final class CarPlayBrowseModel {
     @ObservationIgnored private var operations: [CarPlayDestination: Int] = [:]
     @ObservationIgnored private var nextOperation = 0
     @ObservationIgnored private var refreshing: Set<CarPlayDestination> = []
+    @ObservationIgnored private var refreshWaiters: [CarPlayDestination: [CheckedContinuation<Void, Never>]] = [:]
     /// The text of the row that opened a list, as its title.
     @ObservationIgnored private var titles: [CarPlayDestination: String] = [:]
 
@@ -116,16 +117,34 @@ public final class CarPlayBrowseModel {
     /// page arrives (so no "More…" row hides the loading or failure message), and for a library
     /// the store no longer has.
     public func list(_ destination: CarPlayDestination, offset: Int = 0) -> CarPlayList {
+        let list = rawList(destination, offset: offset)
+        guard itemCapacity >= 2, isServed, let libraryID = destination.libraryID, isKnown(libraryID),
+            builder.canOpen(destination), let attempt = failureAttempt(destination)
+        else { return bounded(list) }
+        var rows = list.rows
+        if let last = rows.last, case .more = last.action {
+            rows.removeLast()
+        } else if rows.count >= itemCapacity {
+            return list
+        }
+        rows.append(retryRow(destination, attempt: attempt, offset: offset))
+        return CarPlayList(
+            destination: list.destination, title: list.title,
+            sections: [CarPlaySection(id: "rows", rows: rows)], offset: list.offset)
+    }
+
+    private func rawList(_ destination: CarPlayDestination, offset: Int) -> CarPlayList {
         let empty = CarPlayList(destination: destination, title: title(of: destination), sections: [])
         guard isServed else { return empty }
+        let navigationPaging = itemCapacity == 1
         switch destination {
         case .continueListening, .downloads:
             return empty
         case .libraries:
-            return bounded(builder.libraries(store.libraries, offset: offset))
+            return builder.libraries(store.libraries, offset: offset, navigationPaging: navigationPaging)
         case .library(let id, _):
             guard let library = store.library(id: id) else { return empty }
-            return bounded(builder.library(library, offset: offset))
+            return builder.library(library, offset: offset, navigationPaging: navigationPaging)
         default:
             guard let libraryID = destination.libraryID, isKnown(libraryID), let source = sources[destination],
                 status(destination) == .loaded
@@ -133,48 +152,34 @@ public final class CarPlayBrowseModel {
             let list: CarPlayList
             switch (destination, source) {
             case (.series, .series(let model)):
-                list = builder.series(model.items, reachedEnd: model.reachedEnd, libraryID: libraryID, offset: offset)
+                list = builder.series(
+                    model.items, reachedEnd: model.reachedEnd, libraryID: libraryID, offset: offset,
+                    navigationPaging: navigationPaging)
             case (.authors, .authors(let model)):
                 list = builder.authors(
-                    model.items, reachedEnd: model.reachedEnd, libraryID: libraryID, offset: offset)
+                    model.items, reachedEnd: model.reachedEnd, libraryID: libraryID, offset: offset,
+                    navigationPaging: navigationPaging)
             case (.latestEpisodes, .episodes(let model)):
                 list = builder.latestEpisodes(
-                    model.items, reachedEnd: model.reachedEnd, libraryID: libraryID, offset: offset)
+                    model.items, reachedEnd: model.reachedEnd, libraryID: libraryID, offset: offset,
+                    navigationPaging: navigationPaging)
             case (_, .items(let model)):
                 list = builder.items(
-                    model.items, reachedEnd: model.reachedEnd, in: destination, title: empty.title, offset: offset)
+                    model.items, reachedEnd: model.reachedEnd, in: destination, title: empty.title, offset: offset,
+                    navigationPaging: navigationPaging)
             case (_, .episodes(let model)):
                 list = builder.items(
-                    model.items, reachedEnd: model.reachedEnd, in: destination, title: empty.title, offset: offset)
+                    model.items, reachedEnd: model.reachedEnd, in: destination, title: empty.title, offset: offset,
+                    navigationPaging: navigationPaging)
             default:
                 return empty
             }
-            guard itemCapacity >= 2 else { return bounded(list) }
-            guard let attempt = failureAttempt(destination), let section = list.sections.first,
-                let last = section.rows.last, case .more = last.action
-            else { return list }
-            let message: String
-            if case .latestEpisodes = destination {
-                message = builder.labels.latestLoadFailed
-            } else {
-                message = builder.labels.libraryLoadFailed
-            }
-            let retry = CarPlayRow(
-                id: "retry-\(attempt)", text: builder.labels.retry, detail: message,
-                action: .retry(destination, attempt: attempt))
-            return CarPlayList(
-                destination: list.destination, title: list.title,
-                sections: [
-                    CarPlaySection(id: section.id, header: section.header, rows: section.rows.dropLast() + [retry])
-                ],
-                offset: list.offset)
+            return list
         }
     }
 
-    /// The builder reserves at least two slots for paging. At a smaller system limit, retain
-    /// the first row if possible; a forward row may consequently be unavailable. A zero item or
-    /// section limit cannot display any rows. CarPlay's bar-button visibility still needs device
-    /// validation, including on a tab's root list.
+    /// A zero item or section limit cannot display rows. At one, the hidden forward control
+    /// becomes a navigation button. Bar-button visibility still needs device validation.
     private func bounded(_ list: CarPlayList) -> CarPlayList {
         guard itemCapacity < 2 else { return list }
         let rows = Array(list.rows.prefix(itemCapacity))
@@ -185,19 +190,42 @@ public final class CarPlayBrowseModel {
     /// A navigation-bar retry when the real limit cannot hold both an item and an in-list retry.
     /// Its ID includes the displayed offset so an action from an earlier page cannot be reused.
     public func navigationRetry(_ destination: CarPlayDestination, offset: Int) -> CarPlayRow? {
-        guard itemCapacity < 2, isServed, let libraryID = destination.libraryID, isKnown(libraryID),
+        guard isServed, let libraryID = destination.libraryID, isKnown(libraryID),
             builder.canOpen(destination), let attempt = failureAttempt(destination)
         else { return nil }
+        let raw = rawList(destination, offset: offset)
+        if itemCapacity >= 2 {
+            guard raw.rows.count >= itemCapacity, let last = raw.rows.last else { return nil }
+            if case .more = last.action { return nil }
+        }
+        return retryRow(destination, attempt: attempt, offset: offset)
+    }
+
+    private func retryRow(_ destination: CarPlayDestination, attempt: Int, offset: Int) -> CarPlayRow {
+        let message: String
+        if case .latestEpisodes = destination {
+            message = builder.labels.latestLoadFailed
+        } else {
+            message = builder.labels.libraryLoadFailed
+        }
         return CarPlayRow(
-            id: "retry-\(attempt)-\(offset)", text: builder.labels.retry,
+            id: "retry-\(attempt)-\(offset)", text: builder.labels.retry, detail: message,
             action: .retry(destination, attempt: attempt))
+    }
+
+    /// The forward control hidden by the sole occupied row, for the navigation bar.
+    public func navigationMore(_ destination: CarPlayDestination, offset: Int) -> CarPlayRow? {
+        guard itemCapacity == 1, isServed else { return nil }
+        let rows = rawList(destination, offset: offset).rows
+        guard rows.count > 1, let more = rows.last, case .more(_, let next) = more.action else { return nil }
+        return CarPlayRow(id: "nav-more-\(offset)-\(next)", text: more.text, action: more.action)
     }
 
     /// An empty page can start another request automatically, even as a bounded load ends.
     private func failureAttempt(_ destination: CarPlayDestination) -> Int? {
         if let attempt = pageFailures[destination] { return attempt }
-        guard !failedRefreshes.contains(destination), let pager = sources[destination]?.pager,
-            pager.error != nil, pager.loadedPageCount > 0
+        guard let pager = sources[destination]?.pager, pager.error != nil,
+            failedRefreshes.contains(destination) || pager.loadedPageCount > 0
         else { return nil }
         return operations[destination]
     }
@@ -251,12 +279,40 @@ public final class CarPlayBrowseModel {
         return destination
     }
 
+    /// Resolves a visible forward control after any refresh, then loads its destination before
+    /// moving the template. A refresh may replace or shorten the page, so resolve its control again.
+    public func advance(_ row: CarPlayRow, in destination: CarPlayDestination, offset: Int) async -> Int? {
+        guard isServed, case .more(let target, _) = row.action, target == destination,
+            shows(row, in: destination, offset: offset) || navigationMore(destination, offset: offset) == row
+        else { return nil }
+        while true {
+            while refreshing.contains(destination) {
+                await withCheckedContinuation { refreshWaiters[destination, default: []].append($0) }
+            }
+            guard isServed, !Task.isCancelled, !failedRefreshes.contains(destination) else { return nil }
+            let current =
+                navigationMore(destination, offset: offset)
+                ?? list(destination, offset: offset).rows.first { if case .more = $0.action { true } else { false } }
+            guard let current, case .more(_, let next) = current.action else { return nil }
+            let operation = operations[destination]
+            await load(destination, offset: next)
+            guard isServed, !Task.isCancelled else { return nil }
+            if refreshing.contains(destination) || operations[destination] != operation { continue }
+            if list(destination, offset: next).rows.isEmpty, navigationRetry(destination, offset: next) == nil {
+                return offset
+            }
+            return next
+        }
+    }
+
     /// Loads `destination`'s list until it has the items for the page from `offset`
     /// (``CarPlayContentBuilder/rowsNeeded(offset:)``) or all of them, at most
     /// ``maximumPagesPerLoad`` pages, stopping at a failure. The libraries load with the store,
     /// once.
     public func load(_ destination: CarPlayDestination, offset: Int = 0) async {
-        guard isServed, failureAttempt(destination) == nil, !refreshing.contains(destination) else { return }
+        guard isServed, failureAttempt(destination) == nil, !failedRefreshes.contains(destination),
+            !refreshing.contains(destination)
+        else { return }
         let operation = operations[destination] ?? beginOperation(destination)
         await load(destination, offset: offset, operation: operation)
     }
@@ -307,6 +363,10 @@ public final class CarPlayBrowseModel {
             failureAttempt(destination) == attempt,
             shows(row, in: destination, offset: offset) || navigationRetry(destination, offset: offset) == row
         else { return }
+        if failedRefreshes.contains(destination) {
+            await refresh(destination, offset: offset)
+            return
+        }
         let operation = beginOperation(destination)
         pageFailures[destination] = nil
         failedRefreshes.remove(destination)
@@ -322,7 +382,11 @@ public final class CarPlayBrowseModel {
         let operation = beginOperation(destination)
         refreshing.insert(destination)
         defer {
-            if operations[destination] == operation { refreshing.remove(destination) }
+            if operations[destination] == operation {
+                refreshing.remove(destination)
+                let waiters = refreshWaiters.removeValue(forKey: destination) ?? []
+                waiters.forEach { $0.resume() }
+            }
         }
         pageFailures[destination] = nil
         switch destination {
@@ -390,6 +454,8 @@ public final class CarPlayBrowseModel {
             failedRefreshes.remove(destination)
             operations[destination] = nil
             refreshing.remove(destination)
+            let waiters = refreshWaiters.removeValue(forKey: destination) ?? []
+            waiters.forEach { $0.resume() }
         }
     }
 

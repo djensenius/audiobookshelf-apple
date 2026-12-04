@@ -424,8 +424,9 @@
             var destination: CarPlayDestination
             var offset = 0
             /// What the template shows, so an unchanged list isn't rebuilt.
-            var shown: (CarPlayList, CarPlayBrowseStatus, CarPlayRow?)?
+            var shown: (CarPlayList, CarPlayBrowseStatus, CarPlayRow?, CarPlayRow?)?
             var hasAppeared = false
+            var navigationGeneration = 0
 
             init(_ template: CPListTemplate, _ destination: CarPlayDestination) {
                 self.template = template
@@ -480,7 +481,8 @@
                         browse.map {
                             (
                                 $0.list(entry.destination, offset: entry.offset), $0.status(entry.destination),
-                                $0.navigationRetry(entry.destination, offset: entry.offset)
+                                $0.navigationRetry(entry.destination, offset: entry.offset),
+                                $0.navigationMore(entry.destination, offset: entry.offset)
                             )
                         }
                     },
@@ -533,7 +535,7 @@
         /// Shows `list` in `entry`'s template; without a browse model (signed out, loading), the
         /// root content's message.
         private func render(
-            _ entry: BrowseTemplate, _ page: (CarPlayList, CarPlayBrowseStatus, CarPlayRow?)?,
+            _ entry: BrowseTemplate, _ page: (CarPlayList, CarPlayBrowseStatus, CarPlayRow?, CarPlayRow?)?,
             content: CarPlayRootContent
         ) {
             guard let template = entry.template else { return }
@@ -545,11 +547,12 @@
                 template.updateSections([])
                 return
             }
-            let (list, status, retry) = page
+            let (list, status, retry, more) = page
             let browse = browse
             let offset = entry.offset
+            var buttons: [CPBarButton] = []
             if let retry, let browse {
-                template.leadingNavigationBarButtons = [
+                buttons.append(
                     CPBarButton(title: retry.text) { [weak self, weak entry, weak browse] _ in
                         Task { @MainActor [weak self, weak entry, weak browse] in
                             guard let self, let entry, let browse, self.browse === browse,
@@ -559,12 +562,19 @@
                             else { return }
                             await browse.retry(retry, in: list.destination, offset: offset)
                         }
-                    }
-                ]
-            } else {
-                template.leadingNavigationBarButtons = []
+                    })
             }
-            if let shown = entry.shown, shown.0 == list, shown.1 == status, shown.2 == retry { return }
+            if let more, let browse {
+                buttons.append(
+                    CPBarButton(title: more.text) { [weak self, weak entry, weak browse] _ in
+                        guard let self, let entry, let browse else { return }
+                        self.advance(more, from: entry, page: list, browse: browse, offset: offset)
+                    })
+            }
+            template.leadingNavigationBarButtons = buttons
+            if let shown = entry.shown, shown.0 == list, shown.1 == status, shown.2 == retry, shown.3 == more {
+                return
+            }
             entry.shown = page
             var isLatest = false
             if case .latestEpisodes = list.destination { isLatest = true }
@@ -616,11 +626,9 @@
                 }
                 Task { await browse.load(destination) }
                 observeBrowse()
-            case .more(let destination, let offset):
+            case .more(let destination, _):
                 guard entry.destination == destination else { return }
-                entry.offset = offset
-                Task { await browse.load(destination, offset: offset) }
-                observeBrowse()
+                advance(row, from: entry, page: page, browse: browse, offset: entry.offset)
             case .retry:
                 let offset = entry.offset
                 Task { [weak self, weak entry] in
@@ -630,6 +638,31 @@
                     else { return }
                     await browse.retry(row, in: page.destination, offset: offset)
                 }
+            }
+        }
+
+        /// Moves only after a refresh and the requested page have completed. A newer tap or a
+        /// changed template invalidates an older task, including one waiting on a refresh.
+        private func advance(
+            _ row: CarPlayRow, from entry: BrowseTemplate, page: CarPlayList, browse: CarPlayBrowseModel, offset: Int
+        ) {
+            guard self.browse === browse, browseTemplates.contains(where: { $0 === entry }),
+                entry.destination == page.destination, entry.offset == offset, entry.shown?.0 == page,
+                browse.list(page.destination, offset: offset) == page,
+                browse.shows(row, in: page.destination, offset: offset)
+                    || browse.navigationMore(page.destination, offset: offset) == row
+            else { return }
+            entry.navigationGeneration += 1
+            let generation = entry.navigationGeneration
+            Task { [weak self, weak entry, weak browse] in
+                guard let self, let entry, let browse,
+                    let next = await browse.advance(row, in: page.destination, offset: offset),
+                    self.browse === browse, self.browseTemplates.contains(where: { $0 === entry }),
+                    entry.destination == page.destination, entry.offset == offset,
+                    entry.navigationGeneration == generation
+                else { return }
+                entry.offset = next
+                self.observeBrowse()
             }
         }
 
