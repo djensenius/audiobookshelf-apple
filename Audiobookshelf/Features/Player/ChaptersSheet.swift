@@ -2,24 +2,79 @@ import ABSAppModel
 import ABSUI
 import SwiftUI
 
-/// The toolbar's Chapters button; disabled when the item has no chapters.
+/// The title is an entry point only with real chapters. Gaps and blank titles keep the toolbar
+/// fallback, including its disabled state when there are no chapters (for example a restored item).
+struct PlayerChapterNavigation {
+    let hasChapters: Bool
+    let title: String?
+
+    init(hasChapters: Bool, title: String?) {
+        self.hasChapters = hasChapters
+        self.title = title.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+
+    var showsTitleButton: Bool { hasChapters && title != nil }
+    var showsToolbarFallback: Bool { !showsTitleButton }
+    static let systemImage = "book.pages"
+
+    func open(layout: PlayerLayout, isSplit: Bool, sheet: inout PlayerSheet?, tab: inout PlayerDetailsTab) {
+        guard hasChapters else { return }
+        if layout.arrangement == .split && isSplit {
+            tab = .chapters
+        } else {
+            sheet = .chapters
+        }
+    }
+}
+
+/// The current chapter is a standard button for VoiceOver and keyboard users, named for its
+/// destination with the untruncated chapter as its value.
+struct PlayerChapterButton: View {
+    let title: String
+    let open: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: title)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text(verbatim: L10n.string("HeaderChapters")))
+        .accessibilityValue(Text(verbatim: title))
+        .accessibilityIdentifier("player.chapter")
+    }
+}
+
+/// The toolbar's Chapters fallback; disabled when the item has no chapters.
 struct ChaptersSlot: View {
     let model: PlayerViewModel
     @Binding var sheet: PlayerSheet?
 
     var body: some View {
-        Button {
-            sheet = .chapters
-        } label: {
-            Label {
-                Text(verbatim: L10n.string("HeaderChapters"))
-            } icon: {
-                Image(systemName: "list.bullet")
+        if PlayerChapterNavigation(hasChapters: model.hasChapters, title: model.chapterTitle).showsToolbarFallback {
+            Button {
+                sheet = .chapters
+            } label: {
+                Label {
+                    Text(verbatim: L10n.string("HeaderChapters"))
+                } icon: {
+                    Image(systemName: PlayerChapterNavigation.systemImage)
+                }
             }
+            .disabled(!model.hasChapters)
+            // For UI tests.
+            .accessibilityIdentifier("player.chapters")
         }
-        .disabled(!model.hasChapters)
-        // For UI tests.
-        .accessibilityIdentifier("player.chapters")
     }
 }
 

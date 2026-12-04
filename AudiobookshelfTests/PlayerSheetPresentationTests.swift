@@ -12,6 +12,45 @@ import Testing
         PlayerChapterRow(id: id, chapter: Chapter(id: id, start: start, end: end, title: title))
     }
 
+    @Test func chapterTitleReplacesOnlyTheDuplicateToolbarEntry() {
+        let title = String(repeating: "A long chapter title ", count: 30)
+        let entry = PlayerChapterNavigation(hasChapters: true, title: title)
+        #expect(entry.showsTitleButton)
+        #expect(!entry.showsToolbarFallback)
+        #expect(entry.title == title)
+        // Up Next keeps list.bullet; Chapter Track keeps list.bullet.indent.
+        #expect(PlayerChapterNavigation.systemImage == "book.pages")
+        #expect(PlayerChapterNavigation.systemImage != "list.bullet")
+        #expect(PlayerChapterNavigation.systemImage != "list.bullet.indent")
+    }
+
+    @Test(arguments: [nil, "", " \n\t"])
+    func missingCurrentTitleKeepsAnEnabledFallback(title: String?) {
+        let entry = PlayerChapterNavigation(hasChapters: true, title: title)
+        #expect(!entry.showsTitleButton)
+        #expect(entry.showsToolbarFallback)
+        #expect(entry.hasChapters)
+        var sheet: PlayerSheet?
+        var tab = PlayerDetailsTab.upNext
+        entry.open(layout: .fallback, isSplit: false, sheet: &sheet, tab: &tab)
+        #expect(sheet == .chapters)
+    }
+
+    @Test(arguments: [nil, "Restored chapter"])
+    func noChaptersKeepsTheDisabledFallbackAndCannotOpen(title: String?) {
+        let entry = PlayerChapterNavigation(hasChapters: false, title: title)
+        #expect(!entry.showsTitleButton)
+        #expect(entry.showsToolbarFallback)
+        #expect(!entry.hasChapters)
+        for arrangement in PlayerLayout.Arrangement.allCases {
+            var sheet: PlayerSheet?
+            var tab = PlayerDetailsTab.upNext
+            entry.open(layout: .init(arrangement: arrangement), isSplit: true, sheet: &sheet, tab: &tab)
+            #expect(sheet == nil)
+            #expect(tab == .upNext)
+        }
+    }
+
     @Test func chapterRowUntitledUsesNumber() {
         let blank = ChapterRowPresentation(
             row: row(" \n", start: 0, end: 10, id: 4), position: 5, rate: 1, locale: locale)
