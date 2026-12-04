@@ -321,10 +321,10 @@ import Testing
         #expect(target() == nil)
         control.isStartingPlayback = false
         control.isAtEnd = true
-        #expect(target() == nil)
+        #expect(target() != nil)
         control.isAtEnd = false
         let resume = try #require(target())
-        await resume.resume(ifCurrent: current)
+        await resume.resume(ifCurrent: current, whileAvailable: { true })
         #expect(control.isPlaying)
         #expect(control.currentTime == 1234)
         #expect(control.session?.id == "session")
@@ -332,16 +332,18 @@ import Testing
         #expect(target() == nil)
     }
 
-    @Test(arguments: [
-        "cycle", "requested", "session", "generation", "request", "pendingSame", "pendingOther",
-        "starting", "catchUp", "ended", "item", "account", "episode", "rebind", "unbind",
-    ])
-    func queuedResumeRejectsChangedPlayback(change: String) async throws {
+    @Test(
+        arguments: [
+            "cycle", "requested", "session", "generation", "request", "pendingSame", "pendingOther",
+            "starting", "catchUp", "ended", "item", "account", "episode", "rebind", "unbind",
+        ], [false, true])
+    func queuedResumeRejectsChangedPlayback(change: String, ended: Bool) async throws {
         let current = CurrentPlayback()
         let control = PreviewPlaybackControl(loaded: false)
         let server = UUID()
         let key = MediaKey(serverConnectionID: server, libraryItemId: "book")
         control.phase = .loaded
+        control.isAtEnd = ended
         control.mediaKey = key
         control.session = PlaybackSession(id: "session", libraryItemId: "book", mediaType: .book)
         current.bind(control)
@@ -349,7 +351,7 @@ import Testing
         let (gate, release) = AsyncStream<Void>.makeStream()
         let queued = Task {
             for await _ in gate { break }
-            await resume.resume(ifCurrent: current)
+            await resume.resume(ifCurrent: current, whileAvailable: { true })
         }
         switch change {
         case "cycle":
@@ -363,7 +365,7 @@ import Testing
         case "pendingOther": control.pendingPlayKey = MediaKey(serverConnectionID: server, libraryItemId: "other")
         case "starting": control.phase = .starting
         case "catchUp": control.isStartingPlayback = true
-        case "ended": control.isAtEnd = true
+        case "ended": control.isAtEnd.toggle()
         case "item": control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: "other")
         case "account": control.mediaKey = MediaKey(serverConnectionID: UUID(), libraryItemId: "book")
         case "episode":
@@ -377,6 +379,50 @@ import Testing
         release.finish()
         await queued.value
         #expect(control.playbackIntentRevision == intent)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func queuedResumeOrReplayRechecksAvailability(removed: Bool, ended: Bool) async throws {
+        let item = ItemDetailPreviewData.book
+        let service = ScriptedItemService(item: item)
+        let model = ItemDetailModel(itemID: item.id, service: service, cache: ProgressCache())
+        await model.load()
+        let gone = ItemDetailGoneState()
+        let current = CurrentPlayback()
+        let control = PreviewPlaybackControl(loaded: false)
+        let server = UUID()
+        control.phase = .loaded
+        control.mediaKey = MediaKey(serverConnectionID: server, libraryItemId: item.id)
+        control.session = PlaybackSession(id: "session", libraryItemId: item.id, mediaType: .book)
+        control.currentTime = 1234
+        control.isAtEnd = ended
+        current.bind(control)
+        #expect(model.playButton != .unavailable)
+        let resume = try #require(ItemDetailResumeTarget(playback: current, serverID: server, itemID: item.id))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let queued = Task {
+            for await _ in gate { break }
+            await resume.resume(ifCurrent: current) {
+                !gone.isGone(ItemDetailGoneState.Snapshot(model: model)) && model.playButton != .unavailable
+            }
+        }
+        if removed {
+            await service.fail(with: APIError.notFound)
+        } else {
+            await service.replaceItem(
+                ABSCore.LibraryItem(
+                    id: item.id, libraryId: item.libraryId, mediaType: .book,
+                    media: .book(
+                        Book(id: "book", metadata: BookMetadata(title: "Book"), tracks: [], numTracks: 0))))
+        }
+        await model.load()
+        #expect(gone.isGone(ItemDetailGoneState.Snapshot(model: model)) || model.playButton == .unavailable)
+        release.yield(())
+        release.finish()
+        await queued.value
+        #expect(!control.isPlaybackRequested)
+        #expect(control.playbackIntentRevision == 0)
+        #expect(control.currentTime == 1234)
     }
 
     @Test func endedCurrentBookOverridesStaleProgressButNotUnavailableOrOtherMedia() async throws {
@@ -887,7 +933,7 @@ private final class PlayRecorder {
 /// Serves the item, or fails, as the test scripts it; ``hold()`` keeps the next request
 /// pending until ``release()``.
 private actor ScriptedItemService: ItemDetailService {
-    let item: ABSCore.LibraryItem
+    private var item: ABSCore.LibraryItem
     private var error: (any Error)?
     private var isHolding = false
     private var held: CheckedContinuation<Void, Never>?
@@ -895,6 +941,10 @@ private actor ScriptedItemService: ItemDetailService {
     private var heldWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(item: ABSCore.LibraryItem) {
+        self.item = item
+    }
+
+    func replaceItem(_ item: ABSCore.LibraryItem) {
         self.item = item
     }
 

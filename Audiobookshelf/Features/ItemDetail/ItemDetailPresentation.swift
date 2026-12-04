@@ -105,8 +105,9 @@ struct ItemDetailPauseTarget {
     }
 }
 
-/// Resume only the loaded, paused book that was presented, never a restored or ended session.
-/// Unlike a new play, this can run while the original play still awaits Now Playing activation.
+/// Resume only the loaded book that was presented, never a restored session.
+/// At natural end the coordinator resumes from zero, so this also implements Play Again without
+/// another start while the original play still awaits Now Playing activation.
 @MainActor
 struct ItemDetailResumeTarget {
     private let snapshot: ItemDetailPlaybackSnapshot
@@ -121,12 +122,12 @@ struct ItemDetailResumeTarget {
 
     private static func canResume(_ playback: CurrentPlayback) -> Bool {
         playback.phase == .loaded && ItemDetailPlaybackSnapshot.canStart(playback: playback)
-            && !playback.isPlaybackRequested && !playback.isAtEnd
+            && !playback.isPlaybackRequested
     }
 
     /// Called inside the task: validate again immediately before dispatching to the current binding.
-    func resume(ifCurrent playback: CurrentPlayback?) async {
-        guard let playback, snapshot.isCurrent(playback), Self.canResume(playback) else { return }
+    func resume(ifCurrent playback: CurrentPlayback?, whileAvailable isAvailable: @MainActor () -> Bool) async {
+        guard isAvailable(), let playback, snapshot.isCurrent(playback), Self.canResume(playback) else { return }
         await playback.resume(rewindingBy: nil)
     }
 }

@@ -60,6 +60,10 @@ final class PreviewPlaybackControl: PlayerPlaybackControlling {
 
     func resume(rewindingBy seconds: Double?) async {
         playbackIntentRevision += 1
+        if isAtEnd {
+            currentTime = 0
+            isAtEnd = false
+        }
         isPlaybackRequested = true
         isPlaying = true
     }

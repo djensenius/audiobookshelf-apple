@@ -356,13 +356,19 @@ struct PlaybackScopeTests {
         #expect(try #require(b.sessions.made.last).primaryRequests == ["application", "system"])
     }
 
-    @Test func pausedLoadedBookResumesWithoutANewSessionWhileActivationIsHeld() async throws {
+    @Test(arguments: [false, true])
+    func loadedBookResumesOrReplaysWithoutANewSessionWhileActivationIsHeld(ended: Bool) async throws {
         let b = try BridgedScope()
         defer { b.gate.open() }
         let play = try await b.playHoldingActivation()
         let session = try #require(b.s.coordinator.session)
-        let position = b.s.coordinator.currentTime
-        b.s.coordinator.pause()
+        let position = ended ? 0 : b.s.coordinator.currentTime
+        if ended {
+            b.s.h.engine.finish()
+            #expect(b.s.coordinator.isAtEnd)
+        } else {
+            b.s.coordinator.pause()
+        }
         let resume = Task { await b.scope.resume(rewindingBy: nil) }
         try #require(await eventually { b.s.coordinator.isPlaying })
         #expect(b.s.coordinator.session?.id == session.id)

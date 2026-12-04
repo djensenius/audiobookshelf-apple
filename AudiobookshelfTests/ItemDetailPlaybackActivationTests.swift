@@ -31,7 +31,8 @@
     @MainActor
     @Suite(.timeLimit(.minutes(1)))
     struct ItemDetailPlaybackActivationTests {
-        @Test func loadedPlaybackCanPauseAndResumeWhileNowPlayingActivationHoldsTheScreensPlayTask() async throws {
+        @Test(arguments: [false, true])
+        func loadedPlaybackCanResumeOrReplayWhileActivationHoldsTheScreensPlayTask(ended: Bool) async throws {
             try await AccessibilityTree.with {
                 let item = ItemDetailPreviewData.book
                 let model = ItemDetailModel(
@@ -52,6 +53,7 @@
                     control.session = PlaybackSession(id: "first", libraryItemId: itemID, mediaType: .book)
                     control.phase = .loaded
                     control.currentTime = 1234
+                    control.duration = 2000
                     await control.resume(rewindingBy: nil)
                     await activation.claimSystemPrimary { control.isPlaybackRequested }
                 }
@@ -96,17 +98,28 @@
                 #expect(!activation.returned)
                 #expect(control.isPlaying)
                 #expect(try call("isAccessibilityEnabled", on: pause))
-                #expect(try call("accessibilityPerformPress", on: pause))
+                if ended {
+                    control.isPlaying = false
+                    control.isPlaybackRequested = false
+                    control.currentTime = control.duration
+                    control.isAtEnd = true
+                } else {
+                    #expect(try call("accessibilityPerformPress", on: pause))
+                }
                 #expect(!control.isPlaybackRequested)
                 #expect(!control.isPlaying)
                 #expect(activation.isHeld)
-                let paused = try await button("ButtonItemDetailResume")
+                let paused = try await button(ended ? "ButtonItemDetailPlayAgain" : "ButtonItemDetailResume")
                 #expect(try call("isAccessibilityEnabled", on: paused))
+                let intent = control.playbackIntentRevision
+                // Both taps present the same ended/paused snapshot before either task dispatches.
+                #expect(try call("accessibilityPerformPress", on: paused))
                 #expect(try call("accessibilityPerformPress", on: paused))
                 let resumed = try await button("ButtonPause")
                 #expect(try call("isAccessibilityEnabled", on: resumed))
                 #expect(control.isPlaying)
-                #expect(control.currentTime == 1234)
+                #expect(control.currentTime == (ended ? 0 : 1234))
+                #expect(control.playbackIntentRevision == intent + 1)
                 #expect(control.session?.id == "first")
                 #expect(activation.isHeld)
                 #expect(!activation.returned)
