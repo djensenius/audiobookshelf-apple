@@ -45,6 +45,8 @@ public actor APIClient {
     private var now: @Sendable () -> Date = { Date() }
     /// What token access knows about each pair a refresh produced or rejected (see
     /// ``PairState``). Written only for those pairs, and pruned only by ``pruneCompletedRefreshes()``.
+    /// Receipt keys omit expiry proof: an idle client may keep its last observed generation's
+    /// receipts after sign-out, but the cache must not keep that session's proof alive.
     private var pairStates: [TokenSnapshot: PairState] = [:]
     private var nextSwapID = 0
     /// Server expirations whose provider call hasn't returned. The provider may clear the tokens
@@ -397,7 +399,7 @@ public actor APIClient {
             try Task.checkCancellation()
             return try checked(outcome.tokens)
         } catch let error as APIError where error.isTransient {
-            pairStates[tokens, default: PairState()].earlyFailureAt = now()
+            pairStates[cacheSnapshot(tokens), default: PairState()].earlyFailureAt = now()
             // The session may have ended or changed while the refresh was failing.
             guard let current = await tokenProvider.tokenSnapshot() else {
                 throw await endedSessionError(of: tokens, readAt: readGeneration, usingSharedProof: requiresIdentity)
@@ -701,6 +703,15 @@ public actor APIClient {
         }
     }
 
+    /// Cache identity deliberately excludes expiry proof (as do snapshot equality and hashing).
+    /// Reads and refresh flights keep their real snapshots; receipt/lineage caches must not
+    /// prolong session-proof lifetime, including while a different read delays cache pruning.
+    private func cacheSnapshot(_ snapshot: TokenSnapshot) -> TokenSnapshot {
+        TokenSnapshot(
+            tokens: snapshot.tokens, sessionGeneration: snapshot.sessionGeneration,
+            sessionInitialTokens: snapshot.sessionInitialTokens, sessionInstanceID: snapshot.sessionInstanceID)
+    }
+
     /// The receipt lookups use for `tokens`: the adopted one, or while none is adopted, those of
     /// swaps still in progress (the provider may expose the pair before its swap returns).
     private func receipt(of tokens: TokenSnapshot, hasIssuedAt: Bool) -> Date? {
@@ -719,16 +730,16 @@ public actor APIClient {
         let hasIssuedAt = AccessTokenExpiry(token: new.accessToken)?.issuedAt != nil
         let inherited = unchanged ? receipt(of: old, hasIssuedAt: hasIssuedAt) : nil
         if old != new {
-            pairStates[old]?.receivedAt = nil
-            pairStates[old]?.unchangedAt = nil
-            pairStates[old]?.earlyFailureAt = nil
+            pairStates[cacheSnapshot(old)]?.receivedAt = nil
+            pairStates[cacheSnapshot(old)]?.unchangedAt = nil
+            pairStates[cacheSnapshot(old)]?.earlyFailureAt = nil
         }
         guard !completedRefreshes.contains(where: { $0.from == new && $0.to != new }) else { return }
         let receipts = [pairStates[new]?.receivedAt, inherited, receivedAt].compactMap { $0 }
         var state = pairStates[new] ?? PairState()
         state.receivedAt = hasIssuedAt ? receipts.min() : receipts.max()
         if unchanged { state.unchangedAt = receivedAt }
-        pairStates[new] = state
+        pairStates[cacheSnapshot(new)] = state
     }
 
     /// The number of pair states kept, for tests.
@@ -777,9 +788,9 @@ public actor APIClient {
             // swap succeeds.
             nextSwapID += 1
             let swapID = nextSwapID
-            pairStates[refreshed, default: PairState()].pendingReceipts[swapID] = receivedAt
+            pairStates[cacheSnapshot(refreshed), default: PairState()].pendingReceipts[swapID] = receivedAt
             let swapped = await tokenProvider.replaceTokens(expected: tokens, with: refreshedTokens)
-            pairStates[refreshed]?.pendingReceipts[swapID] = nil
+            pairStates[cacheSnapshot(refreshed)]?.pendingReceipts[swapID] = nil
             // A sign-out or new sign-in during the refresh wins; this request belonged to the
             // session that ended, so it is cancelled rather than retried.
             guard swapped else { throw CancellationError() }
@@ -787,7 +798,9 @@ public actor APIClient {
             // Recorded before the flight's task finishes, so no request can miss both the
             // flight and its result.
             refreshGeneration += 1
-            completedRefreshes.append(CompletedRefresh(from: tokens, to: refreshed, generation: refreshGeneration))
+            completedRefreshes.append(
+                CompletedRefresh(
+                    from: cacheSnapshot(tokens), to: cacheSnapshot(refreshed), generation: refreshGeneration))
             pruneCompletedRefreshes()
             return
         case 401:
@@ -817,7 +830,7 @@ public actor APIClient {
                 ? await tokenProvider.expireSessionAfterRefreshes(ifCurrent: rejected)
                 : await tokenProvider.expireSession(ifCurrent: rejected)
             if expired {
-                pairStates[rejected, default: PairState()].expiredAt = refreshGeneration
+                pairStates[cacheSnapshot(rejected), default: PairState()].expiredAt = refreshGeneration
             }
             pendingExpiries[id] = nil
             return expired

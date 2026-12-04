@@ -482,6 +482,111 @@ private actor DelayedExternalSnapshotProvider: TokenProvider {
         }
     }
 
+    @Test(arguments: [false, true])
+    func successfulRefreshDoesNotPinEndedProofInALivingClient(replacing: Bool) async throws {
+        let fixture = ExternalFixture()
+        let client = try fixture.client()
+        for cycle in 0..<16 {
+            try await fixture.signIn()
+            let initial = try await client.externalCredential()
+            var snapshot = await fixture.credentials.tokenSnapshot()
+            weak let proof = snapshot?.expiryProof
+            let refreshed = try await client.externalCredential(replacing: initial)
+            let rotated = try #require(try fixture.vault.session(for: fixture.id)?.tokens)
+            #expect(refreshed.accessToken == "access-2" && rotated.accessToken == refreshed.accessToken)
+            #expect(rotated.refreshToken == "refresh-secret-2")
+            #expect(refreshed.sessionInstanceID == initial.sessionInstanceID)
+            #expect(fixture.requests.count == cycle + 1)
+            snapshot = nil
+            #expect(proof != nil && proof?.wasExpiredByServer == false)
+
+            if replacing {
+                // Reuse the successfully refreshed tokens, but create a new sign-in identity.
+                try await fixture.signIn(rotated)
+                #expect(try fixture.vault.session(for: fixture.id)?.tokens == rotated)
+            } else {
+                let ended = await fixture.credentials.signOut()
+                #expect(ended?.ended?.tokens == rotated)
+                #expect(try fixture.vault.session(for: fixture.id) == nil)
+            }
+            // Check before any new read through the client can prune its old receipt cache.
+            // The client and both external credentials remain alive throughout this check.
+            #expect(proof == nil)
+            if replacing {
+                let replacement = try await client.externalCredential()
+                #expect(replacement.accessToken == refreshed.accessToken)
+                #expect(replacement.sessionInstanceID != refreshed.sessionInstanceID)
+                await #expect(throws: CancellationError.self) {
+                    try await client.externalCredential(replacing: refreshed)
+                }
+            } else {
+                await #expect(throws: APIError.notAuthenticated) { try await client.externalCredential() }
+            }
+            #expect(fixture.requests.count == cycle + 1 && fixture.expiries.count == 0)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func inFlightRefreshRetainsProofUntilItsGuardedResultFinishes(replacing: Bool) async throws {
+        let fixture = ExternalFixture()
+        try await fixture.signIn()
+        let client = try fixture.client()
+        let initial = try await client.externalCredential()
+        var snapshot = await fixture.credentials.tokenSnapshot()
+        weak let proof = snapshot?.expiryProof
+        snapshot = nil
+        let gate = fixture.holdRefresh()
+        defer { gate.open() }
+        let refreshing = Task { try await client.externalCredential(replacing: initial) }
+        await gate.arrived()
+        if replacing {
+            try await fixture.signIn()
+        } else {
+            _ = await fixture.credentials.signOut()
+        }
+        // The provider no longer owns this proof; the held request still needs its snapshot.
+        #expect(proof != nil && proof?.wasExpiredByServer == false)
+        gate.open()
+        await #expect(throws: CancellationError.self) { try await refreshing.value }
+        #expect(proof == nil)
+        let stored = try fixture.vault.session(for: fixture.id)?.tokens
+        #expect(stored == (replacing ? externalFirst : nil))
+        #expect(fixture.requests.count == 1 && fixture.expiries.count == 0)
+    }
+
+    @Test func aPendingOldReadDoesNotAccumulateProofsFromLaterSuccessfulRefreshes() async throws {
+        let fixture = ExternalFixture()
+        try await fixture.signIn(nearExpiry())
+        var original = await fixture.credentials.tokenSnapshot()
+        weak let oldProof = original?.expiryProof
+        original = nil
+        let read = StubGate()
+        defer { read.open() }
+        let delayed = DelayedExternalSnapshotProvider(base: fixture.credentials, gate: read)
+        let client = try fixture.client(provider: delayed)
+        await client.setNow { Date(timeIntervalSince1970: 2000) }
+        let reading = Task { try await client.externalCredential() }
+        await read.arrived()
+        for cycle in 0..<16 {
+            try await fixture.signIn()
+            let initial = try await client.externalCredential()
+            var current = await fixture.credentials.tokenSnapshot()
+            weak let proof = current?.expiryProof
+            let refreshed = try await client.externalCredential(replacing: initial)
+            #expect(refreshed.accessToken == "access-2" && refreshed.sessionInstanceID == initial.sessionInstanceID)
+            current = nil
+            _ = await fixture.credentials.signOut()
+            // The first read remains pending throughout, preventing normal cache pruning.
+            // It may retain its own cell, but must not pin any later session's proof.
+            #expect(oldProof != nil && proof == nil)
+            #expect(try fixture.vault.session(for: fixture.id) == nil)
+            #expect(fixture.requests.count == cycle + 1 && fixture.expiries.count == 0)
+        }
+        read.open()
+        await #expect(throws: APIError.notAuthenticated) { try await reading.value }
+        #expect(oldProof == nil)
+    }
+
     @Test func expiryProofIsStableAcrossRefreshButNeverFollowsReplacement() async throws {
         let fixture = ExternalFixture()
         try await fixture.signIn()

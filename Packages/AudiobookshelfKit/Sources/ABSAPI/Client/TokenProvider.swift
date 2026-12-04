@@ -38,6 +38,7 @@ extension ExternalCredentialSnapshot: CustomStringConvertible, CustomDebugString
 /// flight has finished. There is no history table: only the current session and retained
 /// snapshots own cells. Contains no tokens, identifiers or timestamps and is never persisted
 /// or included in external credentials or HTTP requests.
+/// Client receipt and lineage cache keys omit the cell; in-flight snapshots still retain it.
 public final class SessionExpiryProof: Sendable {
     private let expired = Mutex(false)
 
