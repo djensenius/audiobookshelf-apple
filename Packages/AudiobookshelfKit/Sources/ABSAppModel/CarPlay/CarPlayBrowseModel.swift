@@ -18,6 +18,14 @@ public enum CarPlayBrowseStatus: Sendable, Hashable {
     case loaded
 }
 
+/// Lets an already-started shared page finish while stopping its automatic empty-page chain.
+private final class BrowseCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() { lock.withLock { cancelled = true } }
+    var isCancelled: Bool { lock.withLock { cancelled } }
+}
+
 /// CarPlay's Library and Latest tabs (#80) for one signed-in account: what each list of the
 /// browse tree (``CarPlayContentBuilder``) shows, and the loads behind it. The CarPlay delegate
 /// shows ``list(_:offset:)`` for each list template it has, calls ``load(_:offset:)`` when it
@@ -311,14 +319,17 @@ public final class CarPlayBrowseModel {
             let current =
                 navigationMore(destination, offset: offset)
                 ?? list(destination, offset: offset).rows.first { if case .more = $0.action { true } else { false } }
-            guard let current, case .more(_, let next) = current.action, next > offset else {
+            guard let current, case .more(_, let next) = current.action else {
                 let corrected = self.offset(of: destination, afterRefreshFrom: offset)
                 return corrected == offset ? nil : corrected
             }
             let operation = operations[destination]
-            await load(destination, offset: next)
+            // A bounded load may have fewer retained items than the displayed offset (or none
+            // at all). A More tap continues loading that page instead of moving backwards.
+            await load(destination, offset: max(offset, next))
             guard isServed, !Task.isCancelled else { return nil }
             if refreshing.contains(destination) || operations[destination] != operation { continue }
+            if next <= offset { return self.offset(of: destination, afterRefreshFrom: offset) }
             if list(destination, offset: next).rows.isEmpty, navigationRetry(destination, offset: next) == nil {
                 return self.offset(of: destination, afterRefreshFrom: offset)
             }
@@ -331,11 +342,16 @@ public final class CarPlayBrowseModel {
     /// ``maximumPagesPerLoad`` pages, stopping at a failure. The libraries load with the store,
     /// once.
     public func load(_ destination: CarPlayDestination, offset: Int = 0) async {
-        guard isServed, failureAttempt(destination) == nil, !failedRefreshes.contains(destination),
+        guard isServed, !Task.isCancelled, failureAttempt(destination) == nil, !failedRefreshes.contains(destination),
             !refreshing.contains(destination)
         else { return }
         let operation = operations[destination] ?? beginOperation(destination)
-        await load(destination, offset: offset, operation: operation)
+        let cancellation = BrowseCancellation()
+        await withTaskCancellationHandler {
+            await load(destination, offset: offset, operation: operation, cancellation: cancellation)
+        } onCancel: {
+            cancellation.cancel()
+        }
     }
 
     private func beginOperation(_ destination: CarPlayDestination) -> Int {
@@ -344,8 +360,11 @@ public final class CarPlayBrowseModel {
         return nextOperation
     }
 
-    private func load(_ destination: CarPlayDestination, offset: Int, operation: Int, retry: Bool = false) async {
-        guard isServed, operations[destination] == operation else { return }
+    private func load(
+        _ destination: CarPlayDestination, offset: Int, operation: Int, cancellation: BrowseCancellation,
+        retry: Bool = false
+    ) async {
+        guard isServed, !Task.isCancelled, operations[destination] == operation else { return }
         switch destination {
         case .continueListening, .downloads:
             return
@@ -359,9 +378,10 @@ public final class CarPlayBrowseModel {
         guard let pager = source(for: destination)?.pager else { return }
         let needed = builder.rowsNeeded(offset: offset)
         for index in 0..<Self.maximumPagesPerLoad {
-            guard isServed, operations[destination] == operation, sources[destination]?.pager === pager,
+            guard isServed, !Task.isCancelled, operations[destination] == operation,
+                sources[destination]?.pager === pager,
                 (pager.isLoading || ((pager.loadedCount < needed || (retry && index == 0)) && !pager.reachedEnd)),
-                let page = pager.loadNextPage()
+                let page = pager.loadNextPage(continuingWhile: { !cancellation.isCancelled })
             else {
                 return
             }
@@ -374,12 +394,14 @@ public final class CarPlayBrowseModel {
                 return
             }
             answered.insert(destination)
+            guard !Task.isCancelled else { return }
         }
         // Empty pages can start a bounded automatic load just as the loop reaches its limit.
         // Join those already-started requests before deciding whether an offset is out of range.
         for _ in 0..<pager.maxEmptyPagesInARow {
             guard isServed, !Task.isCancelled, operations[destination] == operation,
-                sources[destination]?.pager === pager, pager.isLoading, let page = pager.loadNextPage()
+                sources[destination]?.pager === pager, pager.isLoading,
+                let page = pager.loadNextPage(continuingWhile: { !cancellation.isCancelled })
             else { return }
             await page.value
         }
@@ -388,7 +410,19 @@ public final class CarPlayBrowseModel {
     /// Retries only the still-visible failure, without restarting the loaded list.
     @discardableResult
     public func retry(_ row: CarPlayRow, in destination: CarPlayDestination, offset: Int) async -> RetryResult? {
-        guard isServed, !refreshing.contains(destination), case .retry(let target, let attempt) = row.action,
+        let cancellation = BrowseCancellation()
+        return await withTaskCancellationHandler {
+            await retry(row, in: destination, offset: offset, cancellation: cancellation)
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    private func retry(
+        _ row: CarPlayRow, in destination: CarPlayDestination, offset: Int, cancellation: BrowseCancellation
+    ) async -> RetryResult? {
+        guard isServed, !Task.isCancelled, !refreshing.contains(destination),
+            case .retry(let target, let attempt) = row.action,
             target == destination,
             failureAttempt(destination) == attempt,
             shows(row, in: destination, offset: offset) || navigationRetry(destination, offset: offset) == row
@@ -396,11 +430,11 @@ public final class CarPlayBrowseModel {
         let retriedRefresh = failedRefreshes.contains(destination)
         let operation = beginOperation(destination)
         if retriedRefresh {
-            await refresh(destination, offset: offset, operation: operation)
+            await refresh(destination, offset: offset, operation: operation, cancellation: cancellation)
         } else {
             pageFailures[destination] = nil
             failedRefreshes.remove(destination)
-            await load(destination, offset: offset, operation: operation, retry: true)
+            await load(destination, offset: offset, operation: operation, cancellation: cancellation, retry: true)
         }
         guard isServed, !Task.isCancelled, operations[destination] == operation else { return nil }
         return RetryResult(
@@ -420,13 +454,20 @@ public final class CarPlayBrowseModel {
     /// page, keeping its rows until that page replaces them, then loads on to the page from
     /// `offset`.
     public func refresh(_ destination: CarPlayDestination, offset: Int = 0) async {
-        guard isServed else { return }
+        guard isServed, !Task.isCancelled else { return }
         let operation = beginOperation(destination)
-        await refresh(destination, offset: offset, operation: operation)
+        let cancellation = BrowseCancellation()
+        await withTaskCancellationHandler {
+            await refresh(destination, offset: offset, operation: operation, cancellation: cancellation)
+        } onCancel: {
+            cancellation.cancel()
+        }
     }
 
-    private func refresh(_ destination: CarPlayDestination, offset: Int, operation: Int) async {
-        guard isServed, operations[destination] == operation else { return }
+    private func refresh(
+        _ destination: CarPlayDestination, offset: Int, operation: Int, cancellation: BrowseCancellation
+    ) async {
+        guard isServed, !Task.isCancelled, operations[destination] == operation else { return }
         refreshing.insert(destination)
         defer {
             if operations[destination] == operation {
@@ -452,7 +493,7 @@ public final class CarPlayBrowseModel {
         {
             failedRefreshes.insert(destination)
             let revision = pager.refreshRevision
-            await pager.refresh()?.value
+            await pager.refresh(continuingWhile: { !cancellation.isCancelled })?.value
             // A failed first page keeps the rows on screen with their old paging: loading on
             // would append newer pages to them, so the list waits for the next refresh.
             guard isServed, operations[destination] == operation, sources[destination]?.pager === pager else { return }
@@ -465,7 +506,7 @@ public final class CarPlayBrowseModel {
             }
             failedRefreshes.remove(destination)
         }
-        await load(destination, offset: offset, operation: operation)
+        await load(destination, offset: offset, operation: operation, cancellation: cancellation)
     }
 
     // MARK: - Sources
@@ -604,8 +645,8 @@ private protocol CarPlayPager: AnyObject {
     var maxEmptyPagesInARow: Int { get }
     var reachedEnd: Bool { get }
     var error: (any Error)? { get }
-    func loadNextPage() -> Task<Void, Never>?
-    func refresh() -> Task<Void, Never>?
+    func loadNextPage(continuingWhile shouldContinue: @escaping @Sendable () -> Bool) -> Task<Void, Never>?
+    func refresh(continuingWhile shouldContinue: @escaping @Sendable () -> Bool) -> Task<Void, Never>?
 }
 
 extension ItemListModel: CarPlayPager {

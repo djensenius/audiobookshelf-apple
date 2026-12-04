@@ -134,6 +134,12 @@ public final class ItemListModel<Query: Hashable & Sendable, Item: Identifiable 
     /// first page's load.
     @discardableResult
     public func refresh() -> Task<Void, Never>? {
+        refresh(continuingWhile: { true })
+    }
+
+    /// An owner may stop automatic empty-page chaining without cancelling a shared in-flight page.
+    @discardableResult
+    func refresh(continuingWhile shouldContinue: @escaping @Sendable () -> Bool) -> Task<Void, Never>? {
         // A refresh replacing an unfinished one keeps the first snapshot: the items are still
         // the ones it describes.
         if refreshRollback == nil {
@@ -143,7 +149,7 @@ public final class ItemListModel<Query: Hashable & Sendable, Item: Identifiable 
                 emptyPagesInARow: emptyPagesInARow)
         }
         restart()
-        return loadNextPage()
+        return loadNextPage(continuingWhile: shouldContinue)
     }
 
     /// Reloads like ``refresh()`` after the server's list changed, for example a group was added
@@ -192,6 +198,12 @@ public final class ItemListModel<Query: Hashable & Sendable, Item: Identifiable 
     /// load (the one already in flight, if any), or `nil` when there is nothing to load.
     @discardableResult
     public func loadNextPage() -> Task<Void, Never>? {
+        loadNextPage(continuingWhile: { true })
+    }
+
+    /// The predicate belongs to the caller that starts the page, not later callers joining it.
+    @discardableResult
+    func loadNextPage(continuingWhile shouldContinue: @escaping @Sendable () -> Bool) -> Task<Void, Never>? {
         if let loadTask { return loadTask }
         guard !reachedEnd else { return nil }
         let generation = generation
@@ -208,7 +220,7 @@ public final class ItemListModel<Query: Hashable & Sendable, Item: Identifiable 
             } catch {
                 result = .failure(error)
             }
-            self?.finish(result, generation: generation)
+            self?.finish(result, generation: generation, continuingWhile: shouldContinue)
         }
         loadTask = task
         return task
@@ -254,7 +266,10 @@ public final class ItemListModel<Query: Hashable & Sendable, Item: Identifiable 
         return index != nil
     }
 
-    private func finish(_ result: Result<PagedResults<Item>, any Error>, generation: Int) {
+    private func finish(
+        _ result: Result<PagedResults<Item>, any Error>, generation: Int,
+        continuingWhile shouldContinue: @escaping @Sendable () -> Bool
+    ) {
         // A reset since the request started owns the state now.
         guard generation == self.generation else { return }
         loadTask = nil
@@ -287,8 +302,8 @@ public final class ItemListModel<Query: Hashable & Sendable, Item: Identifiable 
                     page.rawCount < pageSize
                 }
             emptyPagesInARow = added == 0 ? emptyPagesInARow + 1 : 0
-            if !reachedEnd, added == 0, emptyPagesInARow < maxEmptyPagesInARow {
-                loadNextPage()
+            if !reachedEnd, added == 0, emptyPagesInARow < maxEmptyPagesInARow, shouldContinue() {
+                loadNextPage(continuingWhile: shouldContinue)
             }
         case .failure(let error):
             // A failed or cancelled refresh keeps the items on screen, so it restores their
