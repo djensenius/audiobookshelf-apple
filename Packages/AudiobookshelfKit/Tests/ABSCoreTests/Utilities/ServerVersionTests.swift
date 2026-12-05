@@ -63,6 +63,11 @@ import Testing
         #expect(try #require(ServerFeatures(serverVersion: version)).supportsAuthorCountEvents == supported)
     }
 
+    @Test(arguments: [("2.30.0", false), ("2.31.0", true), ("2.31.1", true), ("3.0.0", true), ("unknown", false)])
+    func searchProvidersBoundary(version: String, supported: Bool) {
+        #expect((ServerFeatures(serverVersion: version)?.supportsSearchProviders == true) == supported)
+    }
+
     @Test(arguments: [("2.26.0", true), ("2.26.2", true), ("2.26.3", false), ("2.28.0", false)])
     func nullIndexEpisodeTracksNeedTokenFallbackBelow2_26_3(version: String, needsFallback: Bool) throws {
         let features = try #require(ServerFeatures(serverVersion: version))
