@@ -125,9 +125,11 @@ public final class RealtimeBridge: SessionParticipant {
     @ObservationIgnored private var client: APIClient?
     @ObservationIgnored private var tokens: (any RealtimeTokenSource)?
     @ObservationIgnored private var socket: (any RealtimeConnecting)?
-    /// The token the socket was last given.
-    @ObservationIgnored private var token: String?
-    /// Rejected tokens a refresh already replaced; they aren't refreshed again.
+    /// The credential the socket was last given.
+    @ObservationIgnored private var credential: ExternalCredentialSnapshot?
+    /// The actual failed authentication attempt, retained for explicit network recovery.
+    @ObservationIgnored private var rejection: (id: UUID, credential: ExternalCredentialSnapshot)?
+    /// Tokens a refresh already replaced, used only for the per-token retry budget.
     @ObservationIgnored private var refreshedTokens: Set<String?> = []
     /// A refresh succeeded since the socket last authenticated. Further rejections then wait for
     /// a network change or reconnect, so a server that rejects every token can't make the bridge
@@ -136,6 +138,8 @@ public final class RealtimeBridge: SessionParticipant {
     /// The refresh in flight; cleared when a reconnect or stop supersedes it.
     @ObservationIgnored private var refreshing: Int?
     @ObservationIgnored private var nextRefreshID = 0
+    @ObservationIgnored private var reconnectRead: Int?
+    @ObservationIgnored private var nextReconnectReadID = 0
     @ObservationIgnored private(set) var startTask: Task<Void, Never>?
     @ObservationIgnored private(set) var readerTask: Task<Void, Never>?
     @ObservationIgnored private(set) var tokenTask: Task<Void, Never>?
@@ -176,14 +180,19 @@ public final class RealtimeBridge: SessionParticipant {
         self.client = client
         self.tokens = tokens
         refreshing = nil
+        rejection = nil
         // An explicit recovery point: every token may be refreshed again.
         refreshedSinceInitialized = false
         refreshedTokens = []
         tokenTask?.cancel()
+        nextReconnectReadID += 1
+        let readID = nextReconnectReadID
+        reconnectRead = readID
         tokenTask = Task { [weak self] in
-            let token = await Self.usableToken(from: tokens)
-            guard let self, !Task.isCancelled, self.client === client else { return }
-            guard let token else {
+            let credential = await Self.usableCredential(from: tokens)
+            guard let self, !Task.isCancelled, self.client === client, self.reconnectRead == readID else { return }
+            self.reconnectRead = nil
+            guard let credential else {
                 // The session ended, or its token expired: the socket mustn't keep the old one.
                 Log.realtime.notice("No usable token after a reconnect; closing the socket")
                 let (socket, reader) = self.detach()
@@ -191,10 +200,12 @@ public final class RealtimeBridge: SessionParticipant {
                 await socket?.disconnect(sendingFarewell: false)
                 return
             }
-            guard token != self.token || self.connectionState != .connected else { return }
-            self.token = token
+            let sameKnownCredential = credential.sessionInstanceID != nil && credential == self.credential
+            guard !sameKnownCredential || self.connectionState != .connected else { return }
+            self.credential = credential
+            self.rejection = nil
             self.connectionState = .connecting
-            await socket.updateToken(token)
+            await socket.updateCredential(credential)
         }
     }
 
@@ -237,14 +248,16 @@ public final class RealtimeBridge: SessionParticipant {
         connectionState = .connecting
         startTask = Task { [weak self] in
             let configuration = await client.configuration
-            let token = await Self.usableToken(from: tokens)
-            await self?.open(configuration: configuration, token: token, generation: generation)
+            let credential = await Self.usableCredential(from: tokens)
+            await self?.open(configuration: configuration, credential: credential, generation: generation)
         }
     }
 
-    private func open(configuration: APIClientConfiguration, token: String?, generation: Int) async {
+    private func open(
+        configuration: APIClientConfiguration, credential: ExternalCredentialSnapshot?, generation: Int
+    ) async {
         guard generation == self.generation, !Task.isCancelled else { return }
-        guard let token else {
+        guard let credential else {
             // A reconnect with a token opens the socket.
             connectionState = .idle
             return
@@ -253,7 +266,8 @@ public final class RealtimeBridge: SessionParticipant {
         do {
             socket = try makeSocket(
                 RealtimeConfiguration(
-                    serverAddress: configuration.baseURL, token: token, customHeaders: configuration.customHeaders))
+                    serverAddress: configuration.baseURL, credential: credential,
+                    customHeaders: configuration.customHeaders))
         } catch {
             Log.realtime.error(
                 "Couldn't create the socket: \(Self.logSummary(of: error), privacy: .public) \(String(describing: error), privacy: .private)"
@@ -262,12 +276,12 @@ public final class RealtimeBridge: SessionParticipant {
             return
         }
         self.socket = socket
-        self.token = token
+        self.credential = credential
         readerTask = Task { [weak self] in
             for await event in socket.events {
                 // Checked after every resumption: the session may have ended while it waited.
                 guard let self, generation == self.generation else { return }
-                self.handle(event)
+                self.handle(event, socket: socket)
             }
         }
         await socket.connect()
@@ -285,6 +299,7 @@ public final class RealtimeBridge: SessionParticipant {
         tokenTask?.cancel()
         tokenTask = nil
         refreshing = nil
+        reconnectRead = nil
         refreshedSinceInitialized = false
         let reader = readerTask
         reader?.cancel()
@@ -293,7 +308,8 @@ public final class RealtimeBridge: SessionParticipant {
         self.socket = nil
         client = nil
         tokens = nil
-        token = nil
+        credential = nil
+        rejection = nil
         refreshedTokens = []
         connectionState = .idle
         return (socket, reader)
@@ -302,9 +318,9 @@ public final class RealtimeBridge: SessionParticipant {
     /// The token to connect with, refreshed first if it is about to expire; `nil` when there is
     /// none, the session ended, or it expired and couldn't be refreshed. (`APIClient` itself
     /// returns the stored token after a transient refresh failure while it is still valid.)
-    private static func usableToken(from tokens: any RealtimeTokenSource) async -> String? {
+    private static func usableCredential(from tokens: any RealtimeTokenSource) async -> ExternalCredentialSnapshot? {
         do {
-            return try await tokens.accessToken(replacing: nil)
+            return try await tokens.externalCredential(replacing: nil)
         } catch let error where endsSession(error) || error is CancellationError {
             return nil
         } catch {
@@ -317,7 +333,17 @@ public final class RealtimeBridge: SessionParticipant {
 
     // MARK: - Events
 
-    private func handle(_ event: RealtimeEvent) {
+    private func handle(_ captured: RealtimeSocketEvent, socket: any RealtimeConnecting) {
+        let event = captured.event
+        if let attemptID = captured.attemptID, !socket.isCurrentAttempt(attemptID) {
+            switch event {
+            case .connected, .initialized, .authFailed:
+                didHandle?(event)
+                return
+            default:
+                break
+            }
+        }
         switch event {
         case .connected:
             // The namespace is open; authenticating.
@@ -333,6 +359,20 @@ public final class RealtimeBridge: SessionParticipant {
             }
         case .authFailed:
             connectionState = .authFailed
+            if let id = captured.attemptID, let credential = captured.credential {
+                rejection = (id, credential)
+            } else {
+                rejection = nil
+                Log.realtime.error("The socket authentication failure has no attributable credential")
+                break
+            }
+            guard captured.credential?.sessionInstanceID != nil else {
+                Log.realtime.error("The socket credential has no session identity; cannot refresh")
+                break
+            }
+            // A reconnect is already reading its credential. Do not cancel that read with a
+            // late failure from the connection it is replacing.
+            if reconnectRead != nil { break }
             if !refreshRejectedToken(), refreshing == nil {
                 Log.realtime.error("The socket rejected a refreshed token; waiting for a network change")
             }
@@ -440,38 +480,43 @@ public final class RealtimeBridge: SessionParticipant {
     /// it started one.
     @discardableResult
     private func refreshRejectedToken() -> Bool {
-        guard let tokens, let socket, refreshing == nil, !refreshedSinceInitialized else { return false }
-        let rejected = token
-        guard !refreshedTokens.contains(rejected) else { return false }
+        guard let tokens, let socket, let rejection, rejection.credential.sessionInstanceID != nil,
+            socket.isCurrentAttempt(rejection.id), refreshing == nil, reconnectRead == nil, !refreshedSinceInitialized
+        else { return false }
+        let rejected = rejection.credential
+        guard !refreshedTokens.contains(rejected.accessToken) else { return false }
         nextRefreshID += 1
         let id = nextRefreshID
         refreshing = id
         tokenTask?.cancel()
         tokenTask = Task { [weak self] in
-            let result: Result<String, any Error>
+            let result: Result<ExternalCredentialSnapshot, any Error>
             do {
-                result = .success(try await tokens.accessToken(replacing: rejected))
+                result = .success(try await tokens.externalCredential(replacing: rejected))
             } catch {
                 result = .failure(error)
             }
-            await self?.finishRefresh(result, rejected: rejected, id: id, socket: socket)
+            await self?.finishRefresh(result, rejected: rejected, attemptID: rejection.id, id: id, socket: socket)
         }
         return true
     }
 
     private func finishRefresh(
-        _ result: Result<String, any Error>, rejected: String?, id: Int, socket: any RealtimeConnecting
+        _ result: Result<ExternalCredentialSnapshot, any Error>, rejected: ExternalCredentialSnapshot,
+        attemptID: UUID, id: Int, socket: any RealtimeConnecting
     ) async {
         // A reconnect or stop since then cleared `refreshing`.
-        guard refreshing == id, !Task.isCancelled else { return }
+        guard refreshing == id else { return }
         refreshing = nil
+        guard !Task.isCancelled, socket.isCurrentAttempt(attemptID) else { return }
         switch result {
         case .success(let fresh):
-            refreshedTokens.insert(rejected)
+            refreshedTokens.insert(rejected.accessToken)
             refreshedSinceInitialized = true
-            token = fresh
+            credential = fresh
+            rejection = nil
             connectionState = .connecting
-            await socket.updateToken(fresh)
+            await socket.updateCredential(fresh)
         case .failure(let error) where Self.endsSession(error):
             Log.realtime.notice("The session expired; stopping the socket")
             let (socket, reader) = detach()
@@ -479,7 +524,9 @@ public final class RealtimeBridge: SessionParticipant {
             await socket?.disconnect(sendingFarewell: false)
         case .failure(let error):
             // Not recorded, so the next auth failure, network change or reconnect retries.
-            if !(error is CancellationError) {
+            if error is CancellationError {
+                Log.realtime.notice("The socket credential was replaced or cannot authorize a refresh")
+            } else {
                 Log.realtime.error(
                     "Couldn't refresh the socket's token: \(Self.logSummary(of: error), privacy: .public) \(String(describing: error), privacy: .private)"
                 )

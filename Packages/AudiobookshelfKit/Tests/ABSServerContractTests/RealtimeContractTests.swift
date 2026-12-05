@@ -15,7 +15,7 @@ private enum RealtimeContractError: Error, Sendable {
 /// One production Socket.IO client connected to the disposable contract server.
 private actor RealtimeContractListener {
     private let client: SocketClient
-    private let events: AsyncStream<RealtimeEvent>
+    private let events: AsyncStream<RealtimeSocketEvent>
 
     init(session: ContractSession) throws {
         guard let token = session.tokens.current?.accessToken else {
@@ -78,8 +78,8 @@ private actor RealtimeContractListener {
         let events = events
         return await withTaskGroup(of: RealtimeEvent?.self) { group in
             group.addTask {
-                for await event in events where predicate(event) {
-                    return event
+                for await captured in events where predicate(captured.event) {
+                    return captured.event
                 }
                 return nil
             }

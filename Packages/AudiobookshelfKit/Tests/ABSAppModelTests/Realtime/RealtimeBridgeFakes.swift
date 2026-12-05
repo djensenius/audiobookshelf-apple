@@ -2,6 +2,7 @@ import ABSAPI
 import ABSCore
 import ABSRealtime
 import Foundation
+import Synchronization
 
 @testable import ABSAppModel
 
@@ -62,30 +63,70 @@ extension Recorder where Value: Equatable {
 }
 
 /// A socket whose events the test sends, and which records its calls.
+final class FakeSocketEvents: Sendable {
+    struct Attempt: Sendable {
+        var id: UUID
+        var credential: ExternalCredentialSnapshot?
+    }
+
+    let state: Mutex<Attempt?>
+    let continuation: AsyncStream<RealtimeSocketEvent>.Continuation
+
+    init(credential: ExternalCredentialSnapshot?, continuation: AsyncStream<RealtimeSocketEvent>.Continuation) {
+        state = Mutex(Attempt(id: UUID(), credential: credential))
+        self.continuation = continuation
+    }
+
+    func capture(_ event: RealtimeEvent) -> RealtimeSocketEvent {
+        state.withLock { RealtimeSocketEvent(event: event, attemptID: $0?.id, credential: $0?.credential) }
+    }
+
+    func yield(_ event: RealtimeEvent) { continuation.yield(capture(event)) }
+    func yield(_ event: RealtimeSocketEvent) { continuation.yield(event) }
+    func finish() { continuation.finish() }
+}
+
 @MainActor
 final class FakeSocket: RealtimeConnecting {
-    nonisolated let events: AsyncStream<RealtimeEvent>
-    nonisolated let continuation: AsyncStream<RealtimeEvent>.Continuation
+    nonisolated let events: AsyncStream<RealtimeSocketEvent>
+    nonisolated let continuation: FakeSocketEvents
     let configuration: RealtimeConfiguration
     let calls = Recorder<String>()
 
     init(configuration: RealtimeConfiguration) {
         self.configuration = configuration
-        (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+        let (events, continuation) = AsyncStream<RealtimeSocketEvent>.makeStream(bufferingPolicy: .unbounded)
+        self.events = events
+        self.continuation = FakeSocketEvents(credential: configuration.credential, continuation: continuation)
     }
 
     func connect() async { calls.append("connect") }
     func disconnect(sendingFarewell: Bool) async {
+        continuation.state.withLock { $0 = nil }
         calls.append(sendingFarewell ? "disconnect" : "disconnect(noFarewell)")
     }
-    func networkChanged() async { calls.append("networkChanged") }
-    func updateToken(_ token: String) async { calls.append("updateToken(\(token))") }
+    func networkChanged() async {
+        continuation.state.withLock { state in
+            if let attempt = state {
+                state = FakeSocketEvents.Attempt(id: UUID(), credential: attempt.credential)
+            }
+        }
+        calls.append("networkChanged")
+    }
+    func updateCredential(_ credential: ExternalCredentialSnapshot) async {
+        continuation.state.withLock { $0 = FakeSocketEvents.Attempt(id: UUID(), credential: credential) }
+        calls.append("updateToken(\(credential.accessToken))")
+    }
+    nonisolated func isCurrentAttempt(_ id: UUID) -> Bool {
+        continuation.state.withLock { $0?.id == id }
+    }
 }
 
 /// A token source with a stored token and scripted refreshes.
 @MainActor
 final class FakeTokenSource: RealtimeTokenSource {
     var current: String?
+    var sessionInstanceID: UUID? = UUID()
     /// What each refresh returns or throws, in order; the last one repeats.
     var refreshResults: [Result<String, any Error>] = []
     /// When set, a refresh waits for it after being recorded.
@@ -104,20 +145,21 @@ final class FakeTokenSource: RealtimeTokenSource {
         self.current = current
     }
 
-    func currentAccessToken() async -> String? { current }
-
-    func accessToken(replacing rejected: String?) async throws -> String {
+    func externalCredential(replacing rejected: ExternalCredentialSnapshot?) async throws
+        -> ExternalCredentialSnapshot
+    {
         guard let rejected else {
             reads.append(())
             await readGate?.wait()
             if let readError { throw readError }
             guard let current else { throw APIError.notAuthenticated }
-            return current
+            return ExternalCredentialSnapshot(accessToken: current, sessionInstanceID: sessionInstanceID)
         }
-        refreshes.append(rejected)
+        refreshes.append(rejected.accessToken)
         await refreshGate?.wait()
         let index = min(refreshes.values.count, refreshResults.count) - 1
-        return try refreshResults[index].get()
+        return ExternalCredentialSnapshot(
+            accessToken: try refreshResults[index].get(), sessionInstanceID: rejected.sessionInstanceID)
     }
 }
 

@@ -1,3 +1,4 @@
+import ABSAPI
 import ABSCore
 import Foundation
 
@@ -132,6 +133,20 @@ public struct StreamReset: Sendable, Hashable, Decodable {
     public init(streamId: String, startTime: Double? = nil) {
         self.streamId = streamId
         self.startTime = startTime
+    }
+}
+
+/// An event and the connection attempt that captured it. An authentication failure carries
+/// a credential only after that attempt sent authentication; otherwise it cannot authorize a refresh.
+public struct RealtimeSocketEvent: Sendable, Equatable {
+    public let event: RealtimeEvent
+    public let attemptID: UUID?
+    public let credential: ExternalCredentialSnapshot?
+
+    public init(event: RealtimeEvent, attemptID: UUID?, credential: ExternalCredentialSnapshot?) {
+        self.event = event
+        self.attemptID = attemptID
+        self.credential = credential
     }
 }
 

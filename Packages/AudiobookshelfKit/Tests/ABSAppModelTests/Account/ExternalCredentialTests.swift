@@ -1,4 +1,5 @@
 import ABSCore
+import ABSRealtime
 import Foundation
 import Security
 import Synchronization
@@ -54,6 +55,34 @@ private final class ExternalFixture: Sendable {
 
     func holdRefresh() -> StubGate {
         StubURLProtocol.hold(host: host, path: "/abs/auth/refresh")
+    }
+}
+
+private final class CredentialSocketConnection: WebSocketConnection {
+    let messages: AsyncThrowingStream<WebSocketMessage, any Error>
+    let incoming: AsyncThrowingStream<WebSocketMessage, any Error>.Continuation
+    let sent: AsyncStream<String>
+    let outgoing: AsyncStream<String>.Continuation
+
+    init() {
+        (messages, incoming) = AsyncThrowingStream.makeStream()
+        (sent, outgoing) = AsyncStream.makeStream()
+    }
+
+    func send(_ text: String) async throws { outgoing.yield(text) }
+    func close() { incoming.finish() }
+}
+
+private final class CredentialSocketTransport: WebSocketTransport {
+    let connections: AsyncStream<CredentialSocketConnection>
+    let continuation: AsyncStream<CredentialSocketConnection>.Continuation
+
+    init() { (connections, continuation) = AsyncStream.makeStream() }
+
+    func connect(url: URL, headers: [String: String]) async throws -> any WebSocketConnection {
+        let connection = CredentialSocketConnection()
+        continuation.yield(connection)
+        return connection
     }
 }
 
@@ -126,6 +155,133 @@ private actor DelayedExternalSnapshotProvider: TokenProvider {
 @Suite(.timeLimit(.minutes(1))) struct ExternalCredentialTests {
     enum SharedRefreshEnding: CaseIterable, Sendable {
         case revoked, signedOut, replaced
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func realtimeOldIdenticalTokenCannotExpireReplacement(reconnect: Bool) async throws {
+        let fixture = ExternalFixture(response: .json("{}", status: 401))
+        try await fixture.signIn()
+        let client = try fixture.client()
+        let sockets = Recorder<FakeSocket>()
+        let handled = Recorder<RealtimeEvent>()
+        let bridge = RealtimeBridge(
+            progress: ProgressCache(),
+            makeSocket: { configuration in
+                let socket = FakeSocket(configuration: configuration)
+                sockets.append(socket)
+                return socket
+            })
+        bridge.didHandle = { handled.append($0) }
+        await bridge.sessionDidStart(
+            SessionContext(identity: identityA, client: client, isOffline: false, sessionID: 1))
+        await sockets.wait(count: 1)
+        let socket = try #require(sockets.values.first)
+        await socket.calls.wait(for: "connect")
+        let queuedFailure = socket.continuation.capture(.authFailed(message: nil))
+
+        try await fixture.signIn()
+        if reconnect {
+            await bridge.sessionDidReconnect(
+                SessionContext(identity: identityA, client: client, isOffline: false, sessionID: 1))
+            await bridge.tokenTask?.value
+        }
+        // Represents the old connection's failure held in the event queue.
+        socket.continuation.yield(queuedFailure)
+        await handled.wait(count: 1)
+        await bridge.tokenTask?.value
+
+        #expect(fixture.requests.isEmpty)
+        #expect(fixture.expiries.count == 0)
+        #expect(await fixture.credentials.tokens() == externalFirst)
+        await bridge.sessionWillEnd(.signOut)
+    }
+
+    @MainActor
+    @Test func realtimeActualSocketUsesTheAttemptCredentialAfterReplacement() async throws {
+        let fixture = ExternalFixture(response: .json("{}", status: 401))
+        try await fixture.signIn()
+        let client = try fixture.client()
+        let transport = CredentialSocketTransport()
+        var connections = transport.connections.makeAsyncIterator()
+        let handled = Recorder<RealtimeEvent>()
+        let bridge = RealtimeBridge(
+            progress: ProgressCache(),
+            makeSocket: { try SocketClient(configuration: $0, transport: transport) })
+        bridge.didHandle = { handled.append($0) }
+        await bridge.sessionDidStart(
+            SessionContext(identity: identityA, client: client, isOffline: false, sessionID: 1))
+        let connection = try #require(await connections.next())
+        var sent = connection.sent.makeAsyncIterator()
+        connection.incoming.yield(.text(#"0{"sid":"1","upgrades":[],"pingInterval":25000,"pingTimeout":20000}"#))
+        #expect(await sent.next() == "40")
+        connection.incoming.yield(.text(#"40{"sid":"1"}"#))
+        #expect(await sent.next() == #"42["auth","access-1"]"#)
+
+        try await fixture.signIn()
+        connection.incoming.yield(.text(#"42["auth_failed"]"#))
+        await handled.wait(for: .authFailed(message: nil))
+        await bridge.tokenTask?.value
+        #expect(fixture.requests.isEmpty && fixture.expiries.count == 0)
+        #expect(await fixture.credentials.tokens() == externalFirst)
+        await bridge.sessionWillEnd(.signOut)
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func realtimeCurrentRejectionRefreshesOrReusesRotatedCredential(rotated: Bool) async throws {
+        let fixture = ExternalFixture()
+        try await fixture.signIn()
+        let client = try fixture.client()
+        let sockets = Recorder<FakeSocket>()
+        let bridge = RealtimeBridge(
+            progress: ProgressCache(),
+            makeSocket: { configuration in
+                let socket = FakeSocket(configuration: configuration)
+                sockets.append(socket)
+                return socket
+            })
+        await bridge.sessionDidStart(
+            SessionContext(identity: identityA, client: client, isOffline: false, sessionID: 1))
+        await sockets.wait(count: 1)
+        let socket = try #require(sockets.values.first)
+        await socket.calls.wait(for: "connect")
+        if rotated {
+            let snapshot = try #require(await fixture.credentials.tokenSnapshot())
+            #expect(
+                await fixture.credentials.replaceTokens(
+                    expected: snapshot, with: AuthTokens(accessToken: "access-new", refreshToken: "rotated")))
+        }
+
+        socket.continuation.yield(.authFailed(message: nil))
+        await socket.calls.wait(for: rotated ? "updateToken(access-new)" : "updateToken(access-2)")
+        #expect(fixture.requests.count == (rotated ? 0 : 1))
+        #expect(fixture.expiries.count == 0)
+        await bridge.sessionWillEnd(.signOut)
+    }
+
+    @MainActor
+    @Test func realtimeQueuedFailureIsDroppedOnStop() async throws {
+        let fixture = ExternalFixture(response: .json("{}", status: 401))
+        try await fixture.signIn()
+        let client = try fixture.client()
+        let sockets = Recorder<FakeSocket>()
+        let bridge = RealtimeBridge(
+            progress: ProgressCache(),
+            makeSocket: { configuration in
+                let socket = FakeSocket(configuration: configuration)
+                sockets.append(socket)
+                return socket
+            })
+        await bridge.sessionDidStart(
+            SessionContext(identity: identityA, client: client, isOffline: false, sessionID: 1))
+        await sockets.wait(count: 1)
+        let socket = try #require(sockets.values.first)
+        await socket.calls.wait(for: "connect")
+        socket.continuation.yield(.authFailed(message: nil))
+        await bridge.sessionWillEnd(.signOut)
+        #expect(fixture.requests.isEmpty && fixture.expiries.count == 0)
+        #expect(await fixture.credentials.tokens() == externalFirst)
     }
 
     private func nearExpiry() throws -> AuthTokens {

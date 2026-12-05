@@ -160,6 +160,82 @@ struct RealtimeBridgeTests {
         #expect(bridge.connectionState == .authFailed)
     }
 
+    @Test func delayedPriorAttemptFailureIsIgnoredAfterReconnect() async throws {
+        let harness = BridgeHarness()
+        let tokens = harness.defaultTokens
+        tokens.refreshResults = [.success("t2")]
+        let client = try makeClient()
+        let socket = try await harness.start(client: client)
+        let oldFailure = socket.continuation.capture(.authFailed(message: nil))
+
+        await harness.bridge.sessionDidReconnect(harness.context(client: client))
+        await socket.calls.wait(for: "updateToken(t1)")
+        socket.continuation.yield(oldFailure)
+        await harness.handled.wait(count: 1)
+        #expect(tokens.refreshes.values.isEmpty)
+        #expect(harness.bridge.connectionState == .connecting)
+
+        await harness.send(.authFailed(message: nil), on: socket)
+        await socket.calls.wait(for: "updateToken(t2)")
+        #expect(tokens.refreshes.values == ["t1"])
+        await harness.bridge.sessionWillEnd(.signOut)
+    }
+
+    @Test func failureDuringReconnectDoesNotCancelCredentialRead() async throws {
+        let harness = BridgeHarness()
+        let tokens = harness.defaultTokens
+        tokens.refreshResults = [.success("t2")]
+        let client = try makeClient()
+        let socket = try await harness.start(client: client)
+        let gate = Gate()
+        tokens.readGate = gate
+        await harness.bridge.sessionDidReconnect(harness.context(client: client))
+        await tokens.reads.wait(count: 2)
+
+        await harness.send(.authFailed(message: nil), on: socket)
+        #expect(tokens.refreshes.values.isEmpty)
+        gate.open()
+        await socket.calls.wait(for: "updateToken(t1)")
+        #expect(tokens.refreshes.values.isEmpty)
+        await harness.bridge.sessionWillEnd(.signOut)
+    }
+
+    @Test func delayedDisconnectAndProgressStillApplyAfterNetworkReconnect() async throws {
+        let harness = BridgeHarness()
+        let socket = try await harness.start()
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+        let disconnected = socket.continuation.capture(.disconnected(.networkChanged))
+        let progress = socket.continuation.capture(progressUpdate("book", currentTime: 2, lastUpdate: 100))
+        let oldInit = socket.continuation.capture(.initialized(RealtimeSession(userId: "a", username: "alice")))
+
+        await harness.bridge.networkChanged()
+        let handled = harness.handled.values.count
+        socket.continuation.yield(disconnected)
+        socket.continuation.yield(progress)
+        socket.continuation.yield(oldInit)
+        await harness.handled.wait(count: handled + 3)
+        #expect(harness.bridge.connectionState == .connecting)
+        #expect(harness.cache.progress(libraryItemID: "book")?.currentTime == 2)
+        await harness.bridge.sessionWillEnd(.signOut)
+    }
+
+    @Test(arguments: [false, true])
+    func failureWithoutProvenIdentityNeverRefreshes(unknownSession: Bool) async throws {
+        let harness = BridgeHarness()
+        let socket = try await harness.start()
+        let captured = socket.continuation.capture(.authFailed(message: nil))
+        let credential =
+            unknownSession
+            ? ExternalCredentialSnapshot(accessToken: "t1", sessionInstanceID: nil) : nil
+        socket.continuation.yield(
+            RealtimeSocketEvent(event: captured.event, attemptID: captured.attemptID, credential: credential))
+        await harness.handled.wait(count: 1)
+        await harness.bridge.networkChanged()
+        #expect(harness.defaultTokens.refreshes.values.isEmpty)
+        #expect(socket.calls.values == ["connect", "networkChanged"])
+        await harness.bridge.sessionWillEnd(.signOut)
+    }
+
     @Test func aSocketThatRejectsEveryTokenGetsOneRefreshPerStreak() async throws {
         let harness = BridgeHarness()
         let tokens = harness.defaultTokens
@@ -303,6 +379,19 @@ struct RealtimeBridgeTests {
 
         #expect(harness.sockets.values.count == 1)
         #expect(harness.bridge.connectionState == .connecting)
+    }
+
+    @Test func reconnectDoesNotEquateUnknownIdentitiesWithTheSameToken() async throws {
+        let harness = BridgeHarness()
+        harness.defaultTokens.sessionInstanceID = nil
+        let client = try makeClient()
+        let socket = try await harness.start(client: client)
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+
+        await harness.bridge.sessionDidReconnect(harness.context(client: client))
+        await socket.calls.wait(for: "updateToken(t1)")
+        #expect(harness.bridge.connectionState == .connecting)
+        await harness.bridge.sessionWillEnd(.signOut)
     }
 
     @Test func reconnectSupersedesARefreshInFlight() async throws {
