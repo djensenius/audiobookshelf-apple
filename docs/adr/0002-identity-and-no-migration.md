@@ -217,8 +217,9 @@ encrypted." Add a reachable demo server URL and account to the same section.
       and macOS platforms, primary category Books, and the App Review note above.
 - [ ] Run a signed Debug build on an iPhone and on a Mac; confirm both launch and shared
       App Group and keychain access works. Check app and widget profiles separately.
-- [ ] Verify Release archive and exported distribution signatures and profiles for both
-      platforms using the [release guide](../release.md#distribution-signing-verification).
+- [ ] Inspect Release archives and preflight exported signatures and profiles for both
+      platforms using the [release guide](../release.md#distribution-signing-verification);
+      the upload's final exported signature may not be available for inspection.
 
 ## References
 

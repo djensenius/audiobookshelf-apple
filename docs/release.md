@@ -168,12 +168,18 @@ After the upload:
 ## Distribution signing verification
 
 The app and widget have separate signatures and profiles. A signed Debug build, unsigned
-CI build or ad hoc test host does not verify distribution signing. Before upload, use
+CI build or ad hoc test host does not verify distribution signing. As a preflight, use
 `mise run release:testflight --export-only` from an eligible clean checkout to archive
-and export without uploading. This still contacts Apple and can update signing resources.
-Inspect both platforms; an archive is not the final exported signature, since export can
-re-sign it. Repeat the checks on the actual export intended for distribution. A local
-export alone does not establish TestFlight processing or device behavior.
+and export without uploading, then inspect both platforms' archives and local exports.
+This still contacts Apple and can update signing resources.
+
+The normal upload command creates new archives and immediately exports and uploads them;
+it cannot upload the inspected preflight artifacts. Inspect the retained upload-run
+archives afterwards, but an archive is not the exported signature: export can re-sign it.
+The upload path does not provide an inspectable exported app before upload or guarantee
+one is retained afterwards, so the final uploaded signature remains unverified unless
+the actual exported artifact is separately available for inspection. A preflight export
+alone does not establish that signature, TestFlight processing or device behavior.
 
 The script prints the run directory (`.build/testflight/<time>-<commit>`, or under
 `ABS_TESTFLIGHT_DIR`). Set `run` to that directory. First inspect the Release archive:
@@ -241,9 +247,10 @@ On macOS both signatures need App Sandbox; the app also needs network client and
 user-selected read/write access. On iOS the app, not the widget, needs CarPlay audio;
 check its signature and profile as described in [CarPlay validation](carplay.md).
 Check profile authorization for restricted entitlements, not an exact match of every
-signature entitlement. Missing profiles, expired profiles, mismatches or failed signature
-verification block distribution; resolve signing and repeat the checks. Remove each
-temporary export extraction with `rm -rf "$tmp"` after inspection.
+signature entitlement. Investigate missing or expired profiles, mismatches or failed
+signature verification and resolve signing before proceeding with distribution. If found
+after upload, do not distribute the affected build; resolve signing and repeat the checks.
+Remove each temporary export extraction with `rm -rf "$tmp"` after inspection.
 
 ## The legacy app's URL scheme
 
@@ -279,9 +286,10 @@ Before you start, finish the
       distribution certificates and profiles with `-allowProvisioningUpdates`. App and
       widget profiles must authorize their respective signed App Group and keychain groups;
       the macOS signatures also need App Sandbox and the app needs network client.
-- [ ] Inspect both archives and exported app and widget signatures and profiles using
-      [distribution signing verification](#distribution-signing-verification); verify
-      signed device access separately in the ADR checklist.
+- [ ] Inspect both preflight archives and local exports, and the retained upload-run
+      archives, using [distribution signing verification](#distribution-signing-verification).
+      Record the final uploaded signature as unverified if its export is unavailable;
+      verify signed device access separately in the ADR checklist.
 - [ ] Export compliance: no prompt is expected, because
       `ITSAppUsesNonExemptEncryption = NO` is set for the app and the widget extension
       ([why](app-store.md#export-compliance)).
