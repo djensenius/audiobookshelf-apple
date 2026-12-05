@@ -104,4 +104,23 @@ import Testing
         #expect(!SplitArrangement.showsSecondaryPane(axis: .vertical))
         #expect(!SplitArrangement.showsSecondaryPane(axis: nil))
     }
+
+    /// Compact, macOS, tabletop and portrait splits need a sheet. A side-by-side split already
+    /// has the list: the chapter title selects its tab, including when Up Next was selected.
+    @Test(arguments: PlayerLayout.Arrangement.allCases, [false, true])
+    func chapterActivationUsesTheVisibleDetailsPane(arrangement: PlayerLayout.Arrangement, isSplit: Bool) {
+        for previousTab in PlayerDetailsTab.allCases {
+            var sheet: PlayerSheet?
+            var tab = previousTab
+            PlayerChapterNavigation(hasChapters: true, title: "Current")
+                .open(layout: .init(arrangement: arrangement), isSplit: isSplit, sheet: &sheet, tab: &tab)
+            if arrangement == .split && isSplit {
+                #expect(sheet == nil)
+                #expect(tab == .chapters)
+            } else {
+                #expect(sheet == .chapters)
+                #expect(tab == previousTab)
+            }
+        }
+    }
 }

@@ -141,8 +141,7 @@ final class ChapterHighlightTests: XCTestCase {
         /// beside the player (turned back afterwards if it was in portrait or landscape; a fresh
         /// runner reports `.unknown`, which can't be set); elsewhere, the chapters sheet at its large
         /// detent, where it's opaque, not glass over the player. A vertical bar (the iPhone Duo's
-        /// outer display) has the Chapters button in its overflow menu, found by symbol as in
-        /// `open(.bookmarks, in:)`.
+        /// outer display) may have the fallback Chapters button in its overflow menu.
         @MainActor
         private func showChapters(in app: XCUIApplication) {
             // The player has arrangements, and so the details pane, from iOS 27.1, as in `NowPlayingView`.
@@ -163,12 +162,13 @@ final class ChapterHighlightTests: XCTestCase {
         @MainActor
         @discardableResult
         private func openChaptersSheet(in app: XCUIApplication) -> XCUIElement {
-            var button = app.buttons["player.chapters"].firstMatch
+            var button = app.buttons["player.chapter"].firstMatch
+            if !button.exists { button = app.buttons["player.chapters"].firstMatch }
             if !(button.waitForExistence(timeout: 3) && button.isHittable) {
                 let overflow = app.buttons["BottomOverflowBarButtonItem"].firstMatch
                 XCTAssertTrue(overflow.exists, "The player has no Chapters button, and no overflow menu")
                 overflow.press()
-                button = app.collectionViews.buttons.containing(.image, identifier: "list.bullet").firstMatch
+                button = app.collectionViews.buttons.containing(.image, identifier: "book.pages").firstMatch
             }
             XCTAssertTrue(button.waitForEnabled(timeout: Self.fixtureTimeout), "The Chapters button isn't enabled")
             button.press()

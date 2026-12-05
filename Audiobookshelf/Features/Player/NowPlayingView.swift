@@ -77,12 +77,12 @@ struct NowPlayingView: View {
         #if os(iOS)
             if #available(iOS 27.1, *) {
                 if layout.arrangement == .column {
-                    column()
+                    column(layout)
                 } else {
                     PlayerArrangement(arrangement: layout.arrangement, isSplit: $isSplit) {
                         artwork
                     } titles: {
-                        NowPlayingTitles(model: model)
+                        titles(layout)
                     } controls: {
                         NowPlayingScrubber(model: model)
                         NowPlayingTransport(model: model)
@@ -94,34 +94,34 @@ struct NowPlayingView: View {
                     }
                 }
             } else {
-                column()
+                column(layout)
             }
         #else
-            column()
+            column(layout)
         #endif
     }
 
     /// The column layout. From iOS 27.1 the artwork extends behind it as a backdrop.
     @ViewBuilder
-    private func column() -> some View {
+    private func column(_ layout: PlayerLayout) -> some View {
         #if os(iOS)
             if #available(iOS 27.1, *) {
-                columnStack()
+                columnStack(layout)
                     .background { PlayerBackdrop(model: model, shape: model.coverShape(in: libraries)) }
             } else {
-                columnStack()
+                columnStack(layout)
             }
         #else
-            columnStack()
+            columnStack(layout)
         #endif
     }
 
-    private func columnStack() -> some View {
+    private func columnStack(_ layout: PlayerLayout) -> some View {
         ScrollView {
             VStack(spacing: 20) {
                 artwork
                     .containerRelativeFrame(.vertical) { height, _ in height * 0.45 }
-                NowPlayingTitles(model: model)
+                titles(layout)
                 NowPlayingScrubber(model: model)
                 NowPlayingTransport(model: model)
                 secondaryControls
@@ -136,6 +136,13 @@ struct NowPlayingView: View {
         // so the controls show and the artwork's top scrolls away. At AX5 on a 6.3-inch iPhone,
         // play/pause was off screen (#623).
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+    }
+
+    private func titles(_ layout: PlayerLayout) -> some View {
+        NowPlayingTitles(model: model) {
+            PlayerChapterNavigation(hasChapters: model.hasChapters, title: model.chapterTitle)
+                .open(layout: layout, isSplit: isSplit, sheet: &sheet, tab: &detailsTab)
+        }
     }
 
     /// ``PlayerActionsBar`` in the bottom toolbar, without chapters, the queue and bookmarks while the
@@ -238,14 +245,20 @@ private struct PlayerLayoutReader<Content: View>: View {
 /// The chapter, title and author. Its own view: the chapter title can follow the playback time.
 private struct NowPlayingTitles: View {
     let model: PlayerViewModel
+    let openChapters: () -> Void
 
     var body: some View {
+        let chapters = PlayerChapterNavigation(hasChapters: model.hasChapters, title: model.chapterTitle)
         VStack(spacing: 4) {
-            if let chapter = model.chapterTitle {
-                Text(verbatim: chapter)
-                    .font(.subheadline)
-                    .foregroundStyle(ABSColor.mutedForeground)
-                    .accessibilityIdentifier("player.chapter")
+            if let chapter = chapters.title {
+                if chapters.showsTitleButton {
+                    PlayerChapterButton(title: chapter, open: openChapters)
+                } else {
+                    Text(verbatim: chapter)
+                        .font(.subheadline)
+                        .foregroundStyle(ABSColor.mutedForeground)
+                        .accessibilityIdentifier("player.chapter")
+                }
             }
             Text(verbatim: model.title)
                 .font(.title2.weight(.bold))
