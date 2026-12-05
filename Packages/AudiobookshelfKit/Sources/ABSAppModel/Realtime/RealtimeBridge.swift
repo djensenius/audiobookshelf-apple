@@ -335,14 +335,22 @@ public final class RealtimeBridge: SessionParticipant {
 
     private func handle(_ captured: RealtimeSocketEvent, socket: any RealtimeConnecting) {
         let event = captured.event
-        if let attemptID = captured.attemptID, !socket.isCurrentAttempt(attemptID) {
-            switch event {
-            case .connected, .initialized, .authFailed:
-                didHandle?(event)
-                return
-            default:
-                break
-            }
+        guard let attemptID = captured.attemptID else {
+            Log.realtime.error("Dropping a socket event without attempt provenance")
+            didHandle?(event)
+            return
+        }
+        switch socket.attemptStatus(for: attemptID) {
+        case .current:
+            break
+        case .supersededByOpening:
+            // The teardown is stale, but the socket itself confirms a replacement is opening.
+            if case .disconnected = event { connectionState = .connecting }
+            didHandle?(event)
+            return
+        case .superseded:
+            didHandle?(event)
+            return
         }
         switch event {
         case .connected:

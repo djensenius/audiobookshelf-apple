@@ -6,9 +6,27 @@ import Testing
 
 @testable import ABSAppModel
 
+/// A pre-existing conformer need not implement the new status query.
+private final class LegacyAttemptSocket: RealtimeConnecting {
+    let id = UUID()
+    let events = AsyncStream<RealtimeSocketEvent> { $0.finish() }
+    func connect() async {}
+    func disconnect(sendingFarewell: Bool) async {}
+    func networkChanged() async {}
+    func updateCredential(_ credential: ExternalCredentialSnapshot) async {}
+    func isCurrentAttempt(_ id: UUID) -> Bool { id == self.id }
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct RealtimeBridgeTests {
+    @Test func existingSocketConformersDefaultToRejectingSupersededAttempts() {
+        let legacy = LegacyAttemptSocket()
+        let socket: any RealtimeConnecting = legacy
+        #expect(socket.attemptStatus(for: legacy.id) == .current)
+        #expect(socket.attemptStatus(for: UUID()) == .superseded)
+    }
+
     @Test func startBuildsTheSocketFromTheSessionClient() async throws {
         let harness = BridgeHarness()
         var configuration = try APIClientConfiguration(baseURL: URL(string: "https://abs.example/sub")!)
@@ -200,7 +218,7 @@ struct RealtimeBridgeTests {
         await harness.bridge.sessionWillEnd(.signOut)
     }
 
-    @Test func delayedDisconnectAndProgressStillApplyAfterNetworkReconnect() async throws {
+    @Test func delayedDisconnectReconcilesOpeningButDropsOldProgress() async throws {
         let harness = BridgeHarness()
         let socket = try await harness.start()
         await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
@@ -215,7 +233,108 @@ struct RealtimeBridgeTests {
         socket.continuation.yield(oldInit)
         await harness.handled.wait(count: handled + 3)
         #expect(harness.bridge.connectionState == .connecting)
+        #expect(harness.cache.progress(libraryItemID: "book") == nil)
+        await harness.send(progressUpdate("book", currentTime: 2, lastUpdate: 100), on: socket)
         #expect(harness.cache.progress(libraryItemID: "book")?.currentTime == 2)
+        await harness.bridge.sessionWillEnd(.signOut)
+    }
+
+    @Test(arguments: [
+        RealtimeDisconnectReason.transportClosed, .networkChanged, .tokenUpdated, .serverClosed, .pingTimeout,
+        .connectError(message: nil),
+    ])
+    func staleDisconnectCannotOverrideNewInitialization(reason: RealtimeDisconnectReason) async throws {
+        let harness = BridgeHarness()
+        let socket = try await harness.start()
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+        let stale = socket.continuation.capture(.disconnected(reason))
+        await harness.bridge.networkChanged()
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+
+        let handled = harness.handled.values.count
+        socket.continuation.yield(stale)
+        await harness.handled.wait(count: handled + 1)
+        #expect(harness.bridge.connectionState == .connected)
+        await harness.send(.disconnected(.transportClosed), on: socket)
+        #expect(harness.bridge.connectionState == .disconnected)
+        await harness.bridge.sessionWillEnd(.signOut)
+        #expect(harness.bridge.connectionState == .idle)
+    }
+
+    @Test func staleDisconnectCannotOverrideANewerFailedAttempt() async throws {
+        let harness = BridgeHarness()
+        let socket = try await harness.start()
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+        let stale = socket.continuation.capture(.disconnected(.networkChanged))
+        await harness.bridge.networkChanged()
+        await harness.send(.disconnected(.transportClosed), on: socket)
+        #expect(harness.bridge.connectionState == .disconnected)
+
+        let handled = harness.handled.values.count
+        socket.continuation.yield(stale)
+        await harness.handled.wait(count: handled + 1)
+        #expect(harness.bridge.connectionState == .disconnected)
+        await harness.bridge.sessionWillEnd(.signOut)
+    }
+
+    @Test func staleAccountDataCannotReachTheCurrentAttempt() async throws {
+        let harness = BridgeHarness()
+        let socket = try await harness.start()
+        let users = Recorder<User>()
+        let changes = Recorder<LibraryChange>()
+        harness.bridge.onUserUpdated = { users.append($0) }
+        harness.bridge.onLibraryChange = { change, _ in changes.append(change) }
+        let user = RealtimeEvent.userUpdated(User(id: "a", username: "alice"))
+        let author = RealtimeEvent.authorChanged(.removed(id: "old-author", libraryID: "lib"))
+        let progress = progressUpdate("book", currentTime: 2, lastUpdate: 100)
+        let stale = [user, author, progress].map { socket.continuation.capture($0) }
+        await harness.bridge.networkChanged()
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+
+        let handled = harness.handled.values.count
+        for event in stale { socket.continuation.yield(event) }
+        await harness.handled.wait(count: handled + stale.count)
+        #expect(users.values.isEmpty && changes.values.isEmpty)
+        #expect(harness.cache.progress(libraryItemID: "book") == nil)
+        #expect(harness.bridge.connectionState == .connected)
+
+        await harness.send(user, on: socket)
+        await harness.send(author, on: socket)
+        await harness.send(progress, on: socket)
+        #expect(users.values.count == 1 && changes.values.count == 1)
+        #expect(harness.cache.progress(libraryItemID: "book")?.currentTime == 2)
+        await harness.bridge.sessionWillEnd(.signOut)
+    }
+
+    @Test func eventsWithoutAttemptProvenanceCannotChangeStateOrData() async throws {
+        let harness = BridgeHarness()
+        let socket = try await harness.start()
+        let users = Recorder<User>()
+        let changes = Recorder<LibraryChange>()
+        harness.bridge.onUserUpdated = { users.append($0) }
+        harness.bridge.onLibraryChange = { change, _ in changes.append(change) }
+        harness.defaultTokens.refreshResults = [.success("t2")]
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+        let events: [RealtimeEvent] = [
+            .connected,
+            .initialized(RealtimeSession(userId: "a", username: "alice")),
+            .disconnected(.transportClosed),
+            .authFailed(message: nil),
+            .userUpdated(User(id: "a", username: "alice")),
+            .authorChanged(.removed(id: "old-author", libraryID: "lib")),
+            progressUpdate("book", currentTime: 2, lastUpdate: 100),
+        ]
+        for event in events {
+            let handled = harness.handled.values.count
+            socket.continuation.yield(
+                RealtimeSocketEvent(event: event, attemptID: nil, credential: socket.configuration.credential))
+            await harness.handled.wait(count: handled + 1)
+            #expect(harness.bridge.connectionState == .connected)
+        }
+        await harness.bridge.tokenTask?.value
+        #expect(harness.defaultTokens.refreshes.values.isEmpty)
+        #expect(users.values.isEmpty && changes.values.isEmpty)
+        #expect(harness.cache.progress(libraryItemID: "book") == nil)
         await harness.bridge.sessionWillEnd(.signOut)
     }
 

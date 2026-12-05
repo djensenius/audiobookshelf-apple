@@ -63,9 +63,14 @@ public actor SocketClient {
 
     public nonisolated let events: AsyncStream<RealtimeSocketEvent>
     private let continuation: AsyncStream<RealtimeSocketEvent>.Continuation
-    /// Remains valid after teardown so a captured auth failure can be recovered; stop or the
-    /// next attempt invalidates it synchronously, including while events are queued.
-    private nonisolated let currentAttemptID = Mutex<UUID?>(nil)
+    private struct AttemptState {
+        var id: UUID?
+        var opening = false
+    }
+
+    /// The ID remains valid after teardown so a captured auth failure can be recovered; stop or
+    /// the next attempt invalidates it synchronously, including while events are queued.
+    private nonisolated let attemptState = Mutex(AttemptState())
 
     private struct ConnectionAttempt {
         let id: UUID
@@ -143,7 +148,7 @@ public actor SocketClient {
     ///   when nothing may be sent, for example after the session expired.
     public func disconnect(sendingFarewell: Bool = true) {
         mode = .idle
-        currentAttemptID.withLock { $0 = nil }
+        attemptState.withLock { $0 = AttemptState() }
         cancelReconnect()
         // All state changes happen before anything is awaited, so a `connect()` can't interleave
         // with a half-finished disconnect. The farewell `41` is sent off the actor.
@@ -195,16 +200,27 @@ public actor SocketClient {
 
     /// Whether an event's attempt has not been superseded or stopped.
     public nonisolated func isCurrentAttempt(_ id: UUID) -> Bool {
-        currentAttemptID.withLock { $0 == id }
+        attemptState.withLock { $0.id == id }
+    }
+
+    /// A single snapshot, so a stale teardown can reconcile the replacement's opening state.
+    public nonisolated func attemptStatus(for id: UUID) -> RealtimeAttemptStatus {
+        attemptState.withLock {
+            if $0.id == id { return .current }
+            return $0.opening ? .supersededByOpening : .superseded
+        }
     }
 
     // MARK: - Connection lifecycle
 
     private func reconnectNow(reason: RealtimeDisconnectReason) async {
-        currentAttemptID.withLock { $0 = nil }
+        attemptState.withLock {
+            $0.id = nil
+            $0.opening = token != nil && mode == .active
+        }
         cancelReconnect()
         attempt = 0
-        tearDown(reason: reason)
+        tearDown(reason: reason, preservingOpening: true)
         await open()
     }
 
@@ -218,7 +234,10 @@ public actor SocketClient {
         let attempt = ConnectionAttempt(id: UUID(), token: token, credential: credential)
         connectionAttempt = attempt
         sentCredential = nil
-        currentAttemptID.withLock { $0 = attempt.id }
+        attemptState.withLock {
+            $0.id = attempt.id
+            $0.opening = true
+        }
         let connection: any WebSocketConnection
         do {
             connection = try await transport.connect(url: url, headers: headers)
@@ -248,15 +267,16 @@ public actor SocketClient {
 
     /// Closes the current connection without scheduling a reconnect, and reports `reason` if the
     /// namespace was connected.
-    private func tearDown(reason: RealtimeDisconnectReason) {
+    private func tearDown(reason: RealtimeDisconnectReason, preservingOpening: Bool = false) {
         let attemptID = connectionAttempt?.id
-        if closeConnection() {
+        if closeConnection(preservingOpening: preservingOpening) {
             emit(.disconnected(reason), attemptID: attemptID, credential: nil)
         }
     }
 
     /// Returns whether the namespace was connected.
-    private func closeConnection() -> Bool {
+    private func closeConnection(preservingOpening: Bool = false) -> Bool {
+        if !preservingOpening { attemptState.withLock { $0.opening = false } }
         generation += 1
         receiveTask?.cancel()
         receiveTask = nil
@@ -409,6 +429,12 @@ public actor SocketClient {
             return
         }
         guard let event else { return }
+        switch event {
+        case .initialized, .authFailed:
+            attemptState.withLock { $0.opening = false }
+        default:
+            break
+        }
         emit(event)
         if case .authFailed(let message) = event {
             Self.logger.error("Socket auth failed: \(Log.redact(message ?? "unknown"), privacy: .public)")

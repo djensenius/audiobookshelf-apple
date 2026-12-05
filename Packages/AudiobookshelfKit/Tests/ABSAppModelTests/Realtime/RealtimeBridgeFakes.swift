@@ -67,6 +67,7 @@ final class FakeSocketEvents: Sendable {
     struct Attempt: Sendable {
         var id: UUID
         var credential: ExternalCredentialSnapshot?
+        var opening = true
     }
 
     let state: Mutex<Attempt?>
@@ -81,8 +82,17 @@ final class FakeSocketEvents: Sendable {
         state.withLock { RealtimeSocketEvent(event: event, attemptID: $0?.id, credential: $0?.credential) }
     }
 
-    func yield(_ event: RealtimeEvent) { continuation.yield(capture(event)) }
-    func yield(_ event: RealtimeSocketEvent) { continuation.yield(event) }
+    func yield(_ event: RealtimeEvent) { yield(capture(event)) }
+    func yield(_ event: RealtimeSocketEvent) {
+        state.withLock { state in
+            guard state?.id == event.attemptID else { return }
+            switch event.event {
+            case .initialized, .authFailed, .disconnected: state?.opening = false
+            default: break
+            }
+        }
+        continuation.yield(event)
+    }
     func finish() { continuation.finish() }
 }
 
@@ -119,6 +129,12 @@ final class FakeSocket: RealtimeConnecting {
     }
     nonisolated func isCurrentAttempt(_ id: UUID) -> Bool {
         continuation.state.withLock { $0?.id == id }
+    }
+    nonisolated func attemptStatus(for id: UUID) -> RealtimeAttemptStatus {
+        continuation.state.withLock {
+            if $0?.id == id { return .current }
+            return $0?.opening == true ? .supersededByOpening : .superseded
+        }
     }
 }
 

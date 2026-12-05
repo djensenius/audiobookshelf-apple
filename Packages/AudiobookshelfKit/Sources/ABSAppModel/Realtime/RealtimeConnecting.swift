@@ -16,6 +16,15 @@ public protocol RealtimeConnecting: AnyObject, Sendable {
     func updateCredential(_ credential: ExternalCredentialSnapshot) async
     /// False after the event's connection was superseded or the socket stopped.
     func isCurrentAttempt(_ id: UUID) -> Bool
+    /// Atomically checks an event's attempt and whether a replacement is opening.
+    func attemptStatus(for id: UUID) -> RealtimeAttemptStatus
+}
+
+extension RealtimeConnecting {
+    /// Existing implementations can reject stale events without reporting a replacement's state.
+    public func attemptStatus(for id: UUID) -> RealtimeAttemptStatus {
+        isCurrentAttempt(id) ? .current : .superseded
+    }
 }
 
 extension SocketClient: RealtimeConnecting {}

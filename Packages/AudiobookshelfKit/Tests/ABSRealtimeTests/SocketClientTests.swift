@@ -417,10 +417,12 @@ struct SocketClientTests {
         let disconnected = try #require(await harness.nextCapturedEvent())
         #expect(disconnected.event == .disconnected(.transportClosed))
         #expect(disconnected.attemptID == firstID)
+        #expect(harness.client.attemptStatus(for: firstID) == .current)
 
         await harness.clock.waitUntilPending([.seconds(1)])
         harness.clock.advance(by: .seconds(1))
         let second = try await harness.nextConnection()
+        #expect(harness.client.attemptStatus(for: firstID) == .supersededByOpening)
         var secondSent = second.sent.makeAsyncIterator()
         second.push(openPacket)
         #expect(await secondSent.next() == "40")
@@ -429,6 +431,46 @@ struct SocketClientTests {
         #expect(reconnected.attemptID != firstID)
         #expect(!harness.client.isCurrentAttempt(firstID))
         #expect(await secondSent.next() == #"42["auth","tok"]"#)
+        second.push(initPacket)
+        #expect(await harness.nextEvent() == .initialized(RealtimeSession(userId: "usr-1", username: "david")))
+        #expect(harness.client.attemptStatus(for: firstID) == .superseded)
+        await harness.client.disconnect(sendingFarewell: false)
+        #expect(harness.client.attemptStatus(for: firstID) == .superseded)
+    }
+
+    @Test func failedOpeningDoesNotReportAReplacementStillOpening() async throws {
+        var harness = try Harness()
+        let earlier = UUID()
+        await harness.client.connect()
+        let connection = try await harness.nextConnection()
+        #expect(harness.client.attemptStatus(for: earlier) == .supersededByOpening)
+        connection.push(#"44{"message":"Not authorized"}"#)
+        #expect(await harness.nextEvent() == .disconnected(.connectError(message: "Not authorized")))
+        #expect(harness.client.attemptStatus(for: earlier) == .superseded)
+        await harness.client.disconnect(sendingFarewell: false)
+    }
+
+    @Test func explicitReconnectTeardownReportsTheReplacementOpening() async throws {
+        var harness = try Harness()
+        await harness.client.connect()
+        let first = try await harness.nextConnection()
+        var sent = first.sent.makeAsyncIterator()
+        first.push(openPacket)
+        #expect(await sent.next() == "40")
+        first.push(#"40{"sid":"sio-1"}"#)
+        let connected = try #require(await harness.nextCapturedEvent())
+        let firstID = try #require(connected.attemptID)
+        #expect(await sent.next() == #"42["auth","tok"]"#)
+        first.push(initPacket)
+        #expect(await harness.nextEvent() == .initialized(RealtimeSession(userId: "usr-1", username: "david")))
+
+        await harness.client.networkChanged()
+        let teardown = try #require(await harness.nextCapturedEvent())
+        #expect(teardown.event == .disconnected(.networkChanged))
+        #expect(teardown.attemptID == firstID)
+        #expect(harness.client.attemptStatus(for: firstID) == .supersededByOpening)
+        _ = await harness.handshake(try await harness.nextConnection())
+        #expect(harness.client.attemptStatus(for: firstID) == .superseded)
         await harness.client.disconnect(sendingFarewell: false)
     }
 

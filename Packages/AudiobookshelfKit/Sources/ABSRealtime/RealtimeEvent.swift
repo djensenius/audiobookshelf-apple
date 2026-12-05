@@ -150,6 +150,13 @@ public struct RealtimeSocketEvent: Sendable, Equatable {
     }
 }
 
+/// Whether an event belongs to the current attempt, or a replacement is opening.
+public enum RealtimeAttemptStatus: Sendable, Equatable {
+    case current
+    case superseded
+    case supersededByOpening
+}
+
 public enum RealtimeEvent: Sendable, Equatable {
     /// The Socket.IO namespace connection was accepted. Not yet authenticated.
     case connected
