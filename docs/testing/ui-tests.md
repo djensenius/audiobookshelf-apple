@@ -175,8 +175,9 @@ missing fixture shows up in Console or the test's log.
 Routes match on the path, except search and the items list: with a series filter
 (`filter=series.<id>`, the ID Base64-encoded and percent-encoded as `LibraryFilter.encode` sends it)
 it answers with `fixture-items-series-<id>.json`, the series' books in sequence order with the
-`series` context a real server adds, and any other query, including the Library's *No series*
-filter (`LibraryFilter.noSeries`), gets the whole page. So opening *Barsoom*
+`series` context a real server adds. Other queries, except the searchable authors' filters
+described below, get the whole page; this includes the Library's *No series* filter
+(`LibraryFilter.noSeries`). So opening *Barsoom*
 from the Series grid or Home's *Recent Series* shelf shows *A Princess of Mars*, *The Gods of Mars*
 and *The Warlord of Mars*; any other series, or a filter that doesn't decode, is a 404.
 
