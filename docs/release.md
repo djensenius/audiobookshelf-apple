@@ -142,9 +142,10 @@ The script:
   `ABS_TESTFLIGHT_ALLOW_ANY_COMMIT=1` to upload another commit on purpose;
 - uses `/Applications/Xcode.app` unless `DEVELOPER_DIR` names another Xcode, prints its
   version, and builds packages at their committed `Package.resolved` versions;
-- signs automatically for team `9JALHNGRBQ` with `-allowProvisioningUpdates`, so Xcode
-  registers the App IDs and creates the distribution certificates and profiles it needs,
-  with the entitlements from [ADR 0002](adr/0002-identity-and-no-migration.md);
+- signs automatically for team `9JALHNGRBQ` with `-allowProvisioningUpdates`, allowing
+  Xcode to manage signing resources. Both App IDs still need the group relationship and
+  the resulting signatures and profiles must be verified against
+  [ADR 0002](adr/0002-identity-and-no-migration.md);
 - archives every platform before it uploads any, so a platform that fails to build or
   sign uploads nothing. If an upload fails after another platform's succeeded, it says
   which went up: rerun with only the rest, or that platform gets a second build;
@@ -163,6 +164,93 @@ After the upload:
 3. Add the builds to the internal group, unless it gets new builds automatically. For
    external testers, add them to the external group, which submits them to Beta App Review.
 4. Record the TestFlight build numbers ([Referring to builds](#referring-to-builds)).
+
+## Distribution signing verification
+
+The app and widget have separate signatures and profiles. A signed Debug build, unsigned
+CI build or ad hoc test host does not verify distribution signing. As a preflight, use
+`mise run release:testflight --export-only` from an eligible clean checkout to archive
+and export without uploading, then inspect both platforms' archives and local exports.
+This still contacts Apple and can update signing resources.
+
+The normal upload command creates new archives and immediately exports and uploads them;
+it cannot upload the inspected preflight artifacts. Inspect the retained upload-run
+archives afterwards, but an archive is not the exported signature: export can re-sign it.
+The upload path does not provide an inspectable exported app before upload or guarantee
+one is retained afterwards, so the final uploaded signature remains unverified unless
+the actual exported artifact is separately available for inspection. A preflight export
+alone does not establish that signature, TestFlight processing or device behavior.
+
+The script prints the run directory (`.build/testflight/<time>-<commit>`, or under
+`ABS_TESTFLIGHT_DIR`). Set `run` to that directory. First inspect the Release archive:
+
+```sh
+run="/absolute/path/to/the/run-directory"
+platform=ios  # repeat with macos
+app="$run/$platform.xcarchive/Products/Applications/Audiobookshelf.app"
+```
+
+For an `--export-only` export, select the exported app instead. On iOS, unpack the
+exported IPA; on macOS, expand the exported installer package and locate its app.
+Use private temporary directories and remove them when finished. Substitute the actual
+IPA or PKG name in the export directory; do not inspect the `.xcarchive` itself
+as if it were an app.
+
+```sh
+# iOS export
+tmp="$(mktemp -d)"
+unzip -q "$run/ios/actual-export.ipa" -d "$tmp"
+platform=ios
+app="$tmp/Payload/Audiobookshelf.app"
+
+# After inspecting and removing the iOS extraction, for the macOS export:
+tmp="$(mktemp -d)"
+pkgutil --expand-full "$run/macos/actual-export.pkg" "$tmp/expanded"
+find "$tmp/expanded" -name Audiobookshelf.app -type d -print
+platform=macos
+app="/absolute/path/to/the/expanded/Audiobookshelf.app"
+```
+
+For each selected app, run the following locally. The profile paths differ by platform;
+the widget is inside the app, not beside the archive. Keep the output private: never
+publish raw profiles, credentials or unredacted signing output in logs or issues.
+
+```sh
+set -o pipefail
+if [ "$platform" = ios ]; then
+  widget="$app/PlugIns/AudiobookshelfWidgets.appex"
+  app_profile="$app/embedded.mobileprovision"
+  widget_profile="$widget/embedded.mobileprovision"
+else
+  widget="$app/Contents/PlugIns/AudiobookshelfWidgets.appex"
+  app_profile="$app/Contents/embedded.provisionprofile"
+  widget_profile="$widget/Contents/embedded.provisionprofile"
+fi
+codesign --verify --deep --strict "$app"
+codesign --verify --strict "$widget"
+codesign -d --entitlements :- "$app"
+codesign -d --entitlements :- "$widget"
+security cms -D -i "$app_profile" | plutil -extract Entitlements xml1 -o - -
+security cms -D -i "$widget_profile" | plutil -extract Entitlements xml1 -o - -
+security cms -D -i "$app_profile" | plutil -extract ExpirationDate raw -o - -
+security cms -D -i "$widget_profile" | plutil -extract ExpirationDate raw -o - -
+```
+
+For each app and widget, check the signed bundle ID and team against ADR 0002 (use
+`codesign -dvv "$app"` and `codesign -dvv "$widget"` locally). Both signatures must
+contain `group.org.davidjensenius.Audiobookshelf` and the shared keychain group
+`$(AppIdentifierPrefix)org.davidjensenius.Audiobookshelf`, with the prefix resolved by
+signing. Each unexpired profile must authorize its own app ID and the signed App Group
+and keychain group; a profile may authorize a group via a wildcard rather than listing
+the exact signed value. Confirm the prefix rather than assuming it equals the team ID.
+On macOS both signatures need App Sandbox; the app also needs network client and
+user-selected read/write access. On iOS the app, not the widget, needs CarPlay audio;
+check its signature and profile as described in [CarPlay validation](carplay.md).
+Check profile authorization for restricted entitlements, not an exact match of every
+signature entitlement. Investigate missing or expired profiles, mismatches or failed
+signature verification and resolve signing before proceeding with distribution. If found
+after upload, do not distribute the affected build; resolve signing and repeat the checks.
+Remove each temporary export extraction with `rm -rf "$tmp"` after inspection.
 
 ## The legacy app's URL scheme
 
@@ -183,22 +271,25 @@ These steps require the maintainer's Apple account and signing access:
 Before you start, finish the
 [ADR 0002 checklist](adr/0002-identity-and-no-migration.md#maintainer-checklist):
 
-- [ ] The explicit App ID `org.davidjensenius.Audiobookshelf` (team `9JALHNGRBQ`) is
-      registered for iOS and macOS with the App Groups capability.
-- [ ] The App Group `group.org.davidjensenius.Audiobookshelf` is registered and
-      assigned to both the app and widget App IDs.
+- [x] #18 records both universal App IDs, `org.davidjensenius.Audiobookshelf` and
+      `org.davidjensenius.Audiobookshelf.Widgets`, created with App Groups enabled.
+- [ ] Verify the App Group `group.org.davidjensenius.Audiobookshelf` exists and is
+      assigned to both App IDs (team `9JALHNGRBQ`); capability enablement alone is not
+      group assignment.
 - [ ] The App Store Connect app record exists with the iOS and macOS platforms.
 
 - [ ] In App Store Connect › TestFlight, create an internal group and add yourself.
 - [ ] Install the pinned Fastlane gem with `bundle install`.
 - [ ] Configure the App Store Connect API key locally using the documented environment
       variables or `~/.appstoreconnect/api_key.json`; never commit or print its contents.
-- [ ] Signing: the targets use automatic signing for team `9JALHNGRBQ`. Xcode creates
-      distribution certificates and profiles with `-allowProvisioningUpdates`. The
-      profiles must contain the entitlements from ADR 0002: App Group and keychain access
-      group on both platforms, plus App Sandbox and network client on macOS. The embedded
-      widget extension gets its own profiles with the same App Group and keychain group
-      (plus App Sandbox on macOS).
+- [ ] Signing: the targets use automatic signing for team `9JALHNGRBQ`. Xcode can create
+      distribution certificates and profiles with `-allowProvisioningUpdates`. App and
+      widget profiles must authorize their respective signed App Group and keychain groups;
+      the macOS signatures also need App Sandbox and the app needs network client.
+- [ ] Inspect both preflight archives and local exports, and the retained upload-run
+      archives, using [distribution signing verification](#distribution-signing-verification).
+      Record the final uploaded signature as unverified if its export is unavailable;
+      verify signed device access separately in the ADR checklist.
 - [ ] Export compliance: no prompt is expected, because
       `ITSAppUsesNonExemptEncryption = NO` is set for the app and the widget extension
       ([why](app-store.md#export-compliance)).
