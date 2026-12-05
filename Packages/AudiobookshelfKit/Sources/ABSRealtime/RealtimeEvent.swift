@@ -6,7 +6,7 @@ import Foundation
 public enum RealtimeDisconnectReason: Sendable, Equatable {
     /// `disconnect()` was called.
     case clientRequested
-    /// The WebSocket closed or failed.
+    /// The WebSocket closed or failed, including a namespace connection timeout.
     case transportClosed
     /// The server sent an Engine.IO close or a Socket.IO disconnect.
     case serverClosed
@@ -163,6 +163,8 @@ public enum RealtimeAttemptStatus: Sendable, Equatable {
 public enum RealtimeEvent: Sendable, Equatable {
     /// The Socket.IO namespace connection was accepted. Not yet authenticated.
     case connected
+    /// A transport, server, deadline, or namespace failure is reported even before `.connected`.
+    /// Explicit stop or replacement reports a disconnect only if the namespace was connected.
     case disconnected(RealtimeDisconnectReason)
     /// The `auth` event succeeded.
     case initialized(RealtimeSession)

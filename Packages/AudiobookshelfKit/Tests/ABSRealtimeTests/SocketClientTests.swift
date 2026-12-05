@@ -119,6 +119,7 @@ struct SocketClientTests {
         await clock.waitUntilPending([.seconds(20)])
         clock.advance(by: .seconds(20))
         await clock.waitUntilPending([.seconds(1)])
+        #expect(await harness.nextEvent() == .disconnected(.transportClosed))
         #expect(connection.isClosed)
         clock.advance(by: .seconds(1))
         _ = try await harness.nextConnection()
@@ -138,6 +139,7 @@ struct SocketClientTests {
 
         let second = try await harness.nextConnection()
         second.fail()
+        #expect(await harness.nextEvent() == .disconnected(.transportClosed))
         await clock.waitUntilPending([.seconds(2)])
         clock.advance(by: .seconds(2))
 
@@ -200,6 +202,7 @@ struct SocketClientTests {
         await clock.waitUntilPending([.seconds(10), .seconds(45)])
         clock.advance(by: .seconds(10))
         await clock.waitUntilPending([.seconds(1)])
+        #expect(await harness.nextEvent() == .disconnected(.transportClosed))
         #expect(connection.isClosed)
         clock.advance(by: .seconds(1))
         _ = await harness.handshake(try await harness.nextConnection())
@@ -249,9 +252,11 @@ struct SocketClientTests {
 
         await clock.waitUntilPending([.seconds(1)])
         #expect(harness.transport.requests.count == 1)
+        #expect(await harness.nextEvent() == .disconnected(.transportClosed))
         clock.advance(by: .seconds(1))
         await clock.waitUntilPending([.seconds(2)])
         #expect(harness.transport.requests.count == 2)
+        #expect(await harness.nextEvent() == .disconnected(.transportClosed))
         clock.advance(by: .seconds(2))
         _ = await harness.handshake(try await harness.nextConnection())
     }
@@ -448,6 +453,104 @@ struct SocketClientTests {
         #expect(await harness.nextEvent() == .disconnected(.connectError(message: "Not authorized")))
         #expect(harness.client.attemptStatus(for: earlier) == .superseded)
         await harness.client.disconnect(sendingFarewell: false)
+    }
+
+    @Test(arguments: [
+        "connect", "transport", "engineClose", "namespaceClose", "send", "timeout", "liveness", "connectError",
+    ])
+    func failedReplacementReportsItsOwnTerminalEvent(kind: String) async throws {
+        var harness = try Harness()
+        await harness.client.connect()
+        let first = try await harness.nextConnection()
+        _ = await harness.handshake(first)
+
+        if kind == "connect" { harness.transport.failNextConnects(1) }
+        await harness.client.networkChanged()
+        if kind != "connect" {
+            let replacement = try await harness.nextConnection()
+            switch kind {
+            case "transport": replacement.fail()
+            case "engineClose": replacement.push("1")
+            case "namespaceClose": replacement.push("41")
+            case "send":
+                replacement.failSends(startingWith: "40")
+                replacement.push(openPacket)
+            case "timeout":
+                await harness.clock.waitUntilPending([.seconds(20)])
+                harness.clock.advance(by: .seconds(20))
+            case "liveness":
+                replacement.push(#"0{"sid":"eio","upgrades":[],"pingInterval":500,"pingTimeout":500}"#)
+                await harness.clock.waitUntilPending([.seconds(1), .seconds(20)])
+                harness.clock.advance(by: .seconds(1))
+            case "connectError": replacement.push(#"44{"message":"no"}"#)
+            default: Issue.record("Unexpected failure kind")
+            }
+        }
+        await harness.clock.waitUntilPending([.seconds(1)])
+
+        // The connected attempt's teardown was queued until the replacement had already failed.
+        let old = try #require(await harness.nextCapturedEvent())
+        let oldID = try #require(old.attemptID)
+        #expect(old.event == .disconnected(.networkChanged))
+        #expect(harness.client.attemptStatus(for: oldID) == .superseded)
+
+        // A connected event on the retry is a deterministic stream marker: it lets this test
+        // observe whether the replacement emitted a terminal event without waiting for one.
+        harness.clock.advance(by: .seconds(1))
+        let retry = try await harness.nextConnection()
+        retry.push(#"40{"sid":"retry"}"#)
+        var events: [RealtimeSocketEvent] = []
+        while let event = await harness.nextCapturedEvent() {
+            if event.event == .connected { break }
+            events.append(event)
+        }
+        let reason: RealtimeDisconnectReason
+        switch kind {
+        case "connectError": reason = .connectError(message: "no")
+        case "engineClose", "namespaceClose": reason = .serverClosed
+        case "liveness": reason = .pingTimeout
+        default: reason = .transportClosed
+        }
+        #expect(events.count == 1)
+        if let terminal = events.first {
+            #expect(terminal.event == .disconnected(reason))
+            #expect(terminal.attemptID != nil && terminal.attemptID != oldID)
+            #expect(terminal.credential == nil)
+            #expect(harness.client.attemptStatus(for: try #require(terminal.attemptID)) == .supersededByOpening)
+        }
+        await harness.client.disconnect(sendingFarewell: false)
+    }
+
+    @Test(arguments: [false, true])
+    func lateConnectThrowCannotFailANewerAttemptOrRestartAfterStop(stop: Bool) async throws {
+        let clock = ManualClock()
+        let transport = HeldFailureTransport()
+        let configuration = RealtimeConfiguration(
+            serverAddress: try #require(URL(string: "https://abs.example")), token: "tok")
+        let client = try SocketClient(configuration: configuration, transport: transport, clock: clock) { 0.5 }
+        var entered = transport.entered.makeAsyncIterator()
+        var connections = transport.connections.makeAsyncIterator()
+        var events = client.events.makeAsyncIterator()
+        let first = Task { await client.connect() }
+        _ = await entered.next()
+
+        if stop {
+            await client.disconnect(sendingFarewell: false)
+        } else {
+            await client.networkChanged()
+        }
+        transport.release()
+        await first.value
+        if stop { await client.connect() }
+        let replacement = try #require(await connections.next())
+        await clock.waitUntilPending([.seconds(20)])
+        #expect(client.attemptStatus(for: UUID()) == .supersededByOpening)
+        replacement.push(#"40{"sid":"replacement"}"#)
+        let connected = try #require(await events.next())
+        #expect(connected.event == .connected)
+        #expect(connected.attemptID != nil)
+        #expect(!replacement.isClosed)
+        await client.disconnect(sendingFarewell: false)
     }
 
     @Test func explicitReconnectTeardownReportsTheReplacementOpening() async throws {

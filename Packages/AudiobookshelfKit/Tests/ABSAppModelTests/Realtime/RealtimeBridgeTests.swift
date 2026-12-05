@@ -277,6 +277,117 @@ struct RealtimeBridgeTests {
         await harness.bridge.sessionWillEnd(.signOut)
     }
 
+    @Test func queuedOldTeardownAndReplacementFailureReconcileDisconnected() async throws {
+        let harness = BridgeHarness()
+        let socket = try await harness.start()
+        let bridge = harness.bridge!
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+        let old = socket.continuation.capture(.disconnected(.networkChanged))
+        await bridge.networkChanged()
+        let failure = socket.continuation.capture(.disconnected(.transportClosed))
+        let states = Recorder<RealtimeConnectionState>()
+        bridge.didHandle = { [weak bridge, handled = harness.handled] event in
+            guard let bridge else { return }
+            handled.append(event)
+            states.append(bridge.connectionState)
+        }
+
+        // Both events wait until the replacement has failed. Only its own event can end the
+        // formerly connected state; the stale teardown must not claim a replacement is opening.
+        socket.continuation.yield(old)
+        socket.continuation.yield(failure)
+        await states.wait(count: 2)
+        #expect(states.values == [.connected, .disconnected])
+
+        await bridge.networkChanged()
+        await harness.send(.initialized(RealtimeSession(userId: "a", username: "alice")), on: socket)
+        socket.continuation.yield(failure)
+        await states.wait(count: 4)
+        #expect(bridge.connectionState == .connected)
+        await bridge.sessionWillEnd(.signOut)
+        #expect(bridge.connectionState == .idle)
+    }
+
+    @Test(arguments: ["connect", "transport", "timeout"])
+    func realSocketQueuedDisconnectAfterFailedReplacement(kind: String) async throws {
+        let transport = BridgeTransport()
+        let clock = ManualClock()
+        let sockets = Recorder<ForwardedSocket>()
+        let handled = Recorder<RealtimeEvent>()
+        let tokens = FakeTokenSource(current: "t1")
+        let bridge = RealtimeBridge(
+            progress: ProgressCache(),
+            makeSocket: { configuration in
+                let client = try SocketClient(configuration: configuration, transport: transport, clock: clock)
+                let socket = ForwardedSocket(client)
+                sockets.append(socket)
+                return socket
+            },
+            makeTokenSource: { _ in tokens })
+        bridge.didHandle = { handled.append($0) }
+        let context = SessionContext(identity: identityA, client: try makeClient(), isOffline: false, sessionID: 1)
+        var connections = transport.connections.makeAsyncIterator()
+        var sleeps = clock.sleeps.makeAsyncIterator()
+        await bridge.sessionDidStart(context)
+        await sockets.wait(count: 1)
+        let socket = try #require(sockets.values.first)
+        var captured = socket.captured.makeAsyncIterator()
+        let first = try #require(await connections.next())
+        #expect(await sleeps.next() == .seconds(20))
+        first.push(#"40{"sid":"first"}"#)
+        first.push(#"42["init",{"userId":"a","username":"alice"}]"#)
+        socket.requestNext()
+        _ = await captured.next()
+        socket.requestNext()
+        _ = await captured.next()
+        await handled.wait(count: 2)
+        #expect(bridge.connectionState == .connected)
+
+        if kind == "connect" { transport.failNextConnect() }
+        await bridge.networkChanged()
+        if kind != "connect" {
+            let replacement = try #require(await connections.next())
+            var closed = replacement.closed.makeAsyncIterator()
+            #expect(await sleeps.next() == .seconds(20))
+            if kind == "transport" {
+                replacement.fail()
+            } else {
+                clock.advance(by: .seconds(20))
+            }
+            _ = await closed.next()
+        }
+
+        socket.requestNext()
+        let old = try #require(await captured.next())
+        #expect(old.event == .disconnected(.networkChanged))
+        await handled.wait(count: 3)
+        #expect(bridge.connectionState == .connected)
+        socket.requestNext()
+        let failure = try #require(await captured.next())
+        #expect(failure.event == .disconnected(.transportClosed))
+        #expect(failure.attemptID != nil && failure.attemptID != old.attemptID)
+        await handled.wait(count: 4)
+        #expect(bridge.connectionState == .disconnected)
+
+        await bridge.networkChanged()
+        let retry = try #require(await connections.next())
+        retry.push(#"40{"sid":"retry"}"#)
+        retry.push(#"42["init",{"userId":"a","username":"alice"}]"#)
+        socket.requestNext()
+        _ = await captured.next()
+        socket.requestNext()
+        _ = await captured.next()
+        await handled.wait(count: 6)
+        #expect(bridge.connectionState == .connected)
+        socket.forward(failure)
+        await handled.wait(count: 7)
+        #expect(bridge.connectionState == .connected)
+        await bridge.sessionWillEnd(.signOut)
+        #expect(bridge.connectionState == .idle)
+        socket.forward(failure)
+        #expect(handled.values.count == 7)
+    }
+
     @Test func staleAccountDataCannotReachTheCurrentAttempt() async throws {
         let harness = BridgeHarness()
         let socket = try await harness.start()

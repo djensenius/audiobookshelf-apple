@@ -159,6 +159,41 @@ final class FakeTransport: WebSocketTransport {
     }
 }
 
+/// Holds the first connect until released, then throws; later connects succeed.
+final class HeldFailureTransport: WebSocketTransport {
+    let entered: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
+    private let releases: AsyncStream<Void>
+    private let releaseContinuation: AsyncStream<Void>.Continuation
+    let connections: AsyncStream<FakeConnection>
+    private let connectionContinuation: AsyncStream<FakeConnection>.Continuation
+    private let count = Mutex(0)
+
+    init() {
+        (entered, enteredContinuation) = AsyncStream.makeStream()
+        (releases, releaseContinuation) = AsyncStream.makeStream()
+        (connections, connectionContinuation) = AsyncStream.makeStream()
+    }
+
+    func release() { releaseContinuation.yield(()) }
+
+    func connect(url: URL, headers: [String: String]) async throws -> any WebSocketConnection {
+        let first = count.withLock {
+            $0 += 1
+            return $0 == 1
+        }
+        if first {
+            enteredContinuation.yield(())
+            var iterator = releases.makeAsyncIterator()
+            _ = await iterator.next()
+            throw FakeTransportError()
+        }
+        let connection = FakeConnection()
+        connectionContinuation.yield(connection)
+        return connection
+    }
+}
+
 /// A connection the test drives: ``push(_:)`` plays the server, ``sent`` records the client.
 final class FakeConnection: WebSocketConnection {
     private struct State {

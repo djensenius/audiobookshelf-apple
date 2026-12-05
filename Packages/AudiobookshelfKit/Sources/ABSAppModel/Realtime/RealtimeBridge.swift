@@ -9,8 +9,7 @@ import Observation
 public enum RealtimeConnectionState: Sendable, Hashable {
     /// No session, offline, no token, or stopped.
     case idle
-    /// Opening the socket or authenticating. `SocketClient` reports nothing when a connection
-    /// fails before the namespace is accepted, so the state stays here while it retries.
+    /// Opening the socket or authenticating.
     case connecting
     /// Authenticated: updates arrive.
     case connected

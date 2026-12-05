@@ -245,7 +245,7 @@ public actor SocketClient {
         } catch {
             guard generation == self.generation, mode == .active else { return }
             Self.logger.error("Socket connect failed: \(Log.redact(error.localizedDescription), privacy: .public)")
-            scheduleReconnect()
+            failConnection(reason: .transportClosed)
             return
         }
         guard generation == self.generation, mode == .active else {
@@ -294,7 +294,15 @@ public actor SocketClient {
 
     private func connectionEnded(generation: Int) {
         guard generation == self.generation else { return }
-        tearDown(reason: .transportClosed)
+        failConnection(reason: .transportClosed)
+    }
+
+    /// Report failed openings too: a queued teardown from the previous attempt may be stale
+    /// before the bridge reads it. The terminal event keeps this attempt's identity.
+    private func failConnection(reason: RealtimeDisconnectReason) {
+        let attemptID = connectionAttempt?.id
+        _ = closeConnection()
+        emit(.disconnected(reason), attemptID: attemptID, credential: nil)
         scheduleReconnect()
     }
 
@@ -347,12 +355,11 @@ public actor SocketClient {
         switch deadline {
         case .connect:
             Self.logger.notice("Socket namespace connection timed out")
-            _ = closeConnection()
+            failConnection(reason: .transportClosed)
         case .liveness:
             Self.logger.notice("Socket heartbeat timed out")
-            tearDown(reason: .pingTimeout)
+            failConnection(reason: .pingTimeout)
         }
-        scheduleReconnect()
     }
 
     // MARK: - Packets
@@ -379,8 +386,7 @@ public actor SocketClient {
             if let livenessTimeout { startDeadline(.liveness, after: livenessTimeout) }
             await send(EngineIOPacket.pong(data).encoded, generation: generation)
         case .close:
-            tearDown(reason: .serverClosed)
-            scheduleReconnect()
+            failConnection(reason: .serverClosed)
         case .message(let text):
             await receiveSocketIO(text, generation: generation)
         case .pong, .upgrade, .noop:
@@ -405,13 +411,9 @@ public actor SocketClient {
             await sendAuth(generation: generation)
         case .connectError(SocketIOPacket.mainNamespace, let message):
             Self.logger.error("Socket connect error: \(Log.redact(message ?? "unknown"), privacy: .public)")
-            let attemptID = connectionAttempt?.id
-            _ = closeConnection()
-            emit(.disconnected(.connectError(message: message)), attemptID: attemptID, credential: nil)
-            scheduleReconnect()
+            failConnection(reason: .connectError(message: message))
         case .disconnect(SocketIOPacket.mainNamespace):
-            tearDown(reason: .serverClosed)
-            scheduleReconnect()
+            failConnection(reason: .serverClosed)
         case .event(SocketIOPacket.mainNamespace, _, let name, let arguments):
             receiveEvent(name: name, arguments: arguments)
         default:
@@ -475,8 +477,7 @@ public actor SocketClient {
             // generation check keeps a late failure from closing a replacement connection.
             guard generation == self.generation else { return }
             Self.logger.info("Socket send failed: \(Log.redact(error.localizedDescription), privacy: .public)")
-            tearDown(reason: .transportClosed)
-            scheduleReconnect()
+            failConnection(reason: .transportClosed)
         }
     }
 
