@@ -80,6 +80,17 @@ public enum AuthEndpoints {
             .post, "/logout", headers: headers, requiresAuthentication: false, staysOnOrigin: true,
             withheldCookies: ["refresh_token"])
     }
+
+    /// `POST /logout?allDevices=1` (2.36+), authenticated by refresh token rather than bearer.
+    /// A successful response does not prove a session matched the supplied token. It does not
+    /// invalidate already-issued access tokens, API keys, or the local app session.
+    public static func logoutAllDevices(
+        refreshToken: String, openIDSession: OpenIDSessionCookies? = nil
+    ) -> Endpoint<LogoutResponse> {
+        var endpoint = logout(refreshToken: refreshToken, openIDSession: openIDSession)
+        endpoint.query = [URLQueryItem(name: "allDevices", value: "1")]
+        return endpoint
+    }
 }
 
 /// The `POST /login` body.

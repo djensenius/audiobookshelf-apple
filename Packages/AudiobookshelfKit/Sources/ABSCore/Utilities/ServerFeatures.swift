@@ -13,6 +13,9 @@ public struct ServerFeatures: Sendable, Hashable {
     /// The metadata search providers endpoint was added in this version.
     public static let searchProviders = ServerVersion(2, 31, 0)
 
+    /// Account session management routes and logout-all were added in 2.36.0.
+    public static let accountSessions = ServerVersion(2, 36, 0)
+
     public let version: ServerVersion
 
     public init(version: ServerVersion) {
@@ -39,6 +42,8 @@ public struct ServerFeatures: Sendable, Hashable {
     public var supportsAuthorCountEvents: Bool { version >= Self.authorCountEvents }
 
     public var supportsSearchProviders: Bool { version >= Self.searchProviders }
+
+    public var supportsAccountSessions: Bool { version >= Self.accountSessions }
 
     /// Whether a podcast episode track with this `index` must use the `?token=` file URL
     /// fallback instead of the public session track route. Remove when `minimumSupported`
