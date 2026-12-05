@@ -1,3 +1,4 @@
+import ABSAPI
 import ABSCore
 import Foundation
 
@@ -5,7 +6,7 @@ import Foundation
 public enum RealtimeDisconnectReason: Sendable, Equatable {
     /// `disconnect()` was called.
     case clientRequested
-    /// The WebSocket closed or failed.
+    /// The WebSocket closed or failed, including a namespace connection timeout.
     case transportClosed
     /// The server sent an Engine.IO close or a Socket.IO disconnect.
     case serverClosed
@@ -135,9 +136,35 @@ public struct StreamReset: Sendable, Hashable, Decodable {
     }
 }
 
+/// An event and the connection attempt that captured it. An authentication failure carries
+/// a credential only after that attempt sent authentication; otherwise it cannot authorize a refresh.
+public struct RealtimeSocketEvent: Sendable, Equatable {
+    public let event: RealtimeEvent
+    public let attemptID: UUID?
+    public let credential: ExternalCredentialSnapshot?
+
+    public init(event: RealtimeEvent, attemptID: UUID?, credential: ExternalCredentialSnapshot?) {
+        self.event = event
+        self.attemptID = attemptID
+        self.credential = credential
+    }
+}
+
+/// A delivery-time snapshot, not a lease on the attempt or socket.
+public enum RealtimeAttemptStatus: Sendable, Equatable {
+    /// The latest attempt has not been superseded or stopped. It may already be closed.
+    case current
+    /// The attempt is no longer current, and no replacement is known to be opening.
+    case superseded
+    /// The attempt is no longer current and a replacement is opening.
+    case supersededByOpening
+}
+
 public enum RealtimeEvent: Sendable, Equatable {
     /// The Socket.IO namespace connection was accepted. Not yet authenticated.
     case connected
+    /// A transport, server, deadline, or namespace failure is reported even before `.connected`.
+    /// Explicit stop or replacement reports a disconnect only if the namespace was connected.
     case disconnected(RealtimeDisconnectReason)
     /// The `auth` event succeeded.
     case initialized(RealtimeSession)

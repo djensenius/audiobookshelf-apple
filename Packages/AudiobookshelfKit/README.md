@@ -26,6 +26,24 @@ Dependencies point down only; there are no cycles.
 
 See [docs/architecture.md](../../docs/architecture.md) for the full rules.
 
+## Realtime API migration (unreleased)
+
+The realtime credential migration is **source-breaking** for callers and custom conformers:
+
+- `SocketClient.events` and `RealtimeConnecting.events` now yield `RealtimeSocketEvent` rather
+  than `RealtimeEvent`. Read its `event`, and retain the actual connection attempt's `attemptID`.
+  An authentication failure carries the credential sent by that attempt, or nil if unknown; do
+  not infer either identity from the current token.
+- `RealtimeConnecting` replaces `updateToken(_:)` with `updateCredential(_:)` and requires
+  `isCurrentAttempt(_:)`. Its default `attemptStatus(for:)` cannot report an opening
+  replacement; implement that query when the connection indicator needs that distinction.
+- `RealtimeTokenSource` replaces `currentAccessToken()` and `accessToken(replacing:)` with
+  `externalCredential(replacing:)`. Use `APIClient.externalCredential(replacing:)`, retaining
+  the snapshot for the attempt and passing it back only after that attempt's rejection.
+  `SocketClient.updateToken(_:)` remains available but clears credential identity;
+  `APIClient.accessToken(replacing:)` also remains available. Token-only access cannot
+  authorize identity-guarded rejection recovery.
+
 ## Resources
 
 - `ABSUI` processes `Sources/ABSUI/Resources/`, which holds the generated

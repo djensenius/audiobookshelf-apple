@@ -1,5 +1,7 @@
+import ABSAPI
 import ABSCore
 import Foundation
+import Synchronization
 import os
 
 /// Where and how ``SocketClient`` connects.
@@ -8,12 +10,22 @@ public struct RealtimeConfiguration: Sendable {
     public var serverAddress: URL
     /// The access token sent with the `auth` event.
     public var token: String?
+    /// Local identity of the token, never sent to the server.
+    public private(set) var credential: ExternalCredentialSnapshot?
     /// User-configured headers for reverse proxies. `Authorization` and `Cookie` are dropped.
     public var customHeaders: [String: String]
 
     public init(serverAddress: URL, token: String?, customHeaders: [String: String] = [:]) {
         self.serverAddress = serverAddress
         self.token = token
+        self.credential = nil
+        self.customHeaders = customHeaders
+    }
+
+    public init(serverAddress: URL, credential: ExternalCredentialSnapshot, customHeaders: [String: String] = [:]) {
+        self.serverAddress = serverAddress
+        self.token = credential.accessToken
+        self.credential = credential
         self.customHeaders = customHeaders
     }
 }
@@ -49,12 +61,29 @@ public actor SocketClient {
 
     private static let logger = Logger(subsystem: "org.davidjensenius.Audiobookshelf", category: "realtime")
 
-    public nonisolated let events: AsyncStream<RealtimeEvent>
-    private let continuation: AsyncStream<RealtimeEvent>.Continuation
+    public nonisolated let events: AsyncStream<RealtimeSocketEvent>
+    private let continuation: AsyncStream<RealtimeSocketEvent>.Continuation
+    private struct AttemptState {
+        var id: UUID?
+        var opening = false
+    }
+
+    /// The ID remains valid after teardown so a captured auth failure can be recovered; stop or
+    /// the next attempt invalidates it synchronously, including while events are queued.
+    private nonisolated let attemptState = Mutex(AttemptState())
+
+    private struct ConnectionAttempt {
+        let id: UUID
+        let token: String
+        let credential: ExternalCredentialSnapshot?
+    }
 
     private let url: URL
     private let headers: [String: String]
     private var token: String?
+    private var credential: ExternalCredentialSnapshot?
+    private var connectionAttempt: ConnectionAttempt?
+    private var sentCredential: ExternalCredentialSnapshot?
     private let transport: any WebSocketTransport
     private let clock: any Clock<Duration>
     private let random: @Sendable () -> Double
@@ -90,6 +119,8 @@ public actor SocketClient {
         self.url = url
         headers = SocketEndpoint.filteredHeaders(configuration.customHeaders)
         token = configuration.token
+        credential =
+            configuration.credential?.accessToken == configuration.token ? configuration.credential : nil
         self.transport = transport
         self.clock = clock
         self.random = random
@@ -117,6 +148,7 @@ public actor SocketClient {
     ///   when nothing may be sent, for example after the session expired.
     public func disconnect(sendingFarewell: Bool = true) {
         mode = .idle
+        attemptState.withLock { $0 = AttemptState() }
         cancelReconnect()
         // All state changes happen before anything is awaited, so a `connect()` can't interleave
         // with a half-finished disconnect. The farewell `41` is sent off the actor.
@@ -151,34 +183,69 @@ public actor SocketClient {
     /// An idle client only stores the token.
     public func updateToken(_ token: String) async {
         self.token = token
+        credential = nil
         guard mode != .idle else { return }
         mode = .active
         await reconnectNow(reason: .tokenUpdated)
     }
 
+    /// Stores the credential whose token is sent by subsequent attempts.
+    public func updateCredential(_ credential: ExternalCredentialSnapshot) async {
+        token = credential.accessToken
+        self.credential = credential
+        guard mode != .idle else { return }
+        mode = .active
+        await reconnectNow(reason: .tokenUpdated)
+    }
+
+    /// Whether the attempt has not been superseded or stopped. A closed attempt stays current
+    /// until replacement starts or the client stops; this does not mean its connection is open.
+    public nonisolated func isCurrentAttempt(_ id: UUID) -> Bool {
+        attemptState.withLock { $0.id == id }
+    }
+
+    /// A delivery-time snapshot, not a lease. The socket may advance immediately afterward.
+    public nonisolated func attemptStatus(for id: UUID) -> RealtimeAttemptStatus {
+        attemptState.withLock {
+            if $0.id == id { return .current }
+            return $0.opening ? .supersededByOpening : .superseded
+        }
+    }
+
     // MARK: - Connection lifecycle
 
     private func reconnectNow(reason: RealtimeDisconnectReason) async {
+        attemptState.withLock {
+            $0.id = nil
+            $0.opening = token != nil && mode == .active
+        }
         cancelReconnect()
         attempt = 0
-        tearDown(reason: reason)
+        tearDown(reason: reason, preservingOpening: true)
         await open()
     }
 
     private func open() async {
-        guard token != nil else {
+        guard let token else {
             Self.logger.notice("No token; the socket connects once one is set")
             return
         }
         generation += 1
         let generation = generation
+        let attempt = ConnectionAttempt(id: UUID(), token: token, credential: credential)
+        connectionAttempt = attempt
+        sentCredential = nil
+        attemptState.withLock {
+            $0.id = attempt.id
+            $0.opening = true
+        }
         let connection: any WebSocketConnection
         do {
             connection = try await transport.connect(url: url, headers: headers)
         } catch {
             guard generation == self.generation, mode == .active else { return }
             Self.logger.error("Socket connect failed: \(Log.redact(error.localizedDescription), privacy: .public)")
-            scheduleReconnect()
+            failConnection(reason: .transportClosed)
             return
         }
         guard generation == self.generation, mode == .active else {
@@ -201,14 +268,16 @@ public actor SocketClient {
 
     /// Closes the current connection without scheduling a reconnect, and reports `reason` if the
     /// namespace was connected.
-    private func tearDown(reason: RealtimeDisconnectReason) {
-        if closeConnection() {
-            continuation.yield(.disconnected(reason))
+    private func tearDown(reason: RealtimeDisconnectReason, preservingOpening: Bool = false) {
+        let attemptID = connectionAttempt?.id
+        if closeConnection(preservingOpening: preservingOpening) {
+            emit(.disconnected(reason), attemptID: attemptID, credential: nil)
         }
     }
 
     /// Returns whether the namespace was connected.
-    private func closeConnection() -> Bool {
+    private func closeConnection(preservingOpening: Bool = false) -> Bool {
+        if !preservingOpening { attemptState.withLock { $0.opening = false } }
         generation += 1
         receiveTask?.cancel()
         receiveTask = nil
@@ -217,13 +286,23 @@ public actor SocketClient {
         connection?.close()
         connection = nil
         livenessTimeout = nil
+        connectionAttempt = nil
+        sentCredential = nil
         defer { isConnected = false }
         return isConnected
     }
 
     private func connectionEnded(generation: Int) {
         guard generation == self.generation else { return }
-        tearDown(reason: .transportClosed)
+        failConnection(reason: .transportClosed)
+    }
+
+    /// Report failed openings too: a queued teardown from the previous attempt may be stale
+    /// before the bridge reads it. The terminal event keeps this attempt's identity.
+    private func failConnection(reason: RealtimeDisconnectReason) {
+        let attemptID = connectionAttempt?.id
+        _ = closeConnection()
+        emit(.disconnected(reason), attemptID: attemptID, credential: nil)
         scheduleReconnect()
     }
 
@@ -276,12 +355,11 @@ public actor SocketClient {
         switch deadline {
         case .connect:
             Self.logger.notice("Socket namespace connection timed out")
-            _ = closeConnection()
+            failConnection(reason: .transportClosed)
         case .liveness:
             Self.logger.notice("Socket heartbeat timed out")
-            tearDown(reason: .pingTimeout)
+            failConnection(reason: .pingTimeout)
         }
-        scheduleReconnect()
     }
 
     // MARK: - Packets
@@ -308,8 +386,7 @@ public actor SocketClient {
             if let livenessTimeout { startDeadline(.liveness, after: livenessTimeout) }
             await send(EngineIOPacket.pong(data).encoded, generation: generation)
         case .close:
-            tearDown(reason: .serverClosed)
-            scheduleReconnect()
+            failConnection(reason: .serverClosed)
         case .message(let text):
             await receiveSocketIO(text, generation: generation)
         case .pong, .upgrade, .noop:
@@ -330,16 +407,13 @@ public actor SocketClient {
             cancelDeadline(.connect)
             isConnected = true
             attempt = 0
-            continuation.yield(.connected)
+            emit(.connected)
             await sendAuth(generation: generation)
         case .connectError(SocketIOPacket.mainNamespace, let message):
             Self.logger.error("Socket connect error: \(Log.redact(message ?? "unknown"), privacy: .public)")
-            _ = closeConnection()
-            continuation.yield(.disconnected(.connectError(message: message)))
-            scheduleReconnect()
+            failConnection(reason: .connectError(message: message))
         case .disconnect(SocketIOPacket.mainNamespace):
-            tearDown(reason: .serverClosed)
-            scheduleReconnect()
+            failConnection(reason: .serverClosed)
         case .event(SocketIOPacket.mainNamespace, _, let name, let arguments):
             receiveEvent(name: name, arguments: arguments)
         default:
@@ -358,7 +432,13 @@ public actor SocketClient {
             return
         }
         guard let event else { return }
-        continuation.yield(event)
+        switch event {
+        case .initialized, .authFailed:
+            attemptState.withLock { $0.opening = false }
+        default:
+            break
+        }
+        emit(event)
         if case .authFailed(let message) = event {
             Self.logger.error("Socket auth failed: \(Log.redact(message ?? "unknown"), privacy: .public)")
             mode = .haltedByAuthFailure
@@ -368,12 +448,24 @@ public actor SocketClient {
     }
 
     private func sendAuth(generation: Int) async {
-        guard let token else { return }
+        guard generation == self.generation, let attempt = connectionAttempt, connection != nil else { return }
         do {
-            await send(Self.wrap(try .event("auth", token)), generation: generation)
+            let packet = Self.wrap(try .event("auth", attempt.token))
+            sentCredential = attempt.credential
+            await send(packet, generation: generation)
         } catch {
             Self.logger.error("Could not encode auth event: \(Log.redacted(error), privacy: .public)")
         }
+    }
+
+    private func emit(_ event: RealtimeEvent) {
+        let credential: ExternalCredentialSnapshot?
+        if case .authFailed = event { credential = sentCredential } else { credential = nil }
+        emit(event, attemptID: connectionAttempt?.id, credential: credential)
+    }
+
+    private func emit(_ event: RealtimeEvent, attemptID: UUID?, credential: ExternalCredentialSnapshot?) {
+        continuation.yield(RealtimeSocketEvent(event: event, attemptID: attemptID, credential: credential))
     }
 
     private func send(_ text: String, generation: Int) async {
@@ -385,8 +477,7 @@ public actor SocketClient {
             // generation check keeps a late failure from closing a replacement connection.
             guard generation == self.generation else { return }
             Self.logger.info("Socket send failed: \(Log.redact(error.localizedDescription), privacy: .public)")
-            tearDown(reason: .transportClosed)
-            scheduleReconnect()
+            failConnection(reason: .transportClosed)
         }
     }
 

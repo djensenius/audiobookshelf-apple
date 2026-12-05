@@ -2,6 +2,7 @@ import ABSAPI
 import ABSCore
 import ABSRealtime
 import Foundation
+import Synchronization
 
 @testable import ABSAppModel
 
@@ -62,30 +63,176 @@ extension Recorder where Value: Equatable {
 }
 
 /// A socket whose events the test sends, and which records its calls.
+final class FakeSocketEvents: Sendable {
+    struct Attempt: Sendable {
+        var id: UUID
+        var credential: ExternalCredentialSnapshot?
+        var opening = true
+    }
+
+    let state: Mutex<Attempt?>
+    let continuation: AsyncStream<RealtimeSocketEvent>.Continuation
+
+    init(credential: ExternalCredentialSnapshot?, continuation: AsyncStream<RealtimeSocketEvent>.Continuation) {
+        state = Mutex(Attempt(id: UUID(), credential: credential))
+        self.continuation = continuation
+    }
+
+    func capture(_ event: RealtimeEvent) -> RealtimeSocketEvent {
+        state.withLock { RealtimeSocketEvent(event: event, attemptID: $0?.id, credential: $0?.credential) }
+    }
+
+    func yield(_ event: RealtimeEvent) { yield(capture(event)) }
+    func yield(_ event: RealtimeSocketEvent) {
+        state.withLock { state in
+            guard state?.id == event.attemptID else { return }
+            switch event.event {
+            case .initialized, .authFailed, .disconnected: state?.opening = false
+            default: break
+            }
+        }
+        continuation.yield(event)
+    }
+    func finish() { continuation.finish() }
+}
+
 @MainActor
 final class FakeSocket: RealtimeConnecting {
-    nonisolated let events: AsyncStream<RealtimeEvent>
-    nonisolated let continuation: AsyncStream<RealtimeEvent>.Continuation
+    nonisolated let events: AsyncStream<RealtimeSocketEvent>
+    nonisolated let continuation: FakeSocketEvents
     let configuration: RealtimeConfiguration
     let calls = Recorder<String>()
 
     init(configuration: RealtimeConfiguration) {
         self.configuration = configuration
-        (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+        let (events, continuation) = AsyncStream<RealtimeSocketEvent>.makeStream(bufferingPolicy: .unbounded)
+        self.events = events
+        self.continuation = FakeSocketEvents(credential: configuration.credential, continuation: continuation)
     }
 
     func connect() async { calls.append("connect") }
     func disconnect(sendingFarewell: Bool) async {
+        continuation.state.withLock { $0 = nil }
         calls.append(sendingFarewell ? "disconnect" : "disconnect(noFarewell)")
     }
-    func networkChanged() async { calls.append("networkChanged") }
-    func updateToken(_ token: String) async { calls.append("updateToken(\(token))") }
+    func networkChanged() async {
+        continuation.state.withLock { state in
+            if let attempt = state {
+                state = FakeSocketEvents.Attempt(id: UUID(), credential: attempt.credential)
+            }
+        }
+        calls.append("networkChanged")
+    }
+    func updateCredential(_ credential: ExternalCredentialSnapshot) async {
+        continuation.state.withLock { $0 = FakeSocketEvents.Attempt(id: UUID(), credential: credential) }
+        calls.append("updateToken(\(credential.accessToken))")
+    }
+    nonisolated func isCurrentAttempt(_ id: UUID) -> Bool {
+        continuation.state.withLock { $0?.id == id }
+    }
+    nonisolated func attemptStatus(for id: UUID) -> RealtimeAttemptStatus {
+        continuation.state.withLock {
+            if $0?.id == id { return .current }
+            return $0?.opening == true ? .supersededByOpening : .superseded
+        }
+    }
+}
+
+/// A real socket with test-controlled event delivery to the bridge.
+@MainActor
+final class ForwardedSocket: RealtimeConnecting {
+    nonisolated let events: AsyncStream<RealtimeSocketEvent>
+    private let continuation: AsyncStream<RealtimeSocketEvent>.Continuation
+    let captured: AsyncStream<RealtimeSocketEvent>
+    private let requests: AsyncStream<Void>.Continuation
+    private let socket: SocketClient
+    private let forwarding: Task<Void, Never>
+
+    init(_ socket: SocketClient) {
+        self.socket = socket
+        let (events, continuation) = AsyncStream<RealtimeSocketEvent>.makeStream()
+        let (captured, capturedContinuation) = AsyncStream<RealtimeSocketEvent>.makeStream()
+        let (requests, requestContinuation) = AsyncStream<Void>.makeStream()
+        self.events = events
+        self.continuation = continuation
+        self.captured = captured
+        self.requests = requestContinuation
+        forwarding = Task.detached {
+            var iterator = socket.events.makeAsyncIterator()
+            for await _ in requests {
+                guard let event = await iterator.next() else { break }
+                continuation.yield(event)
+                capturedContinuation.yield(event)
+            }
+            capturedContinuation.finish()
+        }
+    }
+
+    deinit {
+        requests.finish()
+        forwarding.cancel()
+    }
+
+    func requestNext() { requests.yield(()) }
+    func forward(_ event: RealtimeSocketEvent) { continuation.yield(event) }
+
+    func connect() async { await socket.connect() }
+    func disconnect(sendingFarewell: Bool) async { await socket.disconnect(sendingFarewell: sendingFarewell) }
+    func networkChanged() async { await socket.networkChanged() }
+    func updateCredential(_ credential: ExternalCredentialSnapshot) async { await socket.updateCredential(credential) }
+    nonisolated func isCurrentAttempt(_ id: UUID) -> Bool { socket.isCurrentAttempt(id) }
+    nonisolated func attemptStatus(for id: UUID) -> RealtimeAttemptStatus { socket.attemptStatus(for: id) }
+}
+
+private struct BridgeTransportError: Error {}
+
+final class BridgeTransport: WebSocketTransport {
+    let connections: AsyncStream<BridgeConnection>
+    private let continuation: AsyncStream<BridgeConnection>.Continuation
+    private let failNext = Mutex(false)
+
+    init() { (connections, continuation) = AsyncStream.makeStream() }
+
+    func failNextConnect() { failNext.withLock { $0 = true } }
+
+    func connect(url: URL, headers: [String: String]) async throws -> any WebSocketConnection {
+        let shouldFail = failNext.withLock {
+            defer { $0 = false }
+            return $0
+        }
+        if shouldFail { throw BridgeTransportError() }
+        let connection = BridgeConnection()
+        continuation.yield(connection)
+        return connection
+    }
+}
+
+final class BridgeConnection: WebSocketConnection {
+    let messages: AsyncThrowingStream<WebSocketMessage, any Error>
+    private let continuation: AsyncThrowingStream<WebSocketMessage, any Error>.Continuation
+    let closed: AsyncStream<Void>
+    private let closedContinuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (messages, continuation) = AsyncThrowingStream.makeStream()
+        (closed, closedContinuation) = AsyncStream.makeStream()
+    }
+
+    func push(_ text: String) { continuation.yield(.text(text)) }
+    func fail() { continuation.finish(throwing: BridgeTransportError()) }
+    func send(_ text: String) async throws {}
+    func close() {
+        continuation.finish()
+        closedContinuation.yield(())
+        closedContinuation.finish()
+    }
 }
 
 /// A token source with a stored token and scripted refreshes.
 @MainActor
 final class FakeTokenSource: RealtimeTokenSource {
     var current: String?
+    var sessionInstanceID: UUID? = UUID()
     /// What each refresh returns or throws, in order; the last one repeats.
     var refreshResults: [Result<String, any Error>] = []
     /// When set, a refresh waits for it after being recorded.
@@ -104,20 +251,21 @@ final class FakeTokenSource: RealtimeTokenSource {
         self.current = current
     }
 
-    func currentAccessToken() async -> String? { current }
-
-    func accessToken(replacing rejected: String?) async throws -> String {
+    func externalCredential(replacing rejected: ExternalCredentialSnapshot?) async throws
+        -> ExternalCredentialSnapshot
+    {
         guard let rejected else {
             reads.append(())
             await readGate?.wait()
             if let readError { throw readError }
             guard let current else { throw APIError.notAuthenticated }
-            return current
+            return ExternalCredentialSnapshot(accessToken: current, sessionInstanceID: sessionInstanceID)
         }
-        refreshes.append(rejected)
+        refreshes.append(rejected.accessToken)
         await refreshGate?.wait()
         let index = min(refreshes.values.count, refreshResults.count) - 1
-        return try refreshResults[index].get()
+        return ExternalCredentialSnapshot(
+            accessToken: try refreshResults[index].get(), sessionInstanceID: rejected.sessionInstanceID)
     }
 }
 
