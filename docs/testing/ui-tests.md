@@ -54,13 +54,15 @@ and waits for the boot to finish (`xcrun simctl bootstatus <udid> -b`, as a cold
 first launch can time out), runs `scripts/ui-test-ci.sh` (below) on it with
 `ABS_UI_PLATFORM=ios` and `IOS_SIMULATOR_ID`, and always deletes it.
 
-If those pass, it runs two tests on a regular-width iPad simulator too
+If those pass, it runs focused tests on a regular-width iPad simulator too
 (`abs-ui-ipad-<run>-<attempt>`, an iPad Pro 13-inch (M5), also always deleted), with the same
 script and `ABS_UI_ACTION=test-without-building`, reusing the iPhone build:
 `MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the Duo is compact, so it never
 reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes; and
 `PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext` (below), which the Duo
-skips. The iPad accessibility audits pass but still flake at AX5 (#705), so they don't run there.
+skips; and `SearchNavigationTests`, to cover search's stack and an author destination
+in regular width as well as on the Duo. The iPad accessibility audits pass but still flake at AX5
+(#705), so they don't run there.
 On CI `ChapterHighlightTests` runs only on the Duo, in its Chapters sheet: its iPad half, the
 details pane in landscape, hasn't run on CI's runner yet. The iPhone Duo is shut down before the
 iPad is created, so the two don't normally run at once. The step has its own 35-minute limit: the
@@ -170,13 +172,23 @@ a 404, logged to the `api` category as `Fixture server: no fixture for <method> 
 `?<query>` after the path when the request has one), so a
 missing fixture shows up in Console or the test's log.
 
-Routes match on the path, except the items list: with a series filter
+Routes match on the path, except search and the items list: with a series filter
 (`filter=series.<id>`, the ID Base64-encoded and percent-encoded as `LibraryFilter.encode` sends it)
 it answers with `fixture-items-series-<id>.json`, the series' books in sequence order with the
-`series` context a real server adds, and any other query, including the Library's *No series*
-filter (`LibraryFilter.noSeries`), gets the whole page. So opening *Barsoom*
+`series` context a real server adds. Other queries, except the searchable authors' filters
+described below, get the whole page; this includes the Library's *No series* filter
+(`LibraryFilter.noSeries`). So opening *Barsoom*
 from the Series grid or Home's *Recent Series* shelf shows *A Princess of Mars*, *The Gods of Mars*
 and *The Warlord of Mars*; any other series, or a filter that doesn't decode, is a 404.
+
+The book-library search route uses a deliberately small corpus: the expanded *Pride and Prejudice*
+item, Home's newest authors, the fixture narrator and genre. It matches case-insensitive substrings,
+trims the query and applies `limit` per group (zero uses the default). Other library items and
+series are not searchable in this fixture. Missing or empty `q` returns 400. Each searchable author
+has an author-detail response and an author-filtered items page, derived from the fixture items;
+those pages sort case-insensitively by literal title before paging when title sort is requested.
+Other sorts retain fixture order, and other author filters retain the items list's usual whole-page
+response.
 
 ### Fixture covers
 

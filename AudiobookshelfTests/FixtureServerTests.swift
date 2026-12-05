@@ -51,6 +51,129 @@ struct FixtureServerTests {
         #expect(items.rawCount == items.results.count)
     }
 
+    @Test func searchesTheFixtureCorpus() async throws {
+        let endpoint = LibraryEndpoints.search(libraryID: SampleLibrary.libraryID, query: " PrIdE ")
+        let result = try await client.send(endpoint)
+        let book = try #require(result.books.first)
+        #expect(result.books.map(\.id) == ["li_pride"])
+        #expect(book.book?.metadata.title == "Pride and Prejudice")
+        #expect(book.book?.metadata.authors?.map(\.name) == ["Jane Austen"])
+        #expect(book.book?.tracks?.count == 1)
+        #expect(book.libraryFiles?.map(\.ino) == ["11"])
+        #expect(result.authors.isEmpty && result.series.isEmpty)
+        #expect(SearchResultGroups(result).rows(.books).map(\.route) == [.item(id: "li_pride")])
+        let reply = FixtureServer.reply(
+            method: "GET", path: endpoint.path, query: endpoint.query)
+        let raw = try #require(JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
+        #expect(Set(raw.keys) == ["book", "series", "authors", "narrators", "tags", "genres"])
+        let rows = try #require(raw["book"] as? [[String: Any]])
+        #expect(rows.count == 1)
+        #expect(Set(try #require(rows.first).keys) == ["libraryItem"])
+        let item = try #require(rows.first?["libraryItem"] as? [String: Any])
+        #expect(item["libraryFiles"] != nil && item["lastScan"] != nil && item["scanVersion"] != nil)
+
+        let limited = try await client.send(
+            LibraryEndpoints.search(libraryID: SampleLibrary.libraryID, query: "a", limit: 1))
+        #expect(limited.books.map(\.id) == ["li_pride"])
+        #expect(limited.authors.count == 1)
+        let defaultLimit = try await client.send(
+            LibraryEndpoints.search(libraryID: SampleLibrary.libraryID, query: "a", limit: 0))
+        #expect(defaultLimit.authors.count > 1)
+        let authorsEndpoint = LibraryEndpoints.search(libraryID: SampleLibrary.libraryID, query: "a", limit: 0)
+        let authorsReply = FixtureServer.reply(method: "GET", path: authorsEndpoint.path, query: authorsEndpoint.query)
+        let authorsRaw = try #require(JSONSerialization.jsonObject(with: authorsReply.body) as? [String: Any])
+        let authorRows = try #require(authorsRaw["authors"] as? [[String: Any]])
+        #expect(authorRows.count == defaultLimit.authors.count)
+        for row in authorRows {
+            #expect(
+                Set(row.keys) == [
+                    "id", "asin", "name", "description", "imagePath", "libraryId", "addedAt", "updatedAt", "numBooks",
+                ])
+            #expect(row["asin"] is NSNull && row["description"] is NSNull)
+        }
+        let decodedAuthors = try authorRows.map {
+            try JSONDecoder().decode(Author.self, from: JSONSerialization.data(withJSONObject: $0))
+        }
+        #expect(decodedAuthors == defaultLimit.authors)
+        let none = try await client.send(
+            LibraryEndpoints.search(libraryID: SampleLibrary.libraryID, query: "not-a-fixture-match"))
+        #expect(SearchResultGroups(none).isEmpty)
+        let narrator = try await client.send(
+            LibraryEndpoints.search(libraryID: SampleLibrary.libraryID, query: "LibriVox Volunteers"))
+        #expect(narrator.narrators.map(\.name) == ["LibriVox Volunteers"])
+        #expect(narrator.narrators.map(\.count) == [8])
+
+        let path = "/api/libraries/\(SampleLibrary.libraryID)/search"
+        #expect(FixtureServer.reply(method: "GET", path: path).status == 400)
+        #expect(FixtureServer.reply(method: "GET", path: path, query: [.init(name: "q", value: "")]).status == 400)
+        #expect(FixtureServer.reply(method: "POST", path: path).status == 404)
+        #expect(FixtureServer.reply(method: "GET", path: "/api/libraries/unknown/search").status == 404)
+    }
+
+    @Test func searchableAuthorsHaveDetailsAndFilteredBooks() async throws {
+        let expected = [
+            "aut_austen": ["li_pride", "li_emma"],
+            "aut_shelley": ["li_frankenstein"],
+            "aut_burroughs": ["li_barsoom_1", "li_barsoom_2", "li_barsoom_3"],
+            "aut_doyle": ["li_sherlock"],
+        ]
+        let search = try await client.send(
+            LibraryEndpoints.search(libraryID: SampleLibrary.libraryID, query: "a"))
+        #expect(Set(search.authors.map(\.id)) == Set(expected.keys))
+        for author in search.authors {
+            let detail = try await client.send(AuthorEndpoints.author(id: author.id))
+            #expect(detail.author.id == author.id && detail.author.name == author.name)
+            #expect(detail.author.asin == nil && detail.author.description == nil)
+            #expect(detail.libraryItems.map(\.id) == expected[author.id])
+            let query = LibraryQuery(filter: .authors(id: author.id))
+            let page = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+            #expect(page.results.map(\.id) == expected[author.id])
+            #expect(page.total == expected[author.id]?.count)
+            if author.id == "aut_burroughs" {
+                #expect(detail.series.map(\.id) == ["ser_barsoom"])
+                #expect(detail.series.first?.items.map(\.id) == expected[author.id])
+                #expect(detail.series.first?.items.compactMap(\.series?.sequence) == ["1", "2", "3"])
+            } else {
+                #expect(detail.series.isEmpty)
+            }
+        }
+        let second = LibraryQuery(filter: .authors(id: "aut_austen"), page: 1, limit: 1)
+        let page = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: second)
+        #expect(page.results.map(\.id) == ["li_emma"])
+        #expect(page.total == 2)
+        await #expect(throws: APIError.notFound) { try await client.send(AuthorEndpoints.author(id: "aut_unknown")) }
+    }
+
+    @Test func authorBooksSortByTitleBeforePaging() async throws {
+        var query = AuthorsPresentation.booksQuery
+        query.filter = .authors(id: "aut_austen")
+        let ascending = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        #expect(ascending.results.map(\.id) == ["li_emma", "li_pride"])
+        query.limit = 1
+        query.page = 0
+        let first = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        query.page = 1
+        let second = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        #expect(first.results.map(\.id) == ["li_emma"])
+        #expect(second.results.map(\.id) == ["li_pride"])
+        #expect(first.total == 2 && second.total == 2)
+
+        query.descending = true
+        query.page = 0
+        let descendingFirst = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        query.page = 1
+        let descendingSecond = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        #expect(descendingFirst.results.map(\.id) == ["li_pride"])
+        #expect(descendingSecond.results.map(\.id) == ["li_emma"])
+        #expect(descendingFirst.total == 2 && descendingSecond.total == 2)
+
+        let endpoint = LibraryEndpoints.items(libraryID: SampleLibrary.libraryID, query: query)
+        let reply = FixtureServer.reply(method: "GET", path: endpoint.path, query: endpoint.query)
+        let raw = try #require(JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
+        #expect(raw["sortBy"] as? String == LibrarySortKey.title.rawValue)
+        #expect(raw["sortDesc"] as? Bool == true)
+    }
+
     /// The Series screen's first page, queried as `ItemListModel.series` does.
     @Test func servesTheSampleSeries() async throws {
         let query = LibraryQuery(sort: "name", descending: false, page: 0, limit: 20)
