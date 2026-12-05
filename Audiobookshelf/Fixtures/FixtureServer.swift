@@ -177,8 +177,12 @@
         /// this decodes it as the server does: percent-decoding, then Base64. Only letters, digits, `_` and `-` make
         /// an ID, so it names a fixture file.
         static func seriesID(filter: String) -> String? {
+            filterID(filter: filter, prefix: "series.")
+        }
+
+        private static func filterID(filter: String, prefix: String) -> String? {
             let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
-            guard let encoded = filter.dropFirst("series.".count).removingPercentEncoding,
+            guard filter.hasPrefix(prefix), let encoded = filter.dropFirst(prefix.count).removingPercentEncoding,
                 let data = Data(base64Encoded: encoded), let id = String(data: data, encoding: .utf8), !id.isEmpty,
                 id.unicodeScalars.allSatisfy(allowed.contains)
             else { return nil }
@@ -195,6 +199,17 @@
             }
             if method == "GET", path == "/api/libraries/\(SampleLibrary.libraryID)/search" {
                 return searchReply(query: query, bundle: bundle)
+            }
+            let parts = path.split(separator: "/").map(String.init)
+            if method == "GET", parts.count == 3, parts[0...1] == ["api", "authors"] {
+                return authorReply(id: parts[2], bundle: bundle)
+            }
+            if method == "GET", path == "/api/libraries/\(SampleLibrary.libraryID)/items",
+                let filter = query.first(where: { $0.name == "filter" })?.value,
+                let id = filterID(filter: filter, prefix: "authors."),
+                fixtureAuthors(bundle: bundle)?.contains(where: { $0["id"] as? String == id }) == true
+            {
+                return authorItemsReply(id: id, query: query, bundle: bundle)
             }
             guard let resource = resource(method: method, path: path, query: query, bundle: bundle),
                 let url = bundle.url(forResource: resource.name, withExtension: resource.ext),
@@ -219,20 +234,12 @@
             guard let text = query.first(where: { $0.name == "q" })?.value, !text.isEmpty else {
                 return Reply(status: 400, contentType: "application/json", body: Data(#"{}"#.utf8))
             }
-            func object(_ name: String) -> Any? {
-                guard let url = bundle.url(forResource: name, withExtension: "json"),
-                    let data = try? Data(contentsOf: url)
-                else { return nil }
-                return try? JSONSerialization.jsonObject(with: data)
-            }
-            guard var book = object("fixture-item-li_pride") as? [String: Any],
+            guard var book = fixtureJSON("fixture-item-li_pride", bundle: bundle) as? [String: Any],
                 let media = book["media"] as? [String: Any],
                 let audio = (media["audioFiles"] as? [[String: Any]])?.first,
                 let ino = audio["ino"], let metadata = audio["metadata"],
                 let addedAt = audio["addedAt"], let updatedAt = audio["updatedAt"],
-                let shelves = object("fixture-personalized") as? [[String: Any]],
-                let authors = shelves.first(where: { $0["id"] as? String == "newest-authors" })?["entities"]
-                    as? [[String: Any]]
+                let authors = fixtureAuthors(bundle: bundle)
             else { return .notFound }
             // Search's expanded items include the underlying library files (as in the captured
             // server contract); derive the one audio file from the existing item's audio metadata.
@@ -261,6 +268,86 @@
                 "genres": genres, "series": [], "tags": [],
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: response) else { return .notFound }
+            return Reply(status: 200, contentType: "application/json", body: data)
+        }
+
+        private static func fixtureJSON(_ name: String, bundle: Bundle) -> Any? {
+            guard let url = bundle.url(forResource: name, withExtension: "json"),
+                let data = try? Data(contentsOf: url)
+            else { return nil }
+            return try? JSONSerialization.jsonObject(with: data)
+        }
+
+        /// Search authors have the full author fields, including nullable ASIN and description.
+        private static func fixtureAuthors(bundle: Bundle) -> [[String: Any]]? {
+            guard let shelves = fixtureJSON("fixture-personalized", bundle: bundle) as? [[String: Any]],
+                let authors = shelves.first(where: { $0["id"] as? String == "newest-authors" })?["entities"]
+                    as? [[String: Any]]
+            else { return nil }
+            return authors.map {
+                var author = $0
+                author["asin"] = NSNull()
+                author["description"] = NSNull()
+                return author
+            }
+        }
+
+        private static func authorBooks(id: String, bundle: Bundle) -> [[String: Any]]? {
+            guard let author = fixtureAuthors(bundle: bundle)?.first(where: { $0["id"] as? String == id }),
+                let name = author["name"] as? String,
+                let page = fixtureJSON("fixture-items", bundle: bundle) as? [String: Any],
+                let items = page["results"] as? [[String: Any]]
+            else { return nil }
+            return items.filter {
+                let media = $0["media"] as? [String: Any]
+                let metadata = media?["metadata"] as? [String: Any]
+                return metadata?["authorName"] as? String == name
+            }
+        }
+
+        private static func authorReply(id: String, bundle: Bundle) -> Reply {
+            guard var author = fixtureAuthors(bundle: bundle)?.first(where: { $0["id"] as? String == id }),
+                let books = authorBooks(id: id, bundle: bundle)
+            else { return .notFound }
+            author.removeValue(forKey: "numBooks")
+            author["libraryItems"] = books
+            var series: [[String: Any]] = []
+            if id == "aut_burroughs" {
+                guard let page = fixtureJSON("fixture-items-series-ser_barsoom", bundle: bundle) as? [String: Any],
+                    let items = page["results"] as? [[String: Any]]
+                else { return .notFound }
+                let associations: [[String: Any]] = items.compactMap { item in
+                    guard let sequence = item["series"] as? [String: Any],
+                        var media = item["media"] as? [String: Any],
+                        var metadata = media["metadata"] as? [String: Any]
+                    else { return nil }
+                    metadata["series"] = sequence
+                    media["metadata"] = metadata
+                    var association = item
+                    association.removeValue(forKey: "series")
+                    association["media"] = media
+                    return association
+                }
+                guard associations.count == items.count else { return .notFound }
+                series = [["id": "ser_barsoom", "name": "Barsoom", "items": associations]]
+            }
+            author["series"] = series
+            guard let data = try? JSONSerialization.data(withJSONObject: author) else { return .notFound }
+            return Reply(status: 200, contentType: "application/json", body: data)
+        }
+
+        private static func authorItemsReply(id: String, query: [URLQueryItem], bundle: Bundle) -> Reply {
+            guard let books = authorBooks(id: id, bundle: bundle),
+                var page = fixtureJSON("fixture-items", bundle: bundle) as? [String: Any]
+            else { return .notFound }
+            let limit = max(1, Int(query.first(where: { $0.name == "limit" })?.value ?? "") ?? 20)
+            let pageNumber = max(0, Int(query.first(where: { $0.name == "page" })?.value ?? "") ?? 0)
+            let start = min(pageNumber, books.count) * min(limit, books.count)
+            page["results"] = Array(books.dropFirst(start).prefix(limit))
+            page["total"] = books.count
+            page["limit"] = limit
+            page["page"] = pageNumber
+            guard let data = try? JSONSerialization.data(withJSONObject: page) else { return .notFound }
             return Reply(status: 200, contentType: "application/json", body: data)
         }
 

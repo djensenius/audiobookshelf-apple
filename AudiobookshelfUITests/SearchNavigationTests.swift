@@ -32,19 +32,54 @@ final class SearchNavigationTests: XCTestCase {
         let title = detail.descendants(matching: .any)["item.title"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: Self.fixtureTimeout), "Search didn't open the item")
         XCTAssertEqual(title.label, "Pride and Prejudice")
+        XCTAssertTrue(wait(for: { searchTab.isSelected && title.isHittable }, timeout: Self.fixtureTimeout))
 
         let home = app.descendants(matching: .any)["tab.home"].firstMatch
         XCTAssertTrue(home.isHittable, "Home tab isn't available from the item")
         home.press()
+        let homeCard = app.descendants(matching: .any)["home.screen"].firstMatch
+            .descendants(matching: .any)["item.li_frankenstein"].firstMatch
         XCTAssertTrue(
-            app.descendants(matching: .any)["home.screen"].firstMatch.waitForExistence(timeout: Self.fixtureTimeout),
-            "Home didn't appear")
+            wait(for: { home.isSelected && homeCard.isHittable && !title.isHittable }, timeout: Self.fixtureTimeout),
+            "Home wasn't selected and visible, or Search's item remained visible")
         searchTab.press()
-        XCTAssertTrue(title.waitForExistence(timeout: Self.fixtureTimeout), "Search didn't retain its item")
+        XCTAssertTrue(
+            wait(
+                for: { searchTab.isSelected && title.isHittable && !homeCard.isHittable },
+                timeout: Self.fixtureTimeout),
+            "Search wasn't selected and visible, or didn't retain its item")
 
         let back = app.buttons["BackButton"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: Self.fixtureTimeout), "Search item has no Back button")
         back.press()
-        XCTAssertTrue(result.waitForExistence(timeout: Self.fixtureTimeout), "Back didn't return to search results")
+        XCTAssertTrue(
+            wait(for: { result.isHittable && !title.isHittable }, timeout: Self.fixtureTimeout),
+            "Back didn't return to visible search results")
+    }
+
+    @MainActor
+    func testAuthorSearchOpensAuthorAndBooks() {
+        let app = signIn()
+        let searchTab = app.descendants(matching: .any)["tab.search"].firstMatch
+        XCTAssertTrue(searchTab.waitForExistence(timeout: Self.fixtureTimeout), "Search tab didn't appear")
+        searchTab.press()
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 3) {
+            let reveal = app.navigationBars.buttons.firstMatch
+            XCTAssertTrue(reveal.waitForExistence(timeout: Self.fixtureTimeout), "Search has no toolbar button")
+            reveal.press()
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: Self.fixtureTimeout), "Search field didn't appear")
+        field.press()
+        field.typeText("jane\n")
+        let author = app.buttons["search.result.authors.aut_austen"].firstMatch
+        XCTAssertTrue(author.waitForExistence(timeout: Self.fixtureTimeout), "Jane Austen search result didn't appear")
+        author.press()
+        let name = app.staticTexts["author.name"].firstMatch
+        let book = app.descendants(matching: .any)["item.li_pride"].firstMatch
+        XCTAssertTrue(
+            wait(for: { searchTab.isSelected && name.isHittable && book.isHittable }, timeout: Self.fixtureTimeout),
+            "Jane Austen and her books didn't appear")
+        XCTAssertEqual(name.label, "Jane Austen")
     }
 }

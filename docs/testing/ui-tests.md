@@ -54,13 +54,13 @@ and waits for the boot to finish (`xcrun simctl bootstatus <udid> -b`, as a cold
 first launch can time out), runs `scripts/ui-test-ci.sh` (below) on it with
 `ABS_UI_PLATFORM=ios` and `IOS_SIMULATOR_ID`, and always deletes it.
 
-If those pass, it runs three tests on a regular-width iPad simulator too
+If those pass, it runs focused tests on a regular-width iPad simulator too
 (`abs-ui-ipad-<run>-<attempt>`, an iPad Pro 13-inch (M5), also always deleted), with the same
 script and `ABS_UI_ACTION=test-without-building`, reusing the iPhone build:
 `MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the Duo is compact, so it never
 reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes; and
 `PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext` (below), which the Duo
-skips; and `SearchNavigationTests/testSearchResultBackAndTabSwitching`, to cover search's stack
+skips; and `SearchNavigationTests`, to cover search's stack and an author destination
 in regular width as well as on the Duo. The iPad accessibility audits pass but still flake at AX5
 (#705), so they don't run there.
 On CI `ChapterHighlightTests` runs only on the Duo, in its Chapters sheet: its iPad half, the
@@ -183,7 +183,9 @@ and *The Warlord of Mars*; any other series, or a filter that doesn't decode, is
 The book-library search route uses a deliberately small corpus: the expanded *Pride and Prejudice*
 item, Home's newest authors, the fixture narrator and genre. It matches case-insensitive substrings,
 trims the query and applies `limit` per group (zero uses the default). Other library items and
-series are not searchable in this fixture. Missing or empty `q` returns 400.
+series are not searchable in this fixture. Missing or empty `q` returns 400. Each searchable author
+has an author-detail response and an author-filtered items page, derived from the fixture items;
+other author filters retain the items list's usual whole-page response.
 
 ### Fixture covers
 

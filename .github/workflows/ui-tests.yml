@@ -174,7 +174,7 @@ jobs:
           IOS_SIMULATOR_ID="$IPAD_SIMULATOR_ID" scripts/with-runner-diagnostics.sh scripts/ui-test-ci.sh \
             -only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu \
             -only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext \
-            -only-testing:AudiobookshelfUITests/SearchNavigationTests/testSearchResultBackAndTabSwitching
+            -only-testing:AudiobookshelfUITests/SearchNavigationTests
 
       # Only for the iPad step's own failure: after an iPhone failure the directory has the iPhone results.
       - name: Upload the iPad UI test results
