@@ -158,6 +158,27 @@ private func client(_ server: StubServer, tokens: InMemoryTokenProvider = InMemo
         }
     }
 
+    @Test(arguments: ["allDevices=%31", "all%44evices=1", "%61llDevices=1"])
+    func logoutAllRefusesEquivalentReencodedQueries(query: String) async throws {
+        let url = try #require(URL(string: "https://example.com/logout?\(query)"))
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(components.percentEncodedQuery == query)
+        #expect(components.queryItems == [URLQueryItem(name: "allDevices", value: "1")])
+
+        for status in [307, 308] {
+            let server = StubServer { request in
+                request.url?.path() == "/abs/logout"
+                    ? .redirect(to: "https://\(request.url?.host() ?? "")/abs/v2/logout?\(query)", status: status)
+                    : .json(#"{"redirect_url":null}"#)
+            }
+            await #expect(throws: APIError.redirectRefused(status: status)) {
+                try await client(server).send(AuthEndpoints.logoutAllDevices(refreshToken: "refresh-1"))
+            }
+            #expect(server.requests.count == 1)
+            #expect(server.requests(path: "/abs/v2/logout").isEmpty)
+        }
+    }
+
     @Test(arguments: [307, 308])
     func logoutAllFollowsSameOriginRedirectWithOriginalQuery(status: Int) async throws {
         let server = StubServer { request in
