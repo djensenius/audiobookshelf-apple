@@ -138,4 +138,85 @@ private func client(_ server: StubServer, tokens: InMemoryTokenProvider = InMemo
             try await client(server).send(AuthEndpoints.logoutAllDevices(refreshToken: "refresh-1"))
         }
     }
+
+    @Test(arguments: [300, 307, 308])
+    func logoutAllRefusesRedirectsDroppingOrChangingQuery(status: Int) async throws {
+        for query in ["", "?allDevices=0", "?allDevices=1&allDevices=0", "?other=1"] {
+            let server = StubServer { request in
+                guard request.url?.path() == "/abs/logout" else { return .json(#"{"redirect_url":null}"#) }
+                var redirect = StubResponse.redirect(
+                    to: "https://\(request.url?.host() ?? "")/abs/v2/logout\(query)", status: status)
+                // Even a decodable body on the 3xx must not be reported as success.
+                redirect.body = Data(#"{"redirect_url":null}"#.utf8)
+                return redirect
+            }
+            await #expect(throws: APIError.redirectRefused(status: status)) {
+                try await client(server).send(AuthEndpoints.logoutAllDevices(refreshToken: "refresh-1"))
+            }
+            #expect(server.requests.count == 1)
+            #expect(server.requests(path: "/abs/v2/logout").isEmpty)
+        }
+    }
+
+    @Test(arguments: [307, 308])
+    func logoutAllFollowsSameOriginRedirectWithOriginalQuery(status: Int) async throws {
+        let server = StubServer { request in
+            request.url?.path() == "/abs/logout"
+                ? .redirect(to: "https://\(request.url?.host() ?? "")/abs/v2/logout?allDevices=1", status: status)
+                : .json(#"{"redirect_url":null}"#)
+        }
+        let api = try client(server)
+        let jar = try #require(api.cookieStorage)
+        for (name, value) in [("lb", "1"), ("refresh_token", "wrong")] {
+            jar.setCookie(
+                try #require(
+                    HTTPCookie(properties: [.name: name, .value: value, .domain: server.host, .path: "/"])))
+        }
+
+        #expect(try await api.send(AuthEndpoints.logoutAllDevices(refreshToken: "refresh-1")) == LogoutResponse())
+        let followed = try #require(server.requests(path: "/abs/v2/logout").first)
+        #expect(followed.httpMethod == "POST" && followed.url?.query() == "allDevices=1")
+        #expect(followed.value(forHTTPHeaderField: "x-refresh-token") == "refresh-1")
+        #expect(followed.value(forHTTPHeaderField: "Cookie") == "lb=1")
+    }
+
+    @Test(arguments: [301, 302, 303])
+    func logoutAllRefusesMethodChangingRedirectsEvenWithQuery(status: Int) async throws {
+        let server = StubServer { request in
+            .redirect(to: "https://\(request.url?.host() ?? "")/abs/v2/logout?allDevices=1", status: status)
+        }
+        await #expect(throws: APIError.redirectRefused(status: status)) {
+            try await client(server).send(AuthEndpoints.logoutAllDevices(refreshToken: "refresh-1"))
+        }
+        #expect(server.requests.count == 1)
+    }
+
+    @Test func logoutAllRefusesCrossOriginRedirectEvenWithQuery() async throws {
+        let other = StubServer { _ in .json(#"{"redirect_url":null}"#) }
+        let server = StubServer { _ in
+            .redirect(to: "https://\(other.host)/logout?allDevices=1", status: 307)
+        }
+        await #expect(throws: APIError.redirectRefused(status: 307)) {
+            try await client(server).send(AuthEndpoints.logoutAllDevices(refreshToken: "refresh-1"))
+        }
+        #expect(server.requests.count == 1 && other.requests.isEmpty)
+    }
+
+    @Test func logoutAllChecksEveryRedirectHop() async throws {
+        let server = StubServer { request in
+            switch request.url?.path() {
+            case "/abs/logout":
+                .redirect(to: "https://\(request.url?.host() ?? "")/abs/v2/logout?allDevices=1", status: 307)
+            case "/abs/v2/logout":
+                .redirect(to: "https://\(request.url?.host() ?? "")/abs/v3/logout", status: 308)
+            default:
+                .json(#"{"redirect_url":null}"#)
+            }
+        }
+        await #expect(throws: APIError.redirectRefused(status: 308)) {
+            try await client(server).send(AuthEndpoints.logoutAllDevices(refreshToken: "refresh-1"))
+        }
+        #expect(server.requests.count == 2)
+        #expect(server.requests(path: "/abs/v3/logout").isEmpty)
+    }
 }

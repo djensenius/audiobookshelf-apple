@@ -189,11 +189,13 @@ public actor APIClient {
         let request = try makeRequest(for: endpoint)
         let followsRedirects = endpoint.followsRedirects
         let staysOnOrigin = endpoint.staysOnOrigin
+        let preservesRedirectQuery = endpoint.preservesRedirectQuery
         let cookies = writtenCookies(for: endpoint)
 
         guard endpoint.requiresAuthentication else {
             let reply = try await perform(
-                request, followsRedirects: followsRedirects, staysOnOrigin: staysOnOrigin, cookies: cookies)
+                request, followsRedirects: followsRedirects, staysOnOrigin: staysOnOrigin,
+                preservesRedirectQuery: preservesRedirectQuery, cookies: cookies)
             return try handle(reply.data, reply.http, for: endpoint)
         }
 
@@ -219,7 +221,7 @@ public actor APIClient {
             let sendGeneration = refreshGeneration
             let reply = try await perform(
                 authorized(request, tokens.accessToken), followsRedirects: followsRedirects,
-                staysOnOrigin: staysOnOrigin, cookies: cookies)
+                staysOnOrigin: staysOnOrigin, preservesRedirectQuery: preservesRedirectQuery, cookies: cookies)
             // A 401 from a hop that never received the token says nothing about the token.
             guard reply.http.statusCode == 401, !reply.credentialsStripped else {
                 return try handle(reply.data, reply.http, for: endpoint)
@@ -918,12 +920,17 @@ public actor APIClient {
 
     /// - Parameter staysOnOrigin: Declines any redirect that would leave the origin (and so be
     ///   stripped of credentials) instead of following it without them.
+    /// - Parameter preservesRedirectQuery: Declines a redirect that changes the original query.
     /// - Parameter cookies: For a request whose cookies the client writes, the rule that
     ///   rewrites them on each followed same-origin hop.
     private func perform(
-        _ request: URLRequest, followsRedirects: Bool, staysOnOrigin: Bool = false, cookies: WrittenCookies? = nil
+        _ request: URLRequest, followsRedirects: Bool, staysOnOrigin: Bool = false,
+        preservesRedirectQuery: Bool = false, cookies: WrittenCookies? = nil
     ) async throws -> Reply {
-        let chain = followsRedirects ? RedirectChainDelegate(staysOnOrigin: staysOnOrigin, cookies: cookies) : nil
+        let chain =
+            followsRedirects
+            ? RedirectChainDelegate(
+                staysOnOrigin: staysOnOrigin, preservesRedirectQuery: preservesRedirectQuery, cookies: cookies) : nil
         let delegate: any URLSessionTaskDelegate = chain ?? RedirectSuppressingDelegate()
         let data: Data
         let response: URLResponse
