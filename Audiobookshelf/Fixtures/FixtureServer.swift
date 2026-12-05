@@ -128,7 +128,7 @@
 
         /// The fixture resource that answers `method` and `path` with `query`, or `nil` for a request without one.
         /// An item's cover is its own `fixture-cover-<id>.png` in `bundle` (`scripts/fixture-covers.swift`),
-        /// or the shared `fixture-cover.png` for an item without one. Only the items list reads `query`: a
+        /// or the shared `fixture-cover.png` for an item without one. The items list reads `query`: a
         /// series filter (``seriesID(filter:)``) answers with that series' page, and any other query with every item.
         static func resource(method: String, path: String, query: [URLQueryItem] = [], bundle: Bundle = .main) -> (
             name: String, ext: String
@@ -193,6 +193,9 @@
             if method == "POST", path == "/logout" || isSessionReport(path) {
                 return Reply(status: 200, contentType: "application/json", body: Data(#"{}"#.utf8))
             }
+            if method == "GET", path == "/api/libraries/\(SampleLibrary.libraryID)/search" {
+                return searchReply(query: query, bundle: bundle)
+            }
             guard let resource = resource(method: method, path: path, query: query, bundle: bundle),
                 let url = bundle.url(forResource: resource.name, withExtension: resource.ext),
                 var body = try? Data(contentsOf: url)
@@ -207,6 +210,58 @@
                 body = Data(String(decoding: body, as: UTF8.self).replacing(sessionPlaceholder, with: sessionID).utf8)
             }
             return Reply(status: 200, contentType: contentType(ext: resource.ext), body: body)
+        }
+
+        /// A deliberately small searchable corpus: the expanded Pride fixture and the authors on
+        /// Home's newest-authors shelf. Search responses use the server's book-library groups and
+        /// item wrapper, rather than the minified item-list shape.
+        private static func searchReply(query: [URLQueryItem], bundle: Bundle) -> Reply {
+            guard let text = query.first(where: { $0.name == "q" })?.value, !text.isEmpty else {
+                return Reply(status: 400, contentType: "application/json", body: Data(#"{}"#.utf8))
+            }
+            func object(_ name: String) -> Any? {
+                guard let url = bundle.url(forResource: name, withExtension: "json"),
+                    let data = try? Data(contentsOf: url)
+                else { return nil }
+                return try? JSONSerialization.jsonObject(with: data)
+            }
+            guard var book = object("fixture-item-li_pride") as? [String: Any],
+                let media = book["media"] as? [String: Any],
+                let audio = (media["audioFiles"] as? [[String: Any]])?.first,
+                let ino = audio["ino"], let metadata = audio["metadata"],
+                let addedAt = audio["addedAt"], let updatedAt = audio["updatedAt"],
+                let shelves = object("fixture-personalized") as? [[String: Any]],
+                let authors = shelves.first(where: { $0["id"] as? String == "newest-authors" })?["entities"]
+                    as? [[String: Any]]
+            else { return .notFound }
+            // Search's expanded items include the underlying library files (as in the captured
+            // server contract); derive the one audio file from the existing item's audio metadata.
+            book["oldLibraryItemId"] = NSNull()
+            book["lastScan"] = NSNull()
+            book["scanVersion"] = NSNull()
+            book["libraryFiles"] = [
+                [
+                    "ino": ino, "metadata": metadata, "isSupplementary": NSNull(), "fileType": "audio",
+                    "addedAt": addedAt, "updatedAt": updatedAt,
+                ]
+            ]
+            let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            func matches(_ name: String) -> Bool {
+                !term.isEmpty && name.localizedStandardContains(term)
+            }
+            let requestedLimit = query.first(where: { $0.name == "limit" })?.value.flatMap(Int.init) ?? 12
+            let limit = requestedLimit > 0 ? requestedLimit : 12
+            let matchedAuthors = authors.filter { matches($0["name"] as? String ?? "") }.prefix(limit)
+            let books: [[String: Any]] = matches("Pride and Prejudice") ? [["libraryItem": book]] : []
+            let narrators: [[String: Any]] =
+                matches("LibriVox Volunteers") ? [["name": "LibriVox Volunteers", "numBooks": 8]] : []
+            let genres: [[String: Any]] = matches("Fiction") ? [["name": "Fiction", "numItems": 8]] : []
+            let response: [String: Any] = [
+                "book": books, "authors": Array(matchedAuthors), "narrators": narrators,
+                "genres": genres, "series": [], "tags": [],
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: response) else { return .notFound }
+            return Reply(status: 200, contentType: "application/json", body: data)
         }
 
         /// The `Content-Type` of a fixture file with extension `ext`.
