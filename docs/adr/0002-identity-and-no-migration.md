@@ -100,7 +100,7 @@ all of these with `NSAllowsArbitraryLoads` (`ios/App/App/Info.plist`).
 | Bundle ID (app, iOS and macOS) | `org.davidjensenius.Audiobookshelf` |
 | Bundle ID (app tests) | `org.davidjensenius.AudiobookshelfTests` |
 | Bundle ID (widget extension, iOS and macOS) | `org.davidjensenius.Audiobookshelf.Widgets` |
-| Team | `9JALHNGRBQ`, automatic signing for Debug and Release (Xcode Cloud manages distribution signing) |
+| Team | `9JALHNGRBQ`, automatic signing for Debug and Release |
 | App Group | `group.org.davidjensenius.Audiobookshelf` (iOS and macOS) |
 | Keychain access group | `$(AppIdentifierPrefix)org.davidjensenius.Audiobookshelf` |
 | App category | Books (`public.app-category.books`) |
@@ -117,8 +117,14 @@ Entitlements:
   App Group and keychain access group entitlements need a provisioning profile; an ad hoc
   signed app that claims them is killed at launch, so the ad hoc host doesn't claim them.
 - `AudiobookshelfWidgets/AudiobookshelfWidgets-iOS.entitlements`,
-  `AudiobookshelfWidgets.entitlements` and `AudiobookshelfWidgets-AdHoc.entitlements`: the
-  same for the widget extension, without network client or user-selected files.
+  `AudiobookshelfWidgets/AudiobookshelfWidgets.entitlements` and
+  `AudiobookshelfWidgets/AudiobookshelfWidgets-AdHoc.entitlements`: the same for the
+  widget extension, without CarPlay, network client or user-selected files.
+
+The identity decision is unchanged. The current distribution path is the manual
+Fastlane `beta` lane, which invokes `scripts/testflight-upload.sh` to archive and export
+or upload with Xcode automatic signing; Xcode Cloud is not the distribution path. See
+[release signing verification](../release.md#distribution-signing-verification).
 
 iOS background audio (`UIBackgroundModes` = `audio`) stays in the `Info.plist` fragment.
 
@@ -174,8 +180,8 @@ encrypted." Add a reachable demo server URL and account to the same section.
   `kSecUseDataProtectionKeychain = true`, so the same group works on both platforms and in
   later extensions. Keychain-dependent tests belong in package tests with an injected
   store, not in the ad hoc signed app host.
-- Widgets and other extensions (later issues) add the same App Group and keychain group
-  to their own entitlements files.
+- The widget extension uses the same App Group and keychain group; other extensions
+  requiring shared access must add them to their own entitlements.
 - Changing the bundle ID, team, App Group or keychain group later loses user data and
   sign-ins; it needs a new ADR.
 - `test:app` must keep overriding the app target's `ABS_MACOS_ENTITLEMENTS` setting (which
@@ -192,23 +198,27 @@ encrypted." Add a reachable demo server URL and account to the same section.
 - `xcodebuild -showBuildSettings` resolves `CODE_SIGN_ENTITLEMENTS` to the iOS file for
   `iphoneos`, the macOS file for `macosx`, and the ad hoc file under the `test:app`
   overrides; `DEVELOPMENT_TEAM` resolves to `9JALHNGRBQ`.
-- Signed Debug runs on an iPhone and a Mac are performed by the maintainer in
-  [#18](https://github.com/djensenius/audiobookshelf-apple/issues/18) (checklist below).
+- Signed Debug runs on an iPhone and a Mac remain maintainer checks in
+  [#18](https://github.com/djensenius/audiobookshelf-apple/issues/18) (checklist below);
+  they do not verify distribution signing.
 - The local-network-denied flow is validated on device in
   [#39](https://github.com/djensenius/audiobookshelf-apple/issues/39) and
   [#40](https://github.com/djensenius/audiobookshelf-apple/issues/40).
 
 ### Maintainer checklist
 
-- [ ] In the Apple Developer portal (team `9JALHNGRBQ`), register the explicit App ID
-      `org.davidjensenius.Audiobookshelf` for iOS and macOS with the App Groups capability
-      (or let Xcode's automatic signing register it, then check it in the portal).
-- [ ] Register the App Group `group.org.davidjensenius.Audiobookshelf` and assign it to
-      the App ID.
+- [x] As recorded in #18, the universal app and widget App IDs
+      `org.davidjensenius.Audiobookshelf` and `org.davidjensenius.Audiobookshelf.Widgets`
+      were created and read back with `APP_GROUPS` enabled on both.
+- [ ] Verify in the Apple Developer portal (team `9JALHNGRBQ`) that the App Group
+      `group.org.davidjensenius.Audiobookshelf` exists and is assigned to **both** App IDs.
+      Enabling the capability alone does not establish that relationship.
 - [ ] Create the App Store Connect record for `org.davidjensenius.Audiobookshelf` with iOS
       and macOS platforms, primary category Books, and the App Review note above.
-- [ ] Run a signed Debug build on an iPhone and on a Mac; confirm both launch and that the
-      provisioning profiles contain the App Group and keychain access group.
+- [ ] Run a signed Debug build on an iPhone and on a Mac; confirm both launch and shared
+      App Group and keychain access works. Check app and widget profiles separately.
+- [ ] Verify Release archive and exported distribution signatures and profiles for both
+      platforms using the [release guide](../release.md#distribution-signing-verification).
 
 ## References
 
