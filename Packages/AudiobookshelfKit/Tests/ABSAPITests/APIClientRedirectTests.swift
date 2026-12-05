@@ -34,6 +34,28 @@ private func hasCredentials(_ request: URLRequest?) -> Bool {
         #expect(followed.value(forHTTPHeaderField: "x-return-tokens") == "true")
     }
 
+    @Test func unrelatedEndpointStillFollowsQueryChangingRedirect() async throws {
+        let server = StubServer { request in
+            request.url?.path() == "/abs/api/libraries/lib/recent-episodes"
+                ? .redirect(to: "https://\(request.url?.host() ?? "")/abs/next?page=%31&limit=5")
+                : .json(#"{"episodes":[],"page":1,"limit":5}"#)
+        }
+        let endpoint = LibraryEndpoints.recentEpisodes(libraryID: "lib")
+        #expect(!endpoint.preservesRedirectQuery)
+        let page = try await makeClient(server).send(endpoint)
+
+        #expect(page.page == 1 && page.limit == 5 && page.episodes.isEmpty)
+        let first = try #require(server.requests.first)
+        let followed = try #require(server.requests(path: "/abs/next").first)
+        #expect(first.url?.query() == "limit=50&page=0")
+        #expect(
+            URLComponents(url: try #require(followed.url), resolvingAgainstBaseURL: false)?.percentEncodedQuery
+                == "page=%31&limit=5")
+        #expect(followed.httpMethod == "GET")
+        #expect(followed.value(forHTTPHeaderField: "Authorization") == "Bearer access-1")
+        #expect(followed.value(forHTTPHeaderField: "CF-Access-Client-Secret") == "proxy-secret")
+    }
+
     @Test func upgradeToHTTPSOnSameHostKeepsCredentials() async throws {
         let server = StubServer { request in
             request.url?.scheme == "http"

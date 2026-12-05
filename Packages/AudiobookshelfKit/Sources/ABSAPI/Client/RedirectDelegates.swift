@@ -8,14 +8,17 @@ import Synchronization
 final class RedirectChainDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     private let stripped = Mutex(false)
     private let staysOnOrigin: Bool
+    private let preservesRedirectQuery: Bool
     private let cookies: WrittenCookies?
 
     /// - Parameters:
     ///   - staysOnOrigin: Declines hops that would be stripped instead of following them.
+    ///   - preservesRedirectQuery: Declines hops that change the original encoded query.
     ///   - cookies: For a request whose cookies the client writes, stores each followed
     ///     same-origin hop's `Set-Cookie` and rebuilds the next hop's `Cookie` header with it.
-    init(staysOnOrigin: Bool = false, cookies: WrittenCookies? = nil) {
+    init(staysOnOrigin: Bool = false, preservesRedirectQuery: Bool = false, cookies: WrittenCookies? = nil) {
         self.staysOnOrigin = staysOnOrigin
+        self.preservesRedirectQuery = preservesRedirectQuery
         self.cookies = cookies
     }
 
@@ -36,6 +39,13 @@ final class RedirectChainDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     private func nextHop(following response: HTTPURLResponse, to request: URLRequest, task: URLSessionTask)
         -> URLRequest?
     {
+        if preservesRedirectQuery {
+            guard let original = task.originalRequest?.url, let target = request.url,
+                let originalComponents = URLComponents(url: original, resolvingAgainstBaseURL: false),
+                let targetComponents = URLComponents(url: target, resolvingAgainstBaseURL: false),
+                originalComponents.percentEncodedQuery == targetComponents.percentEncodedQuery
+            else { return nil }
+        }
         let wasStripped = credentialsStripped
         guard
             let hop = RedirectPolicy.hop(
