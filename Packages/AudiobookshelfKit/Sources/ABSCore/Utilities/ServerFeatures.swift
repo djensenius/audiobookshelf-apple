@@ -10,6 +10,9 @@ public struct ServerFeatures: Sendable, Hashable {
     /// The scanner broadcasts author book count changes from this version.
     public static let authorCountEvents = ServerVersion(2, 36, 0)
 
+    /// The metadata search providers endpoint was added in this version.
+    public static let searchProviders = ServerVersion(2, 31, 0)
+
     public let version: ServerVersion
 
     public init(version: ServerVersion) {
@@ -34,6 +37,8 @@ public struct ServerFeatures: Sendable, Hashable {
     public var supportsProgressDateSorts: Bool { version >= ServerVersion(2, 29, 0) }
 
     public var supportsAuthorCountEvents: Bool { version >= Self.authorCountEvents }
+
+    public var supportsSearchProviders: Bool { version >= Self.searchProviders }
 
     /// Whether a podcast episode track with this `index` must use the `?token=` file URL
     /// fallback instead of the public session track route. Remove when `minimumSupported`
