@@ -185,7 +185,9 @@ item, Home's newest authors, the fixture narrator and genre. It matches case-ins
 trims the query and applies `limit` per group (zero uses the default). Other library items and
 series are not searchable in this fixture. Missing or empty `q` returns 400. Each searchable author
 has an author-detail response and an author-filtered items page, derived from the fixture items;
-other author filters retain the items list's usual whole-page response.
+those pages sort case-insensitively by literal title before paging when title sort is requested.
+Other sorts retain fixture order, and other author filters retain the items list's usual whole-page
+response.
 
 ### Fixture covers
 

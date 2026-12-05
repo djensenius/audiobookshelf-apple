@@ -13,15 +13,7 @@ final class SearchNavigationTests: XCTestCase {
         XCTAssertTrue(searchTab.waitForExistence(timeout: Self.fixtureTimeout), "Search tab didn't appear")
         searchTab.press()
 
-        let field = app.searchFields.firstMatch
-        // In regular width SwiftUI initially presents `.searchable` as a navigation-bar button.
-        if !field.waitForExistence(timeout: 3) {
-            let reveal = app.navigationBars.buttons.firstMatch
-            XCTAssertTrue(
-                reveal.waitForExistence(timeout: Self.fixtureTimeout), "Search has no field or toolbar button")
-            reveal.press()
-        }
-        XCTAssertTrue(field.waitForExistence(timeout: Self.fixtureTimeout), "Search field didn't appear")
+        let field = searchField(in: app, searchTab: searchTab)
         field.press()
         field.typeText("pride\n")
         let result = app.buttons["search.result.books.li_pride"].firstMatch
@@ -63,13 +55,7 @@ final class SearchNavigationTests: XCTestCase {
         let searchTab = app.descendants(matching: .any)["tab.search"].firstMatch
         XCTAssertTrue(searchTab.waitForExistence(timeout: Self.fixtureTimeout), "Search tab didn't appear")
         searchTab.press()
-        let field = app.searchFields.firstMatch
-        if !field.waitForExistence(timeout: 3) {
-            let reveal = app.navigationBars.buttons.firstMatch
-            XCTAssertTrue(reveal.waitForExistence(timeout: Self.fixtureTimeout), "Search has no toolbar button")
-            reveal.press()
-        }
-        XCTAssertTrue(field.waitForExistence(timeout: Self.fixtureTimeout), "Search field didn't appear")
+        let field = searchField(in: app, searchTab: searchTab)
         field.press()
         field.typeText("jane\n")
         let author = app.buttons["search.result.authors.aut_austen"].firstMatch
@@ -81,5 +67,21 @@ final class SearchNavigationTests: XCTestCase {
             wait(for: { searchTab.isSelected && name.isHittable && book.isHittable }, timeout: Self.fixtureTimeout),
             "Jane Austen and her books didn't appear")
         XCTAssertEqual(name.label, "Jane Austen")
+    }
+
+    /// SwiftUI's collapsed search control has no identifier. Match its localized label against
+    /// the identified Search tab, rather than pressing an arbitrary navigation-bar button.
+    @MainActor
+    private func searchField(in app: XCUIApplication, searchTab: XCUIElement) -> XCUIElement {
+        let field = app.searchFields.firstMatch
+        let reveal = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", searchTab.label)).firstMatch
+        XCTAssertTrue(
+            wait(
+                for: { searchTab.isSelected && (field.isHittable || reveal.isHittable) },
+                timeout: Self.fixtureTimeout),
+            "Search has neither a visible field nor its toolbar search button")
+        if !field.isHittable { reveal.press() }
+        XCTAssertTrue(wait(for: { field.isHittable }, timeout: Self.fixtureTimeout), "Search field isn't visible")
+        return field
     }
 }

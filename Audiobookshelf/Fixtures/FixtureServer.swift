@@ -337,9 +337,25 @@
         }
 
         private static func authorItemsReply(id: String, query: [URLQueryItem], bundle: Bundle) -> Reply {
-            guard let books = authorBooks(id: id, bundle: bundle),
+            guard var books = authorBooks(id: id, bundle: bundle),
                 var page = fixtureJSON("fixture-items", bundle: bundle) as? [String: Any]
             else { return .notFound }
+            if query.first(where: { $0.name == "sort" })?.value == LibrarySortKey.title.rawValue {
+                let descending = query.first(where: { $0.name == "desc" })?.value == "1"
+                func title(_ item: [String: Any]) -> String {
+                    let media = item["media"] as? [String: Any]
+                    let metadata = media?["metadata"] as? [String: Any]
+                    return (metadata?["title"] as? String ?? "").lowercased()
+                }
+                books.sort {
+                    let left = title($0)
+                    let right = title($1)
+                    if left == right { return ($0["id"] as? String ?? "") < ($1["id"] as? String ?? "") }
+                    return descending ? left > right : left < right
+                }
+                page["sortBy"] = LibrarySortKey.title.rawValue
+                page["sortDesc"] = descending
+            }
             let limit = max(1, Int(query.first(where: { $0.name == "limit" })?.value ?? "") ?? 20)
             let pageNumber = max(0, Int(query.first(where: { $0.name == "page" })?.value ?? "") ?? 0)
             let start = min(pageNumber, books.count) * min(limit, books.count)

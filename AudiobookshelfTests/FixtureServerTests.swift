@@ -144,6 +144,36 @@ struct FixtureServerTests {
         await #expect(throws: APIError.notFound) { try await client.send(AuthorEndpoints.author(id: "aut_unknown")) }
     }
 
+    @Test func authorBooksSortByTitleBeforePaging() async throws {
+        var query = AuthorsPresentation.booksQuery
+        query.filter = .authors(id: "aut_austen")
+        let ascending = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        #expect(ascending.results.map(\.id) == ["li_emma", "li_pride"])
+        query.limit = 1
+        query.page = 0
+        let first = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        query.page = 1
+        let second = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        #expect(first.results.map(\.id) == ["li_emma"])
+        #expect(second.results.map(\.id) == ["li_pride"])
+        #expect(first.total == 2 && second.total == 2)
+
+        query.descending = true
+        query.page = 0
+        let descendingFirst = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        query.page = 1
+        let descendingSecond = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        #expect(descendingFirst.results.map(\.id) == ["li_pride"])
+        #expect(descendingSecond.results.map(\.id) == ["li_emma"])
+        #expect(descendingFirst.total == 2 && descendingSecond.total == 2)
+
+        let endpoint = LibraryEndpoints.items(libraryID: SampleLibrary.libraryID, query: query)
+        let reply = FixtureServer.reply(method: "GET", path: endpoint.path, query: endpoint.query)
+        let raw = try #require(JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
+        #expect(raw["sortBy"] as? String == LibrarySortKey.title.rawValue)
+        #expect(raw["sortDesc"] as? Bool == true)
+    }
+
     /// The Series screen's first page, queried as `ItemListModel.series` does.
     @Test func servesTheSampleSeries() async throws {
         let query = LibraryQuery(sort: "name", descending: false, page: 0, limit: 20)
