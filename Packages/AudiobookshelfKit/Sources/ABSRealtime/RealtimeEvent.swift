@@ -150,10 +150,13 @@ public struct RealtimeSocketEvent: Sendable, Equatable {
     }
 }
 
-/// Whether an event belongs to the current attempt, or a replacement is opening.
+/// A delivery-time snapshot, not a lease on the attempt or socket.
 public enum RealtimeAttemptStatus: Sendable, Equatable {
+    /// The latest attempt has not been superseded or stopped. It may already be closed.
     case current
+    /// The attempt is no longer current, and no replacement is known to be opening.
     case superseded
+    /// The attempt is no longer current and a replacement is opening.
     case supersededByOpening
 }
 

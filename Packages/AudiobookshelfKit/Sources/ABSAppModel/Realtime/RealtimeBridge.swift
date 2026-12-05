@@ -333,6 +333,8 @@ public final class RealtimeBridge: SessionParticipant {
 
     // MARK: - Events
 
+    /// Classification and synchronous handling run on the main actor, alongside serialized
+    /// session transitions. The socket can advance independently after the classification.
     private func handle(_ captured: RealtimeSocketEvent, socket: any RealtimeConnecting) {
         let event = captured.event
         guard let attemptID = captured.attemptID else {

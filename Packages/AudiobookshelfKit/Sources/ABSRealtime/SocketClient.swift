@@ -198,12 +198,13 @@ public actor SocketClient {
         await reconnectNow(reason: .tokenUpdated)
     }
 
-    /// Whether an event's attempt has not been superseded or stopped.
+    /// Whether the attempt has not been superseded or stopped. A closed attempt stays current
+    /// until replacement starts or the client stops; this does not mean its connection is open.
     public nonisolated func isCurrentAttempt(_ id: UUID) -> Bool {
         attemptState.withLock { $0.id == id }
     }
 
-    /// A single snapshot, so a stale teardown can reconcile the replacement's opening state.
+    /// A delivery-time snapshot, not a lease. The socket may advance immediately afterward.
     public nonisolated func attemptStatus(for id: UUID) -> RealtimeAttemptStatus {
         attemptState.withLock {
             if $0.id == id { return .current }
