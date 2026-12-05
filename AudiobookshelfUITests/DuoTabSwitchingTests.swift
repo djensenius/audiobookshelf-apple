@@ -28,14 +28,30 @@ import XCTest
             let mini = app.buttons["player.mini"].firstMatch
             XCTAssertTrue(mini.waitForExistence(timeout: Self.fixtureTimeout), "The mini player didn't appear")
 
+            // Match the screenshot: the mini player's Play button means playback is paused.
+            let pause = app.buttons["player.pause"].firstMatch
+            let resume = app.buttons["player.play"].firstMatch
+            if pause.waitForExistence(timeout: 3) && pause.isHittable { pause.press() }
+            XCTAssertTrue(resume.waitForExistence(timeout: Self.fixtureTimeout), "Playback didn't pause")
+            XCTAssertTrue(resume.isHittable, "The mini player's Play button isn't visible")
+
+            let homeTab = app.buttons["tab.home"].firstMatch
             let searchTab = app.buttons["tab.search"].firstMatch
-            if !searchTab.isHittable { app.buttons["tab.home"].firstMatch.press() }
             XCTAssertTrue(searchTab.waitForExistence(timeout: Self.fixtureTimeout), "Search tab is missing")
             print(
-                "Window size class: \(app.windows.firstMatch.horizontalSizeClass); Search tab frame: \(searchTab.frame)"
+                "Device orientation: \(XCUIDevice.shared.orientation.rawValue); "
+                    + "window: \(app.windows.firstMatch.frame); "
+                    + "size class: \(app.windows.firstMatch.horizontalSizeClass.rawValue); "
+                    + "Home tab: \(homeTab.frame); Search tab: \(searchTab.frame)"
             )
+            XCTAssertTrue(homeTab.isSelected, "Home isn't selected before the switch")
+            XCTAssertTrue(title.exists && title.isHittable, "Home detail isn't visible before the switch")
+            XCTAssertEqual(title.label, "Pride and Prejudice")
+            XCTAssertTrue(searchTab.isHittable, "Search tab isn't directly tappable")
+            attachScreen(app, named: "home-detail-before-search")
             searchTab.press()
             let search = app.descendants(matching: .any)["search.screen"].firstMatch
+            attachScreen(app, named: "after-search-tap")
             XCTAssertTrue(search.waitForExistence(timeout: Self.fixtureTimeout), "Search root didn't appear")
             XCTAssertTrue(searchTab.isSelected, "Search tab isn't selected")
             XCTAssertTrue(mini.exists, "The mini player disappeared")
@@ -61,6 +77,14 @@ import XCTest
             XCTAssertEqual(title.label, "Pride and Prejudice")
             app.buttons["BackButton"].firstMatch.press()
             XCTAssertTrue(home.waitForExistence(timeout: Self.fixtureTimeout), "Back didn't return to Home")
+        }
+
+        @MainActor
+        private func attachScreen(_ app: XCUIApplication, named name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
     }
 #endif
