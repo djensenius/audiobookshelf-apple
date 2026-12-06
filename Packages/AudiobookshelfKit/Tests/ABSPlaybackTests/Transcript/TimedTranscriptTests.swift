@@ -121,6 +121,51 @@ import Testing
         }
     }
 
+    @Test func rejectsLocalOverlapEvenWhenInwardRoundingHidesIt() {
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 1e16, duration: 10)], chapters: [])
+        let first = Segment(sourceIndex: 0, start: 0, end: 3, text: "first")
+        let second = Segment(sourceIndex: 0, start: 1, end: 5, text: "second")
+        #expect(throws: TimedTranscript.IndexError.overlappingSegments) {
+            try TimedTranscript(segments: [second, first], timeline: timeline)
+        }
+    }
+
+    @Test func localOverlapCheckRespectsPlayableTrackRanges() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 1e16, duration: 10),
+                AudioTrack(startOffset: 1e16 + 4, duration: 8),
+                AudioTrack(startOffset: 1e16 + 4, duration: 2),
+            ], chapters: [])
+        let clipped = Segment(sourceIndex: 0, start: 0, end: 7, text: "clipped")
+        let laterTrack = Segment(sourceIndex: 1, start: 0, end: 4, text: "later")
+        let transcript = try TimedTranscript(
+            segments: [
+                Segment(sourceIndex: 0, start: 4, end: 8, text: "not played"),
+                Segment(sourceIndex: 0, start: 5, end: 9, text: "also not played"),
+                Segment(sourceIndex: 2, start: 0, end: 2, text: "skipped"),
+                Segment(sourceIndex: 2, start: 0, end: 2, text: "also skipped"),
+                laterTrack, clipped,
+            ], timeline: timeline)
+        #expect(transcript.cues.map(\.segment) == [clipped, laterTrack])
+        #expect(throws: TimedTranscript.IndexError.overlappingSegments) {
+            try TimedTranscript(
+                segments: [clipped, Segment(sourceIndex: 0, start: 2, end: 8, text: "overlap")],
+                timeline: timeline)
+        }
+
+        let singleTrack = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 1e16, duration: 10)], chapters: [])
+        let adjacent = try TimedTranscript(
+            segments: [
+                Segment(sourceIndex: 0, start: 3, end: 7, text: "second"),
+                Segment(sourceIndex: 0, start: 0, end: 3, text: "first"),
+            ], timeline: singleTrack)
+        #expect(adjacent.cues.map(\.segment.text) == ["first", "second"])
+        #expect(adjacent.cues[0].end <= adjacent.cues[1].start)
+    }
+
     @Test func roundsRepresentableIntervalsInwardAndSeeksWithinLocalRange() throws {
         let large = PlaybackTimeline(
             tracks: [AudioTrack(startOffset: 1e16, duration: 10)], chapters: [])

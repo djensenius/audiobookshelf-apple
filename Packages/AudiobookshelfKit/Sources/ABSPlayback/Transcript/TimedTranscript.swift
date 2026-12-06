@@ -49,13 +49,33 @@ public struct TimedTranscript: Sendable {
     /// rather than silently choosing a text. Callers must resolve overlaps before indexing.
     public init(segments: [Segment], timeline: PlaybackTimeline) throws {
         let tracks = Dictionary(uniqueKeysWithValues: timeline.tracks.map { ($0.sourceIndex, $0) })
-        var result: [Cue] = []
-        result.reserveCapacity(segments.count)
+        var playable: [(segment: Segment, track: PlaybackTimeline.Track)] = []
+        playable.reserveCapacity(segments.count)
         for segment in segments {
             guard let track = tracks[segment.sourceIndex] else { throw IndexError.invalidSourceIndex }
             guard segment.start.isFinite, segment.end.isFinite, segment.start >= 0, segment.end > segment.start
             else { throw IndexError.invalidRange }
             guard track.isPlayable, segment.start < track.playbackDuration else { continue }
+            playable.append((segment, track))
+        }
+        playable.sort {
+            $0.segment.sourceIndex != $1.segment.sourceIndex
+                ? $0.segment.sourceIndex < $1.segment.sourceIndex : $0.segment.start < $1.segment.start
+        }
+        // Check before rounding: rounding inward can turn overlapping local ranges into adjacent cues.
+        // Both starts are playable, so an overlap extending past the playback end still overlaps
+        // before that end; ranges starting at or beyond it were excluded above.
+        for index in playable.indices.dropFirst() {
+            let previous = playable[index - 1].segment
+            let current = playable[index].segment
+            if previous.sourceIndex == current.sourceIndex && current.start < previous.end {
+                throw IndexError.overlappingSegments
+            }
+        }
+
+        var result: [Cue] = []
+        result.reserveCapacity(playable.count)
+        for (segment, track) in playable {
             let startSum = Self.exactSum(track.start, segment.start)
             guard startSum.value.isFinite else { throw IndexError.invalidRange }
             let start = startSum.error > 0 ? startSum.value.nextUp : startSum.value
