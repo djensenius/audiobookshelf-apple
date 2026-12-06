@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Observation
 
@@ -33,7 +34,8 @@ public protocol TranscriptionJobEngine: Sendable {
     /// Performs one job. Call `working` only after work has actually begun, and await each
     /// call before sending another: this boundary does not create an unbounded update queue.
     /// A conformer must not publish or persist output itself, and must keep expensive work off
-    /// the main actor. Cancellation is cooperative.
+    /// the main actor. Its cancellation-handler scope must also run off the main actor:
+    /// a blocking handler can otherwise block the scope's exit. Cancellation is cooperative.
     func run(_ job: TranscriptionJob, working: @escaping @Sendable () async -> Void) async throws
         -> TranscriptionEngineResult
 }
@@ -113,8 +115,9 @@ public final class TranscriptionSessionAuthority {
 /// when a source is replaced or removed. Readiness may temporarily reject work while restoring;
 /// a completion rejected then is discarded, not deferred.
 /// Revocation immediately retires the session and requests cancellation of its worker.
-/// Cancellation suppresses publication immediately but does not free the live slot until
-/// the engine actually returns, even if it ignores cancellation.
+/// Cancellation suppresses publication immediately and signals the engine off the main actor.
+/// The live slot is held until both the engine and its cancellation signal return. A stuck
+/// cancellation handler can therefore stall the queue, but cannot accumulate signal tasks.
 ///
 /// Only a current successful completion invokes `publish`; the coordinator does not own,
 /// clear, or retain prior results, audio or text. The synchronous callback receives an
@@ -131,7 +134,7 @@ public final class TranscriptionJobs: SessionParticipant {
     public private(set) var waiting: [TranscriptionJobStatus] = []
     /// Only the latest terminal status for the current session is retained.
     public private(set) var latest: TranscriptionJobStatus?
-    /// Also true when a cancelled or retired worker has not actually returned.
+    /// Also true while a cancelled or retired worker or its cancellation signal is draining.
     public private(set) var isWorkerBusy = false
 
     @ObservationIgnored private let engine: any TranscriptionJobEngine
@@ -152,6 +155,9 @@ public final class TranscriptionJobs: SessionParticipant {
         let job: TranscriptionJob
         var invalidated = false
         var discard = false
+        var cancellationRequested = false
+        var cancellationInFlight = false
+        var exited = false
         var task: Task<Void, Never>?
     }
 
@@ -204,16 +210,16 @@ public final class TranscriptionJobs: SessionParticipant {
         return .accepted(job.id)
     }
 
-    /// Cancels a current job or removes it from the queue. An active worker keeps its slot
-    /// until it exits. Its completion and all subsequent updates are ignored.
+    /// Cancels a job belonging to the current session, even while readiness is temporarily
+    /// unavailable, or removes it from the queue. Its completion and subsequent updates are ignored.
     public func cancel(_ id: UUID) {
         if let index = waiting.firstIndex(where: { $0.job.id == id }) {
             let job = waiting.remove(at: index).job
             if isCurrent(job) { latest = TranscriptionJobStatus(job: job, state: .cancelled) }
-        } else if let worker, worker.job.id == id, !worker.invalidated, isCurrent(worker.job) {
+        } else if let worker, worker.job.id == id, !worker.invalidated, belongsToSession(worker.job) {
             self.worker?.invalidated = true
             active = TranscriptionJobStatus(job: worker.job, state: .cancelling)
-            self.worker?.task?.cancel()
+            signalCancellation()
         }
     }
 
@@ -228,7 +234,7 @@ public final class TranscriptionJobs: SessionParticipant {
         if let job = worker?.job, matches(job), job.identity == identity, job.sessionID == sessionID {
             worker?.invalidated = true
             worker?.discard = true
-            worker?.task?.cancel()
+            signalCancellation()
             active = nil
         }
         if let latest, matches(latest.job) { self.latest = nil }
@@ -242,14 +248,38 @@ public final class TranscriptionJobs: SessionParticipant {
         active = nil
         worker?.invalidated = true
         worker?.discard = true
-        worker?.task?.cancel()
+        signalCancellation()
     }
 
-    private func isCurrent(_ job: TranscriptionJob) -> Bool {
+    private func belongsToSession(_ job: TranscriptionJob) -> Bool {
         guard let session, session.identity == job.identity, session.id == job.sessionID,
             !session.authority.isRevoked
         else { return false }
-        return isSessionReady(job) && isSourceCurrent(job)
+        return true
+    }
+
+    private func isCurrent(_ job: TranscriptionJob) -> Bool {
+        belongsToSession(job) && isSessionReady(job) && isSourceCurrent(job)
+    }
+
+    /// Task.cancel() invokes cancellation handlers synchronously. Keep both the signal and
+    /// worker in the single slot, so a blocked handler cannot block the main actor or cause
+    /// an unbounded accumulation of cancellation signals.
+    private func signalCancellation() {
+        guard let worker, !worker.cancellationRequested, let task = worker.task else { return }
+        self.worker?.cancellationRequested = true
+        self.worker?.cancellationInFlight = true
+        let id = worker.job.id
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            task.cancel()
+            Task { @MainActor [weak self] in self?.cancellationSignalled(id) }
+        }
+    }
+
+    private func cancellationSignalled(_ id: UUID) {
+        guard let worker, worker.job.id == id, worker.cancellationInFlight else { return }
+        self.worker?.cancellationInFlight = false
+        if worker.exited { finish(id, result: .failure(CancellationError())) }
     }
 
     private func launch(_ job: TranscriptionJob) {
@@ -261,7 +291,7 @@ public final class TranscriptionJobs: SessionParticipant {
             let result: Result<TranscriptionEngineResult, any Error>
             do {
                 try Task.checkCancellation()
-                guard isCurrent(job) else {
+                guard let worker, worker.job.id == job.id, !worker.invalidated, isCurrent(job) else {
                     finish(job.id, result: .failure(CancellationError()))
                     return
                 }
@@ -283,6 +313,10 @@ public final class TranscriptionJobs: SessionParticipant {
 
     private func finish(_ id: UUID, result: Result<TranscriptionEngineResult, any Error>) {
         guard let finished = worker, finished.job.id == id else { return }
+        if finished.cancellationInFlight {
+            worker?.exited = true
+            return
+        }
         worker = nil
         isWorkerBusy = false
         active = nil

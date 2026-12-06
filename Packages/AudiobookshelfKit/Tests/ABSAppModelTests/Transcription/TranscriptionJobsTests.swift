@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ABSAppModel
@@ -13,13 +14,19 @@ private final class FakeTranscriptionEngine: TranscriptionJobEngine {
     }
 
     private(set) var calls: [Call] = []
+    var onCancellation: (@Sendable () -> Void)?
 
     func run(_ job: TranscriptionJob, working: @escaping @Sendable () async -> Void) async throws
         -> TranscriptionEngineResult
     {
         let index = calls.count
-        let result = try await withCheckedThrowingContinuation { reply in
-            calls.append(Call(job: job, working: working, reply: reply))
+        let onCancellation = self.onCancellation
+        let result = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reply in
+                calls.append(Call(job: job, working: working, reply: reply))
+            }
+        } onCancel: {
+            onCancellation?()
         }
         calls[index].cancelledOnReturn = Task.isCancelled
         return result
@@ -36,6 +43,77 @@ private final class FakeTranscriptionEngine: TranscriptionJobEngine {
     }
 }
 
+private final class BlockingCancellation: Sendable {
+    struct State {
+        var entered = false
+        var timedOut = false
+        var invocations = 0
+    }
+
+    let state = Mutex(State())
+    let release = DispatchSemaphore(value: 0)
+
+    func wait() {
+        state.withLock {
+            $0.entered = true
+            $0.invocations += 1
+        }
+        let timedOut = release.wait(timeout: .now() + .seconds(5)) == .timedOut
+        state.withLock { $0.timedOut = timedOut }
+    }
+}
+
+private final class BlockingTranscriptionEngine: TranscriptionJobEngine {
+    struct State {
+        var calls: [TranscriptionJob] = []
+        var replies: [CheckedContinuation<TranscriptionEngineResult, any Error>?] = []
+        var resumeAttempts = 0
+    }
+
+    let state = Mutex(State())
+    let blocker: BlockingCancellation
+
+    init(blocker: BlockingCancellation) { self.blocker = blocker }
+
+    func run(_ job: TranscriptionJob, working: @escaping @Sendable () async -> Void) async throws
+        -> TranscriptionEngineResult
+    {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reply in
+                state.withLock {
+                    $0.calls.append(job)
+                    $0.replies.append(reply)
+                }
+            }
+        } onCancel: {
+            blocker.wait()
+        }
+    }
+
+    func complete(_ index: Int) {
+        let reply = state.withLock {
+            let reply = $0.replies[index]
+            $0.replies[index] = nil
+            return reply
+        }
+        DispatchQueue.global().async { [self] in
+            state.withLock { $0.resumeAttempts += 1 }
+            reply?.resume(returning: .completed(UUID()))
+        }
+    }
+
+    func releaseAll() {
+        let replies = state.withLock {
+            let replies = $0.replies.compactMap { $0 }
+            $0.replies = Array(repeating: nil, count: $0.replies.count)
+            return replies
+        }
+        DispatchQueue.global().async {
+            for reply in replies { reply.resume(throwing: CancellationError()) }
+        }
+    }
+}
+
 @MainActor
 private final class JobHarness {
     struct Media: Hashable {
@@ -44,6 +122,7 @@ private final class JobHarness {
     }
 
     let engine = FakeTranscriptionEngine()
+    var alternateEngine: (any TranscriptionJobEngine)?
     var versions: [Media: String] = [:]
     var authorities: [UInt64: TranscriptionSessionAuthority] = [:]
     var createAuthorityOnStart = true
@@ -53,7 +132,7 @@ private final class JobHarness {
     let previous = UUID()
     var callerResult: UUID
     lazy var jobs = TranscriptionJobs(
-        engine: engine,
+        engine: alternateEngine ?? engine,
         sessionAuthority: { [weak self] context in
             guard let self else { return nil }
             if let authority = authorities[context.sessionID] { return authority }
@@ -150,6 +229,72 @@ private final class LifecycleJobHarness {
 
 @Suite @MainActor
 struct TranscriptionJobsTests {
+    @Test func temporarilyNotReadyCancellationStillSuppressesPublication() async throws {
+        let h = LifecycleJobHarness()
+        defer { h.jobs.engine.releaseAll() }
+        let context = try await h.started()
+        let first = try h.jobs.start("book", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        h.source.publishUnobserved(.restoring)
+        h.jobs.jobs.cancel(first)
+        #expect(h.jobs.jobs.active?.state == .cancelling)
+        h.source.publishUnobserved(.active(identityA, isOffline: true))
+        h.jobs.engine.complete(0, .success(.completed(UUID())))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.jobs.latest?.state == .cancelled)
+        #expect(h.jobs.published.isEmpty)
+        #expect(h.jobs.callerResult == h.jobs.previous)
+    }
+
+    enum CancellationPath: CaseIterable {
+        case user, media, session, revocation
+    }
+
+    @Test(arguments: CancellationPath.allCases)
+    func blockedCancellationHandlerDoesNotBlockInvalidation(path: CancellationPath) async throws {
+        let h = JobHarness()
+        let blocker = BlockingCancellation()
+        let engine = BlockingTranscriptionEngine(blocker: blocker)
+        h.alternateEngine = engine
+        var next: UUID?
+        defer {
+            blocker.release.signal()
+            if let next { h.jobs.cancel(next) }
+            engine.releaseAll()
+        }
+        await h.jobs.sessionDidStart(h.context())
+        let old = try h.start("old")
+        try #require(await eventually { engine.state.withLock { $0.calls.count == 1 } })
+        switch path {
+        case .user:
+            h.jobs.cancel(old)
+        case .media:
+            h.jobs.invalidateMedia(identity: identityA, sessionID: 1, itemID: "old", episodeID: nil)
+        case .session:
+            await h.jobs.sessionWillEnd(.signOut)
+        case .revocation:
+            try #require(h.authorities[1]).revoke()
+        }
+        await h.jobs.sessionDidStart(h.context(identityA, 2))
+        next = try h.start("new", sessionID: 2)
+        try #require(await eventually { blocker.state.withLock { $0.entered } })
+        #expect(!blocker.state.withLock { $0.timedOut })
+        #expect(blocker.state.withLock { $0.invocations } == 1)
+        #expect(h.jobs.isWorkerBusy)
+        #expect(engine.state.withLock { $0.calls.count } == 1)
+        #expect(h.jobs.waiting.map(\.job.id) == [next])
+        engine.complete(0)
+        try #require(await eventually { engine.state.withLock { $0.resumeAttempts == 1 } })
+        #expect(h.jobs.isWorkerBusy)
+        #expect(engine.state.withLock { $0.calls.count } == 1)
+        #expect(h.published.isEmpty)
+        blocker.release.signal()
+        try #require(await eventually { engine.state.withLock { $0.calls.count == 2 } })
+        #expect(engine.state.withLock { $0.calls[1].id } == next)
+        engine.complete(1)
+        try await h.waitForIdle()
+    }
+
     @Test func fifoAllowsTenWaitingAndCancelsAQueuedJob() async throws {
         let h = JobHarness()
         defer { h.engine.releaseAll() }
@@ -436,6 +581,8 @@ struct TranscriptionJobsTests {
 
     @Test func unreconciledExpiryAndSameAccountRoundTripCannotReviveAuthority() async throws {
         let h = LifecycleJobHarness()
+        let cancellationSeen = Mutex(false)
+        h.jobs.engine.onCancellation = { cancellationSeen.withLock { $0 = true } }
         defer { h.jobs.engine.releaseAll() }
         let context = try await h.started()
         _ = try h.jobs.start("first", sessionID: context.sessionID)
@@ -459,6 +606,7 @@ struct TranscriptionJobsTests {
         )
         await h.jobs.engine.calls[0].working()
         #expect(h.jobs.jobs.active == nil)
+        try #require(await eventually { cancellationSeen.withLock { $0 } })
         h.jobs.engine.complete(0, .success(.completed(UUID())))
         try await h.jobs.waitForIdle()
         #expect(h.jobs.engine.calls[0].cancelledOnReturn)
@@ -537,16 +685,19 @@ struct TranscriptionJobsTests {
         let h = JobHarness()
         defer { h.engine.releaseAll() }
         await h.jobs.sessionDidStart(h.context())
-        _ = try h.start("old")
+        let old = try h.start("old")
         try await h.waitForCalls(1)
         let oldAuthority = try #require(h.authorities[1])
         await h.jobs.sessionDidStart(h.context(identityA, 2))
         let newJob = try h.start("new", sessionID: 2)
         oldAuthority.revoke()
         #expect(h.jobs.waiting.map(\.job.id) == [newJob])
+        h.jobs.cancel(old)
         h.engine.complete(0, .success(.completed(UUID())))
         try await h.waitForCalls(2)
         #expect(h.engine.calls[1].job.id == newJob)
+        h.jobs.cancel(old)
+        #expect(h.jobs.active?.state == .starting)
         h.engine.complete(1, .success(.completed(UUID())))
         try await h.waitForIdle()
         #expect(h.published.map(\.0.id) == [newJob])
