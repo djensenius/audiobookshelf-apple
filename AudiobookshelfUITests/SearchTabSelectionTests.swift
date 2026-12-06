@@ -67,7 +67,7 @@ import XCTest
         func testRegularToCompactRepair() {
             let app = signIn(launchArguments: ["-ABSTabSelectionProbe", "-ABSTabRegularProbe"])
             app.buttons["tabProbe.restore"].press()
-            XCTAssertTrue(app.descendants(matching: .any)["item.title"].firstMatch.waitForExistence(timeout: 20))
+            assertSearchDetail(in: app, after: "Restoration")
             app.buttons["tabProbe.home"].press()
             if app.windows.firstMatch.horizontalSizeClass == .compact {
                 app.buttons["tabProbe.normalize"].press()
@@ -77,30 +77,44 @@ import XCTest
             }
             XCTAssertTrue(app.buttons["tab.library"].firstMatch.isSelected)
             app.buttons["tabProbe.search"].press()
-            XCTAssertTrue(app.buttons["tab.search"].firstMatch.isSelected)
-            XCTAssertTrue(app.descendants(matching: .any)["item.title"].firstMatch.waitForExistence(timeout: 20))
+            assertSearchDetail(in: app, after: "Size-class repair")
         }
 
         @MainActor
         private func exerciseProgrammaticNavigation(in app: XCUIApplication) {
-            let title = app.descendants(matching: .any)["item.title"].firstMatch
             let search = app.descendants(matching: .any)["search.screen"].firstMatch
             app.buttons["tabProbe.restore"].press()
-            XCTAssertTrue(title.waitForExistence(timeout: Self.fixtureTimeout), "Restoration lost Search detail")
+            assertSearchDetail(in: app, after: "Restoration")
             app.buttons["tabProbe.remount"].press()
-            XCTAssertTrue(title.waitForExistence(timeout: Self.fixtureTimeout), "Remount lost Search detail")
+            assertSearchDetail(in: app, after: "Remount")
             app.buttons["tabProbe.home"].press()
             app.buttons["tabProbe.search"].press()
-            XCTAssertTrue(app.buttons["tab.search"].firstMatch.isSelected)
-            XCTAssertTrue(title.waitForExistence(timeout: Self.fixtureTimeout), "Direct selection lost Search detail")
+            assertSearchDetail(in: app, after: "Direct selection")
             app.buttons["tabProbe.itemLink"].press()
             XCTAssertTrue(app.buttons["tab.library"].firstMatch.isSelected)
+            assertPrideDetail(in: app, after: "Item link")
             app.buttons["tabProbe.search"].press()
-            XCTAssertTrue(app.buttons["tab.search"].firstMatch.isSelected)
-            XCTAssertTrue(title.waitForExistence(timeout: Self.fixtureTimeout), "Item link lost Search detail")
+            assertSearchDetail(in: app, after: "Item link")
             app.buttons["tabProbe.home"].press()
             app.buttons["tabProbe.searchLink"].press()
             XCTAssertTrue(search.waitForExistence(timeout: Self.fixtureTimeout), "Search link did not show root")
+        }
+
+        @MainActor
+        private func assertSearchDetail(in app: XCUIApplication, after action: String) {
+            XCTAssertTrue(app.buttons["tab.search"].firstMatch.isSelected, "\(action) did not select Search")
+            assertPrideDetail(in: app, after: action)
+        }
+
+        @MainActor
+        private func assertPrideDetail(in app: XCUIApplication, after action: String) {
+            let title = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@ AND label == %@", "item.title", "Pride and Prejudice"))
+                .firstMatch
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: title)
+            XCTAssertEqual(
+                XCTWaiter().wait(for: [visible], timeout: Self.fixtureTimeout), .completed,
+                "\(action) did not show the Pride detail")
         }
     }
 #endif
