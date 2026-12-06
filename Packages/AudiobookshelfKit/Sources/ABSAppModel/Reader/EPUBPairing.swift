@@ -11,6 +11,15 @@ public struct EPUBPairIdentity: Sendable, Hashable {
             self.libraryID = libraryID
             self.itemID = itemID
         }
+
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            equalBytes(lhs.libraryID, rhs.libraryID) && equalBytes(lhs.itemID, rhs.itemID)
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hashBytes(libraryID, into: &hasher)
+            hashBytes(itemID, into: &hasher)
+        }
     }
 
     public let account: SessionIdentity
@@ -32,6 +41,21 @@ public struct EPUBPairIdentity: Sendable, Hashable {
         self.ebookSourceID = ebookSourceID
         self.audioItem = audioItem
         self.audioSourceIDs = audioSourceIDs
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        sameAccount(lhs.account, rhs.account) && lhs.ebookItem == rhs.ebookItem
+            && equalBytes(lhs.ebookSourceID, rhs.ebookSourceID) && lhs.audioItem == rhs.audioItem
+            && equalBytes(lhs.audioSourceIDs, rhs.audioSourceIDs)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(account.connectionID)
+        hashBytes(account.userID, into: &hasher)
+        hasher.combine(ebookItem)
+        hashBytes(ebookSourceID, into: &hasher)
+        hasher.combine(audioItem)
+        hashBytes(audioSourceIDs, into: &hasher)
     }
 }
 
@@ -64,6 +88,17 @@ public struct EPUBPairRevisions: Sendable, Hashable {
         self.audio = audio
         self.arrangement = arrangement
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        equalBytes(lhs.ebook, rhs.ebook) && equalBytes(lhs.audio, rhs.audio)
+            && equalBytes(lhs.arrangement, rhs.arrangement)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hashBytes(ebook, into: &hasher)
+        hashBytes(audio, into: &hasher)
+        hashBytes(arrangement, into: &hasher)
+    }
 }
 
 public enum EPUBPairRevisionEvidence: Sendable, Hashable {
@@ -80,53 +115,144 @@ public enum EPUBPairRevisionEvidence: Sendable, Hashable {
     }
 }
 
+/// A synchronous, revocable authority for one pairing store. It starts without a session.
+///
+/// The future producer must invalidate this authority synchronously when the source leaves or
+/// replaces a session, before any pairing operation can run, including an unreconciled expiry.
+/// It must activate only a genuinely ready lifecycle session. No such producer exists yet:
+/// `SessionLifecycle.readySession` alone is not sufficient. This authority is deliberately not
+/// constructible outside this module; it must not be wired to delayed lifecycle callbacks.
+@MainActor
+public final class EPUBPairingSessionAuthority {
+    public struct SessionToken: Sendable, Hashable {
+        fileprivate let authorityID: UUID
+        fileprivate let sessionID: UInt64
+        fileprivate let generation: UInt64
+    }
+
+    fileprivate struct Session {
+        let account: SessionIdentity
+        let token: SessionToken
+    }
+
+    /// There is exactly one pairing store per authority; all references share its state.
+    public private(set) lazy var pairing = EPUBPairing(authority: self)
+    fileprivate private(set) var current: Session?
+    /// Captured by the operation's origin, never obtained again by a stale callback.
+    public var sessionToken: SessionToken? { current?.token }
+    private let id = UUID()
+    private var generation: UInt64
+    private var exhausted = false
+
+    /// The nonzero starting value is a test seam for overflow.
+    init(initialGeneration: UInt64 = 0) {
+        generation = initialGeneration
+    }
+
+    /// Used only by a future trusted producer; each activation is a new authority instance,
+    /// even if the lifecycle session ID and account happen to be equal to the previous ones.
+    func activate(account: SessionIdentity, sessionID: UInt64) {
+        guard advance(), !account.userID.isBlank else { return }
+        current = Session(
+            account: account, token: SessionToken(authorityID: id, sessionID: sessionID, generation: generation))
+    }
+
+    /// Invalidates the current instance before a source transition or expiry.
+    func invalidate() {
+        _ = advance()
+    }
+
+    /// Never wrap: exhaustion permanently leaves this authority unavailable.
+    private func advance() -> Bool {
+        current = nil
+        guard !exhausted, generation < UInt64.max else {
+            exhausted = true
+            return false
+        }
+        generation += 1
+        return true
+    }
+}
+
 /// In-memory confirmation policy. It neither persists pairings nor computes alignment evidence.
 ///
-/// One owner must call `select` whenever its session, selection, or observed evidence changes,
-/// including a replacement by the same value. A callback is accepted only for the latest request.
+/// The owner must report selection or evidence changes with `select`. Every operation checks the
+/// authority synchronously; an old selection cannot survive a session departure and reentry.
 /// The caller must bind evidence to the actual sources used and report changes before use.
-public struct EPUBPairing: Sendable {
+@MainActor
+public final class EPUBPairing {
+    public struct SelectionToken: Sendable, Hashable {
+        fileprivate let id: UUID
+    }
+
     public struct ConfirmationRequest: Sendable, Hashable {
         fileprivate let id: UUID
     }
 
-    private struct Selection: Sendable {
+    private struct Selection {
         let pair: EPUBPairIdentity
         let evidence: EPUBPairRevisionEvidence
+        let session: EPUBPairingSessionAuthority.Session
+        let token: SelectionToken
     }
 
+    private weak var authority: EPUBPairingSessionAuthority?
     private var selection: Selection?
     private var pending: ConfirmationRequest?
     private var confirmations: [EPUBPairIdentity: EPUBPairRevisions] = [:]
 
-    public init() {}
+    fileprivate init(authority: EPUBPairingSessionAuthority) {
+        self.authority = authority
+    }
 
-    /// Replaces the active selection and invalidates outstanding callbacks, even for equal values.
-    /// A mismatch or missing session clears the selection. Observed changed or unverifiable
-    /// evidence also discards that pair's old confirmation, even if its old revisions later return.
+    private var currentSelection: Selection? {
+        guard let selection, let current = authority?.current,
+            current.token == selection.session.token,
+            sameAccount(current.account, selection.session.account),
+            sameAccount(current.account, selection.pair.account)
+        else { return nil }
+        return selection
+    }
+
+    /// Replaces the selection only for the session the caller captured before starting its work.
+    /// A stale session does nothing, including leaving a newer session's selection intact.
+    /// A missing or mismatched suggestion clears the selection for a current session. Observed
+    /// changed or unverifiable evidence discards the pair's old confirmation.
     @discardableResult
-    public mutating func select(
-        session: SessionIdentity?, suggestion: EPUBPairSuggestion?, evidence: EPUBPairRevisionEvidence
+    public func select(
+        session: EPUBPairingSessionAuthority.SessionToken,
+        suggestion: EPUBPairSuggestion?, evidence: EPUBPairRevisionEvidence
     ) -> Bool {
+        guard let current = authority?.current, current.token == session else { return false }
         pending = nil
         selection = nil
-        guard let session, let pair = suggestion?.pair, pair.account == session else { return false }
-        selection = Selection(pair: pair, evidence: evidence)
+        guard let pair = suggestion?.pair, sameAccount(pair.account, current.account)
+        else { return false }
+        selection = Selection(
+            pair: pair, evidence: evidence, session: current, token: SelectionToken(id: UUID()))
         if let previous = confirmations[pair], evidence.revisions(for: pair) != previous {
             confirmations.removeValue(forKey: pair)
         }
         return true
     }
 
-    /// A prior explicit confirmation is reusable only for this account, pair and verified evidence.
-    public var hasReusableConfirmation: Bool {
-        guard let selection, let revisions = selection.evidence.revisions(for: selection.pair) else { return false }
+    /// A prior confirmation is reusable only for the captured current selection and its evidence.
+    public func hasReusableConfirmation(for token: SelectionToken) -> Bool {
+        guard let selection = currentSelection, selection.token == token,
+            let revisions = selection.evidence.revisions(for: selection.pair)
+        else { return false }
         return confirmations[selection.pair] == revisions
     }
 
+    /// Captures this session's selection for an action; never returns another session's token.
+    public func selectionToken(for session: EPUBPairingSessionAuthority.SessionToken) -> SelectionToken? {
+        guard let selection = currentSelection, selection.session.token == session else { return nil }
+        return selection.token
+    }
+
     /// Starts a new explicit question, superseding any earlier question.
-    public mutating func requestConfirmation() -> ConfirmationRequest? {
-        guard selection != nil else { return nil }
+    public func requestConfirmation(for token: SelectionToken) -> ConfirmationRequest? {
+        guard let selection = currentSelection, selection.token == token else { return nil }
         let request = ConfirmationRequest(id: UUID())
         pending = request
         return request
@@ -135,8 +261,12 @@ public struct EPUBPairing: Sendable {
     /// Accepts an explicit listener confirmation once. Unverifiable evidence authorizes only the
     /// immediate action represented by `true`; it is never saved as reusable confirmation.
     @discardableResult
-    public mutating func confirm(_ request: ConfirmationRequest) -> Bool {
-        guard pending == request, let selection else { return false }
+    public func confirm(_ request: ConfirmationRequest) -> Bool {
+        guard let selection = currentSelection else {
+            pending = nil
+            return false
+        }
+        guard pending == request else { return false }
         pending = nil
         if let revisions = selection.evidence.revisions(for: selection.pair) {
             confirmations[selection.pair] = revisions
@@ -146,11 +276,35 @@ public struct EPUBPairing: Sendable {
         return true
     }
 
-    /// Revokes only the active account's selected pair and withdraws its outstanding question.
-    public mutating func revoke() {
+    /// Revokes the selection the action was chosen from, never a later selection or account.
+    @discardableResult
+    public func revoke(_ token: SelectionToken) -> Bool {
+        guard let selection = currentSelection, selection.token == token else { return false }
         pending = nil
-        if let selection { confirmations.removeValue(forKey: selection.pair) }
+        confirmations.removeValue(forKey: selection.pair)
+        return true
     }
+}
+
+private func sameAccount(_ lhs: SessionIdentity, _ rhs: SessionIdentity) -> Bool {
+    lhs.connectionID == rhs.connectionID && equalBytes(lhs.userID, rhs.userID)
+}
+
+private func equalBytes(_ lhs: String, _ rhs: String) -> Bool {
+    lhs.utf8.elementsEqual(rhs.utf8)
+}
+
+private func equalBytes(_ lhs: [String], _ rhs: [String]) -> Bool {
+    lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { equalBytes($0, $1) }
+}
+
+private func hashBytes(_ value: String, into hasher: inout Hasher) {
+    hasher.combine(Data(value.utf8))
+}
+
+private func hashBytes(_ values: [String], into hasher: inout Hasher) {
+    hasher.combine(values.count)
+    for value in values { hashBytes(value, into: &hasher) }
 }
 
 extension String {

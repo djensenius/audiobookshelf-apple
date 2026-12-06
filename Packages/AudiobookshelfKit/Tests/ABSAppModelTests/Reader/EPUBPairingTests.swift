@@ -3,6 +3,7 @@ import Testing
 
 @testable import ABSAppModel
 
+@MainActor
 @Suite struct EPUBPairingTests {
     private static let account = SessionIdentity(
         connectionID: UUID(uuidString: "6F1E7C2A-3B4D-4E5F-8A9B-0C1D2E3F4A5B")!, userID: "user")
@@ -30,17 +31,25 @@ import Testing
         .verified(EPUBPairRevisions(ebook: ebook, audio: audio, arrangement: arrangement)!)
     }
 
-    private static func request(_ policy: inout EPUBPairing) throws -> EPUBPairing.ConfirmationRequest {
-        let request = policy.requestConfirmation()
-        return try #require(request)
+    private static func authority(_ account: SessionIdentity = account) -> EPUBPairingSessionAuthority {
+        let authority = EPUBPairingSessionAuthority()
+        authority.activate(account: account, sessionID: 1)
+        return authority
     }
 
-    private static func expectConfirmation(
-        _ policy: inout EPUBPairing, _ request: EPUBPairing.ConfirmationRequest, accepted: Bool = true,
-        sourceLocation: SourceLocation = #_sourceLocation
-    ) {
-        let result = policy.confirm(request)
-        #expect(result == accepted, sourceLocation: sourceLocation)
+    private static func request(
+        _ policy: EPUBPairing, _ authority: EPUBPairingSessionAuthority
+    ) throws -> EPUBPairing.ConfirmationRequest {
+        let session = try #require(authority.sessionToken)
+        let token = try #require(policy.selectionToken(for: session))
+        return try #require(policy.requestConfirmation(for: token))
+    }
+
+    private static func canReuse(_ policy: EPUBPairing, _ authority: EPUBPairingSessionAuthority) -> Bool {
+        guard let session = authority.sessionToken, let token = policy.selectionToken(for: session) else {
+            return false
+        }
+        return policy.hasReusableConfirmation(for: token)
     }
 
     @Test func identityIncludesAccountItemsSourcesAndOrder() {
@@ -93,27 +102,31 @@ import Testing
     }
 
     @Test func suggestionRequiresExplicitConfirmation() throws {
-        var policy = EPUBPairing()
+        let authority = Self.authority()
+        let policy = authority.pairing
+        defer { withExtendedLifetime(authority) {} }
         let suggestion = EPUBPairSuggestion(pair: Self.pair())
-        let selected = policy.select(session: Self.account, suggestion: suggestion, evidence: Self.evidence())
-        #expect(selected)
-        #expect(!policy.hasReusableConfirmation)
-        let request = try Self.request(&policy)
-        #expect(!policy.hasReusableConfirmation)
-        Self.expectConfirmation(&policy, request)
-        #expect(policy.hasReusableConfirmation)
-        Self.expectConfirmation(&policy, request, accepted: false)
+        let session = try #require(authority.sessionToken)
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        #expect(!Self.canReuse(policy, authority))
+        let request = try Self.request(policy, authority)
+        #expect(!Self.canReuse(policy, authority))
+        #expect(policy.confirm(request))
+        #expect(Self.canReuse(policy, authority))
+        #expect(!policy.confirm(request))
         // The policy has no alignment output: confirming a pair is not an alignment.
     }
 
     @Test func matchingEvidenceCanReuseConfirmation() throws {
-        var policy = EPUBPairing()
+        let authority = Self.authority()
+        let policy = authority.pairing
+        defer { withExtendedLifetime(authority) {} }
         let suggestion = EPUBPairSuggestion(pair: Self.pair())
-        policy.select(session: Self.account, suggestion: suggestion, evidence: Self.evidence())
-        let request = try Self.request(&policy)
-        Self.expectConfirmation(&policy, request)
-        policy.select(session: Self.account, suggestion: suggestion, evidence: Self.evidence())
-        #expect(policy.hasReusableConfirmation)
+        let session = try #require(authority.sessionToken)
+        policy.select(session: session, suggestion: suggestion, evidence: Self.evidence())
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        policy.select(session: session, suggestion: suggestion, evidence: Self.evidence())
+        #expect(Self.canReuse(policy, authority))
     }
 
     @Test func changedEvidenceInvalidatesEvenIfOldEvidenceReturns() throws {
@@ -126,113 +139,256 @@ import Testing
             Self.evidence(audio: ["revision-1"]),
         ]
         for change in changes {
-            var policy = EPUBPairing()
+            let authority = Self.authority()
+            let policy = authority.pairing
             let suggestion = EPUBPairSuggestion(pair: Self.pair())
-            policy.select(session: Self.account, suggestion: suggestion, evidence: Self.evidence())
-            let request = try Self.request(&policy)
-            Self.expectConfirmation(&policy, request)
-            policy.select(session: Self.account, suggestion: suggestion, evidence: change)
-            #expect(!policy.hasReusableConfirmation)
-            policy.select(session: Self.account, suggestion: suggestion, evidence: Self.evidence())
-            #expect(!policy.hasReusableConfirmation)
+            let session = try #require(authority.sessionToken)
+            policy.select(session: session, suggestion: suggestion, evidence: Self.evidence())
+            #expect(policy.confirm(try Self.request(policy, authority)))
+            policy.select(session: session, suggestion: suggestion, evidence: change)
+            #expect(!Self.canReuse(policy, authority))
+            policy.select(session: session, suggestion: suggestion, evidence: Self.evidence())
+            #expect(!Self.canReuse(policy, authority))
+            withExtendedLifetime(authority) {}
         }
     }
 
     @Test func unverifiableConfirmationIsOnlyForImmediateUse() throws {
         for evidence in [EPUBPairRevisionEvidence.unverifiable, Self.evidence(audio: ["revision-1"])] {
-            var policy = EPUBPairing()
+            let authority = Self.authority()
+            let policy = authority.pairing
             let suggestion = EPUBPairSuggestion(pair: Self.pair())
-            policy.select(session: Self.account, suggestion: suggestion, evidence: evidence)
-            let request = try Self.request(&policy)
-            Self.expectConfirmation(&policy, request)
-            #expect(!policy.hasReusableConfirmation)
-            policy.select(session: Self.account, suggestion: suggestion, evidence: evidence)
-            #expect(!policy.hasReusableConfirmation)
+            let session = try #require(authority.sessionToken)
+            policy.select(session: session, suggestion: suggestion, evidence: evidence)
+            #expect(policy.confirm(try Self.request(policy, authority)))
+            #expect(!Self.canReuse(policy, authority))
+            policy.select(session: session, suggestion: suggestion, evidence: evidence)
+            #expect(!Self.canReuse(policy, authority))
+            withExtendedLifetime(authority) {}
         }
     }
 
     @Test func changedPairOrOrderDoesNotReuseAnotherPair() throws {
-        var policy = EPUBPairing()
+        let authority = Self.authority()
+        let policy = authority.pairing
+        defer { withExtendedLifetime(authority) {} }
         let original = EPUBPairSuggestion(pair: Self.pair())
-        policy.select(session: Self.account, suggestion: original, evidence: Self.evidence())
-        let request = try Self.request(&policy)
-        Self.expectConfirmation(&policy, request)
+        let session = try #require(authority.sessionToken)
+        policy.select(session: session, suggestion: original, evidence: Self.evidence())
+        #expect(policy.confirm(try Self.request(policy, authority)))
         let reordered = EPUBPairSuggestion(pair: Self.pair(audio: ["track-2", "track-1"]))
-        policy.select(session: Self.account, suggestion: reordered, evidence: Self.evidence())
-        #expect(!policy.hasReusableConfirmation)
-        policy.select(session: Self.account, suggestion: original, evidence: Self.evidence())
-        #expect(policy.hasReusableConfirmation)
+        policy.select(session: session, suggestion: reordered, evidence: Self.evidence())
+        #expect(!Self.canReuse(policy, authority))
+        policy.select(session: session, suggestion: original, evidence: Self.evidence())
+        #expect(Self.canReuse(policy, authority))
     }
 
     @Test func staleCallbacksAreRejectedOnEveryReplacement() throws {
-        var policy = EPUBPairing()
+        let authority = Self.authority()
+        let policy = authority.pairing
+        defer { withExtendedLifetime(authority) {} }
         let first = EPUBPairSuggestion(pair: Self.pair())
-        policy.select(session: Self.account, suggestion: first, evidence: Self.evidence())
-        let sameSelection = try Self.request(&policy)
-        policy.select(session: Self.account, suggestion: first, evidence: Self.evidence())
-        Self.expectConfirmation(&policy, sameSelection, accepted: false)
+        let session = try #require(authority.sessionToken)
+        policy.select(session: session, suggestion: first, evidence: Self.evidence())
+        let sameSelection = try Self.request(policy, authority)
+        policy.select(session: session, suggestion: first, evidence: Self.evidence())
+        #expect(!policy.confirm(sameSelection))
 
-        let oldPair = try Self.request(&policy)
+        let oldPair = try Self.request(policy, authority)
         policy.select(
-            session: Self.account, suggestion: EPUBPairSuggestion(pair: Self.pair(ebook: "other")),
+            session: session, suggestion: EPUBPairSuggestion(pair: Self.pair(ebook: "other")),
             evidence: Self.evidence())
-        Self.expectConfirmation(&policy, oldPair, accepted: false)
+        #expect(!policy.confirm(oldPair))
 
-        let oldEvidence = try Self.request(&policy)
-        policy.select(session: Self.account, suggestion: first, evidence: .unverifiable)
-        Self.expectConfirmation(&policy, oldEvidence, accepted: false)
+        let oldEvidence = try Self.request(policy, authority)
+        policy.select(session: session, suggestion: first, evidence: .unverifiable)
+        #expect(!policy.confirm(oldEvidence))
 
-        let firstQuestion = try Self.request(&policy)
-        let secondQuestion = try Self.request(&policy)
-        Self.expectConfirmation(&policy, firstQuestion, accepted: false)
-        Self.expectConfirmation(&policy, secondQuestion)
+        let firstQuestion = try Self.request(policy, authority)
+        let secondQuestion = try Self.request(policy, authority)
+        #expect(!policy.confirm(firstQuestion))
+        #expect(policy.confirm(secondQuestion))
     }
 
-    @Test func accountSwitchAndReentryRejectOldCallbacks() throws {
-        var policy = EPUBPairing()
+    @Test func authorityIsCheckedBeforeCallbacksAndOnSameAccountReentry() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
         let first = EPUBPairSuggestion(pair: Self.pair())
-        policy.select(session: Self.account, suggestion: first, evidence: Self.evidence())
-        let oldRequest = try Self.request(&policy)
-        let selected = policy.select(session: Self.otherUser, suggestion: first, evidence: Self.evidence())
-        #expect(!selected)
-        let noRequest = policy.requestConfirmation()
-        #expect(noRequest == nil)
-        Self.expectConfirmation(&policy, oldRequest, accepted: false)
-        policy.select(session: Self.account, suggestion: first, evidence: Self.evidence())
-        Self.expectConfirmation(&policy, oldRequest, accepted: false)
-        let request = try Self.request(&policy)
-        Self.expectConfirmation(&policy, request)
+        let session = try #require(authority.sessionToken)
+        policy.select(session: session, suggestion: first, evidence: Self.evidence())
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let pending = try Self.request(policy, authority)
+        let oldSelection = try #require(policy.selectionToken(for: session))
 
-        for account in [Self.otherUser, Self.otherConnection] {
-            let other = EPUBPairSuggestion(pair: Self.pair(account: account))
-            policy.select(session: account, suggestion: other, evidence: Self.evidence())
-            #expect(!policy.hasReusableConfirmation)
-        }
-        policy.select(session: nil, suggestion: first, evidence: Self.evidence())
-        #expect(!policy.hasReusableConfirmation)
-        policy.select(session: Self.account, suggestion: first, evidence: Self.evidence())
-        #expect(policy.hasReusableConfirmation)
+        // The source expires before any lifecycle participant has run.
+        authority.invalidate()
+        #expect(!policy.hasReusableConfirmation(for: oldSelection))
+        #expect(!policy.confirm(pending))
+        #expect(policy.requestConfirmation(for: oldSelection) == nil)
+        #expect(!policy.select(session: session, suggestion: first, evidence: Self.evidence()))
+
+        // A rapid reentry, even with a reused session ID, cannot revive the old selection.
+        authority.activate(account: Self.account, sessionID: 1)
+        #expect(!policy.hasReusableConfirmation(for: oldSelection))
+        #expect(!policy.confirm(pending))
+        #expect(policy.requestConfirmation(for: oldSelection) == nil)
+        #expect(!policy.select(session: session, suggestion: first, evidence: Self.evidence()))
+        let reentered = try #require(authority.sessionToken)
+        policy.select(session: reentered, suggestion: first, evidence: Self.evidence())
+        #expect(policy.selectionToken(for: session) == nil)
+        #expect(Self.canReuse(policy, authority))
+        let currentPending = try Self.request(policy, authority)
+        #expect(!policy.select(session: session, suggestion: first, evidence: .unverifiable))
+        let unrelatedAuthority = Self.authority()
+        let unrelatedSession = try #require(unrelatedAuthority.sessionToken)
+        #expect(!policy.select(session: unrelatedSession, suggestion: first, evidence: .unverifiable))
+        #expect(!policy.hasReusableConfirmation(for: oldSelection))
+        #expect(policy.requestConfirmation(for: oldSelection) == nil)
+        #expect(Self.canReuse(policy, authority))
+        #expect(policy.confirm(currentPending))
+
+        let rapidReturn = try Self.request(policy, authority)
+        let rapidSelection = try #require(policy.selectionToken(for: reentered))
+        authority.invalidate()
+        authority.activate(account: Self.account, sessionID: 1)
+        #expect(!policy.hasReusableConfirmation(for: rapidSelection))
+        #expect(!policy.confirm(rapidReturn))
+        #expect(policy.requestConfirmation(for: rapidSelection) == nil)
+        let rapidSession = try #require(authority.sessionToken)
+        policy.select(session: rapidSession, suggestion: first, evidence: Self.evidence())
+
+        let stale = try Self.request(policy, authority)
+        authority.activate(account: Self.account, sessionID: 2)
+        #expect(!policy.confirm(stale))
+        #expect(!Self.canReuse(policy, authority))
     }
 
-    @Test func revocationIsScopedAndWithdrawsPendingQuestion() throws {
-        var policy = EPUBPairing()
+    @Test func accountSwitchAndRevocationAreScopedAcrossAliases() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let alias = authority.pairing
+        #expect(policy === alias)
         let first = EPUBPairSuggestion(pair: Self.pair())
         let other = EPUBPairSuggestion(pair: Self.pair(account: Self.otherUser))
-        policy.select(session: Self.account, suggestion: first, evidence: Self.evidence())
-        let firstRequest = try Self.request(&policy)
-        Self.expectConfirmation(&policy, firstRequest)
-        policy.select(session: Self.otherUser, suggestion: other, evidence: Self.evidence())
-        let otherRequest = try Self.request(&policy)
-        Self.expectConfirmation(&policy, otherRequest)
-        let pending = try Self.request(&policy)
-        policy.revoke()
-        Self.expectConfirmation(&policy, pending, accepted: false)
-        #expect(!policy.hasReusableConfirmation)
-        policy.select(session: Self.account, suggestion: first, evidence: Self.evidence())
-        #expect(policy.hasReusableConfirmation)
-        policy.revoke()
-        #expect(!policy.hasReusableConfirmation)
-        policy.select(session: Self.otherUser, suggestion: other, evidence: Self.evidence())
-        #expect(!policy.hasReusableConfirmation)
+        let session = try #require(authority.sessionToken)
+        policy.select(session: session, suggestion: first, evidence: Self.evidence())
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let pending = try Self.request(alias, authority)
+        let firstToken = try #require(policy.selectionToken(for: session))
+        #expect(policy.revoke(firstToken))
+        #expect(!Self.canReuse(alias, authority))
+        #expect(!alias.confirm(pending))
+        #expect(alias.confirm(try Self.request(policy, authority)))
+        let replaced = try Self.request(alias, authority)
+        policy.select(session: session, suggestion: first, evidence: Self.evidence())
+        #expect(!alias.confirm(replaced))
+        #expect(!alias.revoke(firstToken))
+        #expect(Self.canReuse(alias, authority))
+        let priorAccountToken = try #require(alias.selectionToken(for: session))
+
+        authority.activate(account: Self.otherUser, sessionID: 2)
+        let otherSession = try #require(authority.sessionToken)
+        #expect(!Self.canReuse(alias, authority))
+        #expect(!alias.select(session: otherSession, suggestion: first, evidence: Self.evidence()))
+        #expect(alias.select(session: otherSession, suggestion: other, evidence: Self.evidence()))
+        #expect(!Self.canReuse(alias, authority))
+        #expect(alias.confirm(try Self.request(alias, authority)))
+        let otherPending = try Self.request(alias, authority)
+        #expect(!alias.revoke(priorAccountToken))
+        #expect(!alias.hasReusableConfirmation(for: priorAccountToken))
+        #expect(alias.requestConfirmation(for: priorAccountToken) == nil)
+        #expect(Self.canReuse(alias, authority))
+        #expect(policy.confirm(otherPending))
+        #expect(alias.revoke(try #require(alias.selectionToken(for: otherSession))))
+        #expect(!Self.canReuse(policy, authority))
+
+        authority.activate(account: Self.account, sessionID: 3)
+        policy.select(session: try #require(authority.sessionToken), suggestion: first, evidence: Self.evidence())
+        #expect(Self.canReuse(policy, authority))
+        authority.activate(account: Self.otherConnection, sessionID: 4)
+        #expect(
+            !policy.select(
+                session: try #require(authority.sessionToken), suggestion: first, evidence: Self.evidence()))
+    }
+
+    @Test func authorityExhaustionAndDeallocationFailClosed() throws {
+        let authority = EPUBPairingSessionAuthority(initialGeneration: UInt64.max - 1)
+        authority.activate(account: Self.account, sessionID: 1)
+        let policy = authority.pairing
+        let suggestion = EPUBPairSuggestion(pair: Self.pair())
+        let session = try #require(authority.sessionToken)
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        let request = try Self.request(policy, authority)
+        authority.invalidate()
+        authority.activate(account: Self.account, sessionID: 1)
+        #expect(!policy.confirm(request))
+        #expect(!policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+
+        var shortLived: EPUBPairingSessionAuthority? = Self.authority()
+        let orphan = try #require(shortLived?.pairing)
+        let orphanSession = try #require(shortLived?.sessionToken)
+        #expect(orphan.select(session: orphanSession, suggestion: suggestion, evidence: Self.evidence()))
+        let orphanSelection = try #require(orphan.selectionToken(for: orphanSession))
+        let orphanRequest = try Self.request(orphan, try #require(shortLived))
+        shortLived = nil
+        #expect(!orphan.confirm(orphanRequest))
+        #expect(!orphan.hasReusableConfirmation(for: orphanSelection))
+        #expect(!orphan.select(session: orphanSession, suggestion: suggestion, evidence: Self.evidence()))
+    }
+
+    @Test func canonicallyEquivalentOpaqueValuesStayDistinctIncludingHashKeys() throws {
+        let composed = "\u{00e9}"
+        let decomposed = "e\u{0301}"
+        #expect(composed == decomposed)
+        #expect(!composed.utf8.elementsEqual(decomposed.utf8))
+        let composedAccount = SessionIdentity(connectionID: Self.account.connectionID, userID: composed)
+        let decomposedAccount = SessionIdentity(connectionID: Self.account.connectionID, userID: decomposed)
+        let composedItem = EPUBPairIdentity.Item(libraryID: composed, itemID: composed)!
+        let decomposedLibrary = EPUBPairIdentity.Item(libraryID: decomposed, itemID: composed)!
+        let decomposedItem = EPUBPairIdentity.Item(libraryID: composed, itemID: decomposed)!
+        #expect(Set([composedItem, decomposedLibrary, decomposedItem]).count == 3)
+        let base = Self.pair(account: composedAccount, ebookItem: composedItem, ebook: composed, audio: [composed])
+        let same = Self.pair(account: composedAccount, ebookItem: composedItem, ebook: composed, audio: [composed])
+        let variants = [
+            Self.pair(account: decomposedAccount, ebookItem: composedItem, ebook: composed, audio: [composed]),
+            Self.pair(account: composedAccount, ebookItem: decomposedLibrary, ebook: composed, audio: [composed]),
+            Self.pair(account: composedAccount, ebookItem: composedItem, ebook: decomposed, audio: [composed]),
+            Self.pair(account: composedAccount, ebookItem: composedItem, ebook: composed, audio: [decomposed]),
+            Self.pair(
+                account: composedAccount, ebookItem: composedItem, ebook: composed, audioItem: decomposedItem,
+                audio: [composed]),
+        ]
+        #expect(base == same)
+        #expect(base.hashValue == same.hashValue)
+        #expect(Set(variants + [base, same]).count == variants.count + 1)
+        var keyed = [base: "original"]
+        for (index, variant) in variants.enumerated() { keyed[variant] = "\(index)" }
+        #expect(keyed[same] == "original")
+
+        let revision = EPUBPairRevisions(ebook: composed, audio: [composed], arrangement: composed)!
+        let revisionSame = EPUBPairRevisions(ebook: composed, audio: [composed], arrangement: composed)!
+        let revisionVariants = [
+            EPUBPairRevisions(ebook: decomposed, audio: [composed], arrangement: composed)!,
+            EPUBPairRevisions(ebook: composed, audio: [decomposed], arrangement: composed)!,
+            EPUBPairRevisions(ebook: composed, audio: [composed], arrangement: decomposed)!,
+        ]
+        #expect(revision == revisionSame)
+        #expect(revision.hashValue == revisionSame.hashValue)
+        #expect(Set(revisionVariants + [revision, revisionSame]).count == 4)
+
+        let authority = Self.authority(composedAccount)
+        let policy = authority.pairing
+        let suggestion = EPUBPairSuggestion(pair: base)
+        let session = try #require(authority.sessionToken)
+        for changed in revisionVariants {
+            policy.select(session: session, suggestion: suggestion, evidence: .verified(revision))
+            #expect(policy.confirm(try Self.request(policy, authority)))
+            policy.select(session: session, suggestion: suggestion, evidence: .verified(changed))
+            #expect(!Self.canReuse(policy, authority))
+        }
+        authority.activate(account: decomposedAccount, sessionID: 1)
+        #expect(
+            !policy.select(
+                session: try #require(authority.sessionToken), suggestion: suggestion, evidence: .verified(revision)))
     }
 }
