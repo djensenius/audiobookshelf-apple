@@ -129,7 +129,7 @@ actor ConnectionCredentials: TokenProvider {
     private let queue = DispatchSerialQueue(label: "org.davidjensenius.Audiobookshelf.credentials")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private let vault: CredentialVault
-    private let transcriptWriterAuthority = TranscriptWriterAuthority()
+    private let transcriptWriterAuthority: TranscriptWriterRegistry.Registration
     /// Runs after a rejected refresh token ended the session, before ``APIClient`` throws
     /// `sessionExpired`, with the ``generation`` that ended it, and whether the Keychain delete
     /// failed, which leaves the rejected tokens stored.
@@ -166,6 +166,7 @@ actor ConnectionCredentials: TokenProvider {
     ) {
         self.connectionID = connectionID
         self.vault = vault
+        self.transcriptWriterAuthority = TranscriptWriterRegistry.shared.register(connectionID)
         self.onExpire = onExpire
     }
 
@@ -187,7 +188,7 @@ actor ConnectionCredentials: TokenProvider {
     }
 
     /// Fail closed if the identity could not be read or its migration could not be persisted.
-    func transcriptWriterCapability() -> TranscriptWriterAuthority.Capability? {
+    func transcriptWriterCapability() -> TranscriptWriterRegistry.Capability? {
         guard let identified = try? loadIdentifiedSession(), identified.session != nil,
             identified.sessionInstanceID != nil
         else { return nil }
@@ -218,7 +219,7 @@ actor ConnectionCredentials: TokenProvider {
         let identity = UUID()
         try vault.setCredentials(
             session: new, customHeaders: headers, sessionInstanceID: identity, for: connectionID)
-        transcriptWriterAuthority.retire()
+        transcriptWriterAuthority.didSignIn()
         session = new
         sessionInitialTokens = new.tokens
         sessionInstanceID = identity
@@ -260,6 +261,7 @@ actor ConnectionCredentials: TokenProvider {
         let loaded = (try? load()) ?? (session, customHeaders)
         try vault.removeAll(for: connectionID)
         transcriptWriterAuthority.retire()
+        transcriptWriterAuthority.didWrite()
         session = nil
         sessionInitialTokens = nil
         sessionInstanceID = nil
@@ -410,7 +412,9 @@ actor ConnectionCredentials: TokenProvider {
         generation += 1
         sessionOperation = 0
         needsWrite = true
-        return writeIfNeeded()
+        let error = writeIfNeeded()
+        if error != nil { transcriptWriterAuthority.failedClear() }
+        return error
     }
 
     private func readIfNeeded() throws(KeychainError) {
@@ -437,6 +441,7 @@ actor ConnectionCredentials: TokenProvider {
             try readIfNeeded()
             try vault.setCredentials(
                 session: session, customHeaders: customHeaders, sessionInstanceID: sessionInstanceID, for: connectionID)
+            transcriptWriterAuthority.didWrite()
             persistedSessionInstanceID = sessionInstanceID
             needsWrite = false
             return nil
