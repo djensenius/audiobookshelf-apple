@@ -26,7 +26,7 @@ struct MainTabView<Root: View>: View {
     }
 
     var body: some View {
-        TabView(selection: $router.selectedTab) {
+        TabView(selection: Binding(get: { router.selectedTab }, set: { router.selectFromTabControl($0) })) {
             tab(.home)
             tab(.library)
             // The sidebar's Browse section. The compact tab bar reaches these through the Library

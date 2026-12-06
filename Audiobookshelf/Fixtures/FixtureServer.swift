@@ -193,6 +193,21 @@
             if method == "POST", path == "/logout" || isSessionReport(path) {
                 return Reply(status: 200, contentType: "application/json", body: Data(#"{}"#.utf8))
             }
+            // A narrow opt-in search reply for the tab-switch journey, until the shared search
+            // fixtures are available. Reuse the expanded item, rather than inventing another.
+            if ProcessInfo.processInfo.arguments.contains("-ABSTabSearchFixture"), method == "GET",
+                path == "/api/libraries/\(SampleLibrary.libraryID)/search",
+                let url = bundle.url(forResource: "fixture-item-li_pride", withExtension: "json"),
+                let item = try? Data(contentsOf: url)
+            {
+                let term = query.first(where: { $0.name == "q" })?.value?.lowercased() ?? ""
+                let matches = !term.isEmpty && "pride and prejudice".contains(term)
+                let body =
+                    matches
+                    ? Data(#"{"book":[{"libraryItem":"#.utf8) + item + Data("}]}".utf8)
+                    : Data(#"{"book":[]}"#.utf8)
+                return Reply(status: 200, contentType: "application/json", body: body)
+            }
             guard let resource = resource(method: method, path: path, query: query, bundle: bundle),
                 let url = bundle.url(forResource: resource.name, withExtension: resource.ext),
                 var body = try? Data(contentsOf: url)

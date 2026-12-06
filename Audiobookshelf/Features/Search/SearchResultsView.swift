@@ -73,6 +73,7 @@ struct SearchResultRowView: View {
         .itemHover()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: SearchPresentation.accessibilityLabel(of: row, in: kind, locale: locale)))
+        .accessibilityIdentifier("search.result.\(kind.rawValue).\(row.id)")
         .accessibilityHint(Text(verbatim: L10n.string("SharedOpenDetailsHint")))
         .accessibilityAddTraits(.isButton)
     }

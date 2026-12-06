@@ -47,14 +47,21 @@ public enum GoCommand: Hashable, CaseIterable, Sendable {
 }
 
 extension Router {
-    /// Selects `tab` for the Go menu, keeping its path, as the sidebar and tab bar do. Like
-    /// ``open(_:)``, it dismisses the full player, which would cover the tab.
+    /// Selects `tab` for the Go menu. Like ``open(_:)``, it dismisses the full player,
+    /// which would cover the tab.
     ///
     /// Only the tabs every library has can be selected this way. A section is ignored: compact width
     /// has no section tabs (``normalize(isCompact:)``), and the library may not have it.
     public func select(tab: AppTab) {
         guard !tab.isSection else { return }
         isFullPlayerPresented = false
+        selectFromTabControl(tab)
+    }
+
+    /// A selection made by the tab control or Go menu, not by restoration or deep links.
+    /// Switching to Search starts at its root; other tabs retain their paths.
+    public func selectFromTabControl(_ tab: AppTab) {
+        if tab == .search, selectedTab != .search { self[path: .search] = [] }
         selectedTab = tab
     }
 

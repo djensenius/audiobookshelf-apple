@@ -81,6 +81,52 @@ private func routerInBookLibrary() -> Router {
         #expect(router.libraryID == "books")
     }
 
+    @Test func selectingSearchFromAnotherTabClearsOnlySearch() {
+        let router = routerInBookLibrary()
+        router[path: .home] = [.item(id: "li_1")]
+        router[path: .search] = [.item(id: "li_1")]
+        router[path: .library] = [.item(id: "li_2")]
+
+        router.selectFromTabControl(.search)
+        #expect(router.selectedTab == .search)
+        #expect(router[path: .search].isEmpty)
+        #expect(router[path: .home] == [.item(id: "li_1")])
+        #expect(router[path: .library] == [.item(id: "li_2")])
+
+        router[path: .search] = [.item(id: "li_1")]
+        router.selectFromTabControl(.search)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        GoCommand.search.perform(in: router)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        router.selectFromTabControl(.home)
+        #expect(router[path: .home] == [.item(id: "li_1")])
+        #expect(router[path: .search] == [.item(id: "li_1")])
+
+        GoCommand.search.perform(in: router)
+        #expect(router.selectedTab == .search)
+        #expect(router[path: .search].isEmpty)
+        #expect(router[path: .home] == [.item(id: "li_1")])
+    }
+
+    @Test func programmaticSelectionAndRestorationKeepSearchDetail() {
+        let router = routerInBookLibrary()
+        router[path: .search] = [.item(id: "li_1")]
+        router.selectedTab = .search
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        let snapshot = router.snapshot
+        router.selectedTab = .home
+        router.snapshot = snapshot
+        #expect(router.selectedTab == .search)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        router.open(DeepLink(.item(id: "li_2", episodeID: nil)))
+        #expect(router.selectedTab == .library)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        router.open(DeepLink(.search(query: "pride")))
+        #expect(router.selectedTab == .search)
+        #expect(router[path: .search].isEmpty)
+        #expect(router.pendingSearchQuery == "pride")
+    }
+
     @Test func libraryCommandKeepsTheCompactSection() {
         let router = routerInBookLibrary()
         router.selectedTab = .series
