@@ -53,6 +53,59 @@ import Testing
         #expect(transcript.cue(at: 95)?.segment == next)
     }
 
+    @Test func fractionalTrackBoundaryDoesNotCreateAnOverlap() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 0.3, duration: 1),
+                AudioTrack(startOffset: 0.9, duration: 1),
+            ], chapters: [])
+        let first = Segment(sourceIndex: 0, start: 0, end: 1, text: "first")
+        let second = Segment(sourceIndex: 1, start: 0, end: 0.1, text: "second")
+        let transcript = try TimedTranscript(segments: [first, second], timeline: timeline)
+        #expect(transcript.cues[0].end == timeline.tracks[0].playbackEnd)
+        #expect(transcript.cue(at: 0.9.nextDown)?.segment == first)
+        #expect(transcript.cue(at: 0.9)?.segment == second)
+    }
+
+    @Test func fractionalEndUsesExactBoundaryForClippedAndNearBoundarySegments() throws {
+        for start in [0.2, 0.3] {
+            let timeline = PlaybackTimeline(
+                tracks: [
+                    AudioTrack(startOffset: start, duration: 1),
+                    AudioTrack(startOffset: 0.9, duration: 1),
+                ], chapters: [])
+            let track = timeline.tracks[0]
+            for end in [track.playbackDuration, track.playbackDuration.nextUp, Double.greatestFiniteMagnitude] {
+                let transcript = try TimedTranscript(
+                    segments: [Segment(sourceIndex: 0, start: 0, end: end, text: "first")], timeline: timeline)
+                #expect(transcript.cues[0].end == track.playbackEnd)
+                #expect(transcript.cue(at: track.playbackEnd.nextDown) != nil)
+                #expect(transcript.cue(at: track.playbackEnd) == nil)
+            }
+            let near = try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 0, end: track.playbackDuration.nextDown, text: "near")],
+                timeline: timeline)
+            #expect(near.cues[0].end <= track.playbackEnd)
+        }
+    }
+
+    @Test func rejectsUnrepresentableGlobalIntervals() {
+        let collapsed = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 1e16, duration: 4)], chapters: [])
+        #expect(throws: TimedTranscript.IndexError.invalidRange) {
+            try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 0.1, end: 0.2, text: "collapsed")],
+                timeline: collapsed)
+        }
+        let overflow = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 1e308, duration: 1e308)], chapters: [])
+        #expect(throws: TimedTranscript.IndexError.invalidRange) {
+            try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 0, end: 1e308, text: "overflow")],
+                timeline: overflow)
+        }
+    }
+
     @Test func rejectsInvalidAndOverlappingSegments() throws {
         let timeline = TimelineFixture.m4b.timeline
         let valid = Segment(sourceIndex: 0, start: 1, end: 2, text: "valid")

@@ -6,7 +6,10 @@
 ///
 /// Segments are half-open intervals in seconds. Only the portion of a segment on a playable track
 /// is indexed; skipped tracks and portions beyond a track's playback end are omitted. Text is
-/// preserved even when its interval is clipped. No interpolation or alignment accuracy is implied.
+/// preserved even when its interval is clipped and may include unplayed words. Consumers should
+/// compare the segment's local end with the corresponding track's playback duration and omit
+/// clipped text or clearly indicate that its timing is partial; do not imply every word was played.
+/// No interpolation or alignment accuracy is implied.
 public struct TimedTranscript: Sendable {
     public struct Segment: Sendable, Equatable {
         public let sourceIndex: Int
@@ -50,7 +53,10 @@ public struct TimedTranscript: Sendable {
             else { throw IndexError.invalidRange }
             guard track.isPlayable, segment.start < track.playbackDuration else { continue }
             let start = track.start + segment.start
-            let end = track.start + min(segment.end, track.playbackDuration)
+            // Subtracting and adding the start can round either side of the exact playback end.
+            let end =
+                segment.end >= track.playbackDuration
+                ? track.playbackEnd : min(track.playbackEnd, track.start + segment.end)
             guard start.isFinite, end.isFinite, end > start else { throw IndexError.invalidRange }
             result.append(Cue(segment: segment, start: start, end: end))
         }
