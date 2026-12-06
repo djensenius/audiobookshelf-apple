@@ -7,9 +7,13 @@
 /// Segments are half-open intervals in seconds. Only the portion of a segment on a playable track
 /// is indexed; skipped tracks and portions beyond a track's playback end are omitted. Text is
 /// preserved even when its interval is clipped and may include unplayed words. Consumers should
-/// compare the segment's local end with the corresponding track's playback duration and omit
-/// clipped text or clearly indicate that its timing is partial; do not imply every word was played.
-/// No interpolation or alignment accuracy is implied.
+/// omit text whose timing has been clipped or clearly indicate that its timing is partial; do not
+/// imply every word was played. No interpolation or alignment accuracy is implied.
+///
+/// Translation rounds each endpoint inward when the exact sum of the binary floating-point inputs
+/// is not representable. It rejects intervals with no positive representable range; it never
+/// extends a segment to cover extra audio. Consumers must account for this rounding as well as
+/// clipping when presenting text.
 public struct TimedTranscript: Sendable {
     public struct Segment: Sendable, Equatable {
         public let sourceIndex: Int
@@ -41,8 +45,8 @@ public struct TimedTranscript: Sendable {
 
     public let cues: [Cue]
 
-    /// Rejects invalid intervals and ambiguous overlapping playable segments rather than silently
-    /// choosing a text. Callers must resolve overlapping recognition results before indexing.
+    /// Rejects invalid or unrepresentable intervals and ambiguous overlapping playable segments
+    /// rather than silently choosing a text. Callers must resolve overlaps before indexing.
     public init(segments: [Segment], timeline: PlaybackTimeline) throws {
         let tracks = Dictionary(uniqueKeysWithValues: timeline.tracks.map { ($0.sourceIndex, $0) })
         var result: [Cue] = []
@@ -52,11 +56,21 @@ public struct TimedTranscript: Sendable {
             guard segment.start.isFinite, segment.end.isFinite, segment.start >= 0, segment.end > segment.start
             else { throw IndexError.invalidRange }
             guard track.isPlayable, segment.start < track.playbackDuration else { continue }
-            let start = track.start + segment.start
-            // Subtracting and adding the start can round either side of the exact playback end.
-            let end =
-                segment.end >= track.playbackDuration
-                ? track.playbackEnd : min(track.playbackEnd, track.start + segment.end)
+            let startSum = Self.exactSum(track.start, segment.start)
+            guard startSum.value.isFinite else { throw IndexError.invalidRange }
+            let start = startSum.error > 0 ? startSum.value.nextUp : startSum.value
+            let endSum = Self.exactSum(track.start, segment.end)
+            let end: Double
+            if !endSum.value.isFinite {
+                // Both inputs are nonnegative; overflow lies beyond any finite playback end.
+                end = track.playbackEnd
+            } else if endSum.value > track.playbackEnd
+                || (endSum.value == track.playbackEnd && endSum.error >= 0)
+            {
+                end = track.playbackEnd
+            } else {
+                end = endSum.error < 0 ? endSum.value.nextDown : endSum.value
+            }
             guard start.isFinite, end.isFinite, end > start else { throw IndexError.invalidRange }
             result.append(Cue(segment: segment, start: start, end: end))
         }
@@ -65,6 +79,15 @@ public struct TimedTranscript: Sendable {
             throw IndexError.overlappingSegments
         }
         self.cues = result
+    }
+
+    /// TwoSum: for a finite sum, `value + error` is the exact sum of the two Double inputs.
+    private static func exactSum(_ lhs: Double, _ rhs: Double) -> (value: Double, error: Double) {
+        let value = lhs + rhs
+        guard value.isFinite else { return (value, 0) }
+        let virtualRHS = value - lhs
+        let error = (lhs - (value - virtualRHS)) + (rhs - virtualRHS)
+        return (value, error)
     }
 
     /// Finds the cue containing a normalized global playback time, without snapping across gaps.

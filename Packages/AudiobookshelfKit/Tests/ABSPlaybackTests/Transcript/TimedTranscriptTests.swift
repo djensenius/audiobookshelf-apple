@@ -75,7 +75,7 @@ import Testing
                     AudioTrack(startOffset: 0.9, duration: 1),
                 ], chapters: [])
             let track = timeline.tracks[0]
-            for end in [track.playbackDuration, track.playbackDuration.nextUp, Double.greatestFiniteMagnitude] {
+            for end in [track.playbackDuration.nextUp, Double.greatestFiniteMagnitude] {
                 let transcript = try TimedTranscript(
                     segments: [Segment(sourceIndex: 0, start: 0, end: end, text: "first")], timeline: timeline)
                 #expect(transcript.cues[0].end == track.playbackEnd)
@@ -86,6 +86,11 @@ import Testing
                 segments: [Segment(sourceIndex: 0, start: 0, end: track.playbackDuration.nextDown, text: "near")],
                 timeline: timeline)
             #expect(near.cues[0].end <= track.playbackEnd)
+            // The rounded playbackDuration itself can be shorter than the exact track interval.
+            let equal = try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 0, end: track.playbackDuration, text: "equal")],
+                timeline: timeline)
+            #expect(equal.cues[0].end == (start == 0.2 ? 0.9.nextDown : 0.9))
         }
     }
 
@@ -104,6 +109,48 @@ import Testing
                 segments: [Segment(sourceIndex: 0, start: 0, end: 1e308, text: "overflow")],
                 timeline: overflow)
         }
+    }
+
+    @Test func rejectsIntervalsThatWouldExpandAtLargeOffsets() {
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 1e16, duration: 10)], chapters: [])
+        #expect(throws: TimedTranscript.IndexError.invalidRange) {
+            try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 1, end: 3, text: "not representable")],
+                timeline: timeline)
+        }
+    }
+
+    @Test func roundsRepresentableIntervalsInwardAndSeeksWithinLocalRange() throws {
+        let large = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 1e16, duration: 10)], chapters: [])
+        let wide = Segment(sourceIndex: 0, start: 1, end: 5, text: "wide")
+        let largeTranscript = try TimedTranscript(segments: [wide], timeline: large)
+        let largeCue = try #require(largeTranscript.cues.first)
+        #expect(largeCue.start == 1e16 + 2)
+        #expect(largeCue.end == 1e16 + 4)
+        #expect(try #require(large.position(at: largeCue.start)).offset >= wide.start)
+        #expect(largeCue.end - large.tracks[0].start <= wide.end)
+        #expect(largeTranscript.cue(at: 1e16) == nil)
+        #expect(largeTranscript.cue(at: largeCue.start)?.segment == wide)
+        #expect(largeTranscript.cue(at: largeCue.end) == nil)
+
+        let fractional = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 0.3, duration: 2)], chapters: [])
+        let segment = Segment(sourceIndex: 0, start: 0.6, end: 0.7, text: "fractional")
+        let transcript = try TimedTranscript(segments: [segment], timeline: fractional)
+        let cue = try #require(transcript.cues.first)
+        #expect(cue.start == 0.9)
+        #expect(cue.end == 1.0.nextDown)
+        #expect(try #require(fractional.position(at: cue.start)).offset >= segment.start)
+        #expect(transcript.cue(at: cue.start)?.segment == segment)
+        #expect(transcript.cue(at: cue.end) == nil)
+
+        let ordinary = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0.1, end: 0.6, text: "ordinary")],
+            timeline: fractional)
+        #expect(ordinary.cues[0].start == 0.4)
+        #expect(ordinary.cues[0].end == 0.9.nextDown)
     }
 
     @Test func rejectsInvalidAndOverlappingSegments() throws {
