@@ -216,9 +216,14 @@ public final class EPUBPairing {
         let session: EPUBPairingSessionAuthority.Session
     }
 
+    private enum RevocationTarget {
+        case selection(SelectionToken)
+        case pendingSelection(SelectionIntent)
+    }
+
     private struct PendingRevocation {
         let intent: RevocationIntent
-        let selectionToken: SelectionToken
+        let target: RevocationTarget
     }
 
     private weak var authority: EPUBPairingSessionAuthority?
@@ -242,6 +247,15 @@ public final class EPUBPairing {
             sameAccount(current.account, selection.pair.account)
         else { return nil }
         return selection
+    }
+
+    private var currentPendingSelection: PendingSelection? {
+        guard let pendingSelection, let current = authority?.current,
+            current.token == pendingSelection.session.token,
+            sameAccount(current.account, pendingSelection.session.account),
+            sameAccount(current.account, pendingSelection.pair.account)
+        else { return nil }
+        return pendingSelection
     }
 
     /// Begins the action's selection synchronously, before fetching or computing evidence. It
@@ -274,15 +288,13 @@ public final class EPUBPairing {
     /// result changes nothing, including another intent, selection, confirmation or question.
     @discardableResult
     public func applyEvidence(_ intent: SelectionIntent, evidence: EPUBPairRevisionEvidence) -> Bool {
-        guard let pendingSelection, pendingSelection.intent == intent, let current = authority?.current,
-            current.token == pendingSelection.session.token,
-            sameAccount(current.account, pendingSelection.session.account),
-            sameAccount(current.account, pendingSelection.pair.account)
+        guard let pendingSelection = currentPendingSelection, pendingSelection.intent == intent
         else { return false }
         self.pendingSelection = nil
+        pendingRevocation = nil
         let pair = pendingSelection.pair
         selection = Selection(
-            pair: pair, evidence: evidence, session: current, token: SelectionToken(id: UUID()))
+            pair: pair, evidence: evidence, session: pendingSelection.session, token: SelectionToken(id: UUID()))
         if let previous = confirmations[pair], evidence.revisions(for: pair) != previous {
             confirmations.removeValue(forKey: pair)
         }
@@ -347,17 +359,35 @@ public final class EPUBPairing {
             pair: selection.pair, evidence: selection.evidence, session: selection.session,
             token: newToken)
         let intent = RevocationIntent(id: UUID())
-        pendingRevocation = PendingRevocation(intent: intent, selectionToken: newToken)
+        pendingRevocation = PendingRevocation(intent: intent, target: .selection(newToken))
+        return intent
+    }
+
+    /// Begin synchronously at the authoritative revoke action for the pair captured by a
+    /// still-current pending selection. Revocation is immediate; evidence may still arrive, but
+    /// cannot reuse the revoked confirmation. A stale selection intent changes nothing.
+    @discardableResult
+    public func beginRevocation(for selectionIntent: SelectionIntent) -> RevocationIntent? {
+        guard let pendingSelection = currentPendingSelection, pendingSelection.intent == selectionIntent
+        else { return nil }
+        confirmations.removeValue(forKey: pendingSelection.pair)
+        let intent = RevocationIntent(id: UUID())
+        pendingRevocation = PendingRevocation(intent: intent, target: .pendingSelection(selectionIntent))
         return intent
     }
 
     /// Acknowledges an unsuperseded revocation once. It performs no persistence or other I/O.
-    /// A newer confirmation, revocation, selection or session makes a delayed completion a no-op.
+    /// Evidence arrival or a newer confirmation, revocation, selection or session makes a
+    /// delayed completion a no-op.
     @discardableResult
     public func completeRevocation(_ intent: RevocationIntent) -> Bool {
-        guard let pendingRevocation, pendingRevocation.intent == intent,
-            let selection = currentSelection, selection.token == pendingRevocation.selectionToken
-        else { return false }
+        guard let pendingRevocation, pendingRevocation.intent == intent else { return false }
+        switch pendingRevocation.target {
+        case .selection(let token):
+            guard currentSelection?.token == token else { return false }
+        case .pendingSelection(let selectionIntent):
+            guard currentPendingSelection?.intent == selectionIntent else { return false }
+        }
         self.pendingRevocation = nil
         return true
     }

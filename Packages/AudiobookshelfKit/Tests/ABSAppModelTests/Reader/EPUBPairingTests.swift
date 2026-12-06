@@ -321,6 +321,104 @@ import Testing
         #expect(Self.canReuse(alias, authority))
     }
 
+    @Test func revocationDuringEvidenceRefreshPreventsReuseButPreservesOtherPairs() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let alias = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let a = EPUBPairSuggestion(pair: Self.pair())
+        let b = EPUBPairSuggestion(pair: Self.pair(ebook: "other"))
+        #expect(policy.select(session: session, suggestion: b, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        #expect(policy.select(session: session, suggestion: a, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let oldToken = try #require(policy.selectionToken(for: session))
+        let refresh = try #require(policy.beginSelection(session: session, suggestion: a))
+
+        #expect(alias.beginRevocation(for: oldToken) == nil)
+        let revocation = try #require(alias.beginRevocation(for: refresh))
+        #expect(policy.selectionToken(for: session) == nil)
+        #expect(policy.applyEvidence(refresh, evidence: Self.evidence()))
+        #expect(!Self.canReuse(alias, authority))
+        #expect(alias.beginRevocation(for: refresh) == nil)
+        let question = try Self.request(policy, authority)
+        #expect(!alias.completeRevocation(revocation))
+        #expect(policy.confirm(question))
+        #expect(!alias.completeRevocation(revocation))
+        #expect(Self.canReuse(alias, authority))
+
+        #expect(policy.select(session: session, suggestion: b, evidence: Self.evidence()))
+        #expect(Self.canReuse(alias, authority))
+    }
+
+    @Test func pendingRevocationCanCompleteBeforeEvidenceWithoutRevivingConfirmation() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let alias = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let suggestion = EPUBPairSuggestion(pair: Self.pair())
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let refresh = try #require(policy.beginSelection(session: session, suggestion: suggestion))
+        let revocation = try #require(policy.beginRevocation(for: refresh))
+        #expect(alias.completeRevocation(revocation))
+        #expect(!policy.completeRevocation(revocation))
+        #expect(alias.applyEvidence(refresh, evidence: Self.evidence()))
+        #expect(!Self.canReuse(policy, authority))
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        #expect(!Self.canReuse(alias, authority))
+    }
+
+    @Test func pendingRevocationRejectsStaleIntentsSessionsAndUnrelatedPairs() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let alias = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let a = EPUBPairSuggestion(pair: Self.pair())
+        let b = EPUBPairSuggestion(pair: Self.pair(ebook: "other"))
+        #expect(policy.select(session: session, suggestion: a, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        #expect(policy.select(session: session, suggestion: b, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let staleA = try #require(policy.beginSelection(session: session, suggestion: a))
+        let currentB = try #require(alias.beginSelection(session: session, suggestion: b))
+        #expect(policy.beginRevocation(for: staleA) == nil)
+        let revocationB = try #require(alias.beginRevocation(for: currentB))
+        #expect(policy.beginRevocation(for: staleA) == nil)
+        #expect(policy.completeRevocation(revocationB))
+        #expect(policy.applyEvidence(currentB, evidence: Self.evidence()))
+        #expect(!Self.canReuse(alias, authority))
+        #expect(policy.select(session: session, suggestion: a, evidence: Self.evidence()))
+        #expect(Self.canReuse(alias, authority))
+
+        let oldSessionIntent = try #require(policy.beginSelection(session: session, suggestion: a))
+        authority.invalidate()
+        #expect(alias.beginRevocation(for: oldSessionIntent) == nil)
+        authority.activate(account: Self.account, sessionID: 1)
+        #expect(alias.beginRevocation(for: oldSessionIntent) == nil)
+        let reentered = try #require(authority.sessionToken)
+        let current = try #require(policy.beginSelection(session: reentered, suggestion: a))
+        let unrelatedAuthority = Self.authority()
+        let unrelatedSession = try #require(unrelatedAuthority.sessionToken)
+        let unrelated = try #require(
+            unrelatedAuthority.pairing.beginSelection(session: unrelatedSession, suggestion: a))
+        #expect(alias.beginRevocation(for: unrelated) == nil)
+        #expect(alias.beginRevocation(for: oldSessionIntent) == nil)
+        #expect(policy.applyEvidence(current, evidence: Self.evidence()))
+        #expect(Self.canReuse(alias, authority))
+
+        let beforeSwitch = try #require(policy.beginSelection(session: reentered, suggestion: a))
+        let beforeSwitchRevocation = try #require(alias.beginRevocation(for: beforeSwitch))
+        authority.activate(account: Self.otherUser, sessionID: 2)
+        let otherSession = try #require(authority.sessionToken)
+        let other = EPUBPairSuggestion(pair: Self.pair(account: Self.otherUser))
+        let otherIntent = try #require(policy.beginSelection(session: otherSession, suggestion: other))
+        #expect(!alias.completeRevocation(beforeSwitchRevocation))
+        #expect(policy.beginRevocation(for: beforeSwitch) == nil)
+        #expect(alias.applyEvidence(otherIntent, evidence: Self.evidence()))
+        withExtendedLifetime(unrelatedAuthority) {}
+    }
+
     @Test func revocationIntentsAreSupersededBySelectionRevocationAndSessionChanges() throws {
         let authority = Self.authority()
         let policy = authority.pairing
