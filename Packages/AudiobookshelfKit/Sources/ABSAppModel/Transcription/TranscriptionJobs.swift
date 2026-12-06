@@ -60,15 +60,59 @@ public enum TranscriptionJobStart: Sendable, Equatable {
     case stale
 }
 
+/// A one-way authorization for one exact lifecycle session. Revocation is synchronous and
+/// permanent; a new session, even of the same account, needs a different authority.
+@MainActor
+public final class TranscriptionSessionAuthority {
+    public let identity: SessionIdentity
+    public let sessionID: UInt64
+    public private(set) var isRevoked = false
+    private var onRevoke: (@MainActor () -> Void)?
+
+    public init(identity: SessionIdentity, sessionID: UInt64) {
+        self.identity = identity
+        self.sessionID = sessionID
+    }
+
+    public func revoke() {
+        guard !isRevoked else { return }
+        isRevoked = true
+        let notify = onRevoke
+        onRevoke = nil
+        notify?()
+    }
+
+    fileprivate func attach(_ notify: @escaping @MainActor () -> Void) -> Bool {
+        guard !isRevoked, onRevoke == nil else { return false }
+        onRevoke = notify
+        return true
+    }
+
+    fileprivate func detach() { onRevoke = nil }
+}
+
 /// One app-owned coordinator holds at most one live engine call and ten waiting jobs.
 /// Its owner must retain one coordinator across views and sessions. This unwired foundation
 /// does not guarantee execution while backgrounded or after process termination.
 ///
-/// The caller supplies current-source authorization. It must be synchronous and must not
-/// reenter this coordinator or do I/O. It is checked at admission, before a queued job starts,
-/// on updates, and before completion is published. Update that authority and call
+/// The caller must supply an authority bound to the exact account-source session at lifecycle
+/// session creation, before any suspension. Its producer must synchronously revoke it when
+/// that account session expires, leaves, or is replaced, even if the same identity returns
+/// before lifecycle observation. It must also revoke before a sign-out, switch or removal
+/// flush begins. Never recreate an authority for an existing lifecycle session.
+/// `sessionWillEnd` and instantaneous phase/identity checks alone cannot provide this guarantee.
+/// No production producer exists yet: do not integrate this coordinator until one does.
+///
+/// The caller also supplies current-session readiness and current-source authorization. The
+/// former must require the matching lifecycle ready session and the live account source active
+/// for that identity; ``SessionLifecycle/isReady(identity:sessionID:)`` checks both. These
+/// synchronous callbacks must fail closed, not mutate authorization, reenter this coordinator
+/// or do I/O. All three are checked at admission, before engine entry,
+/// on updates, and before completion is published. Update the media authority and call
 /// ``invalidateMedia(identity:sessionID:itemID:episodeID:)`` without an intervening suspension
-/// when a source is replaced or removed, and end the session on sign-out.
+/// when a source is replaced or removed. Readiness may temporarily reject work while restoring;
+/// a completion rejected then is discarded, not deferred.
+/// Revocation immediately retires the session and requests cancellation of its worker.
 /// Cancellation suppresses publication immediately but does not free the live slot until
 /// the engine actually returns, even if it ignores cancellation.
 ///
@@ -91,14 +135,17 @@ public final class TranscriptionJobs: SessionParticipant {
     public private(set) var isWorkerBusy = false
 
     @ObservationIgnored private let engine: any TranscriptionJobEngine
+    @ObservationIgnored private let sessionAuthority: @MainActor (SessionContext) -> TranscriptionSessionAuthority?
+    @ObservationIgnored private let isSessionReady: @MainActor (TranscriptionJob) -> Bool
     @ObservationIgnored private let isSourceCurrent: @MainActor (TranscriptionJob) -> Bool
     @ObservationIgnored private let publish: @MainActor (TranscriptionJob, UUID) -> Void
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var worker: Worker?
 
-    private struct Session: Equatable {
+    private struct Session {
         let identity: SessionIdentity
         let id: UInt64
+        let authority: TranscriptionSessionAuthority
     }
 
     private struct Worker {
@@ -110,10 +157,14 @@ public final class TranscriptionJobs: SessionParticipant {
 
     public init(
         engine: any TranscriptionJobEngine,
+        sessionAuthority: @escaping @MainActor (SessionContext) -> TranscriptionSessionAuthority?,
+        isSessionReady: @escaping @MainActor (TranscriptionJob) -> Bool,
         isSourceCurrent: @escaping @MainActor (TranscriptionJob) -> Bool,
         publish: @escaping @MainActor (TranscriptionJob, UUID) -> Void
     ) {
         self.engine = engine
+        self.sessionAuthority = sessionAuthority
+        self.isSessionReady = isSessionReady
         self.isSourceCurrent = isSourceCurrent
         self.publish = publish
     }
@@ -121,7 +172,16 @@ public final class TranscriptionJobs: SessionParticipant {
     /// Replaces the session, even when the identity is the same. No work starts here.
     public func sessionDidStart(_ context: SessionContext) async {
         invalidateSession()
-        session = Session(identity: context.identity, id: context.sessionID)
+        guard let authority = sessionAuthority(context), !authority.isRevoked,
+            authority.identity == context.identity, authority.sessionID == context.sessionID
+        else { return }
+        guard
+            authority.attach({ [weak self, weak authority] in
+                guard let self, let authority, self.session?.authority === authority else { return }
+                self.invalidateSession()
+            })
+        else { return }
+        session = Session(identity: context.identity, id: context.sessionID, authority: authority)
     }
 
     /// Invalidates and requests cancellation before returning, without awaiting the engine.
@@ -160,7 +220,7 @@ public final class TranscriptionJobs: SessionParticipant {
     /// Removes all queued jobs for this item/episode and cancels its active job, regardless
     /// of revision. Calls from a retired session cannot invalidate a newer session.
     public func invalidateMedia(identity: SessionIdentity, sessionID: UInt64, itemID: String, episodeID: String?) {
-        guard session == Session(identity: identity, id: sessionID) else { return }
+        guard session?.identity == identity, session?.id == sessionID else { return }
         func matches(_ job: TranscriptionJob) -> Bool {
             job.source.itemID == itemID && job.source.episodeID == episodeID
         }
@@ -175,6 +235,7 @@ public final class TranscriptionJobs: SessionParticipant {
     }
 
     private func invalidateSession() {
+        session?.authority.detach()
         session = nil
         waiting.removeAll()
         latest = nil
@@ -185,7 +246,10 @@ public final class TranscriptionJobs: SessionParticipant {
     }
 
     private func isCurrent(_ job: TranscriptionJob) -> Bool {
-        session == Session(identity: job.identity, id: job.sessionID) && isSourceCurrent(job)
+        guard let session, session.identity == job.identity, session.id == job.sessionID,
+            !session.authority.isRevoked
+        else { return false }
+        return isSessionReady(job) && isSourceCurrent(job)
     }
 
     private func launch(_ job: TranscriptionJob) {
@@ -197,6 +261,10 @@ public final class TranscriptionJobs: SessionParticipant {
             let result: Result<TranscriptionEngineResult, any Error>
             do {
                 try Task.checkCancellation()
+                guard isCurrent(job) else {
+                    finish(job.id, result: .failure(CancellationError()))
+                    return
+                }
                 result = .success(
                     try await engine.run(job) { [weak self] in
                         await self?.working(job.id)

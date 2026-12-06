@@ -9,6 +9,7 @@ private final class FakeTranscriptionEngine: TranscriptionJobEngine {
         let job: TranscriptionJob
         let working: @Sendable () async -> Void
         var reply: CheckedContinuation<TranscriptionEngineResult, any Error>?
+        var cancelledOnReturn = false
     }
 
     private(set) var calls: [Call] = []
@@ -16,9 +17,12 @@ private final class FakeTranscriptionEngine: TranscriptionJobEngine {
     func run(_ job: TranscriptionJob, working: @escaping @Sendable () async -> Void) async throws
         -> TranscriptionEngineResult
     {
-        try await withCheckedThrowingContinuation { reply in
+        let index = calls.count
+        let result = try await withCheckedThrowingContinuation { reply in
             calls.append(Call(job: job, working: working, reply: reply))
         }
+        calls[index].cancelledOnReturn = Task.isCancelled
+        return result
     }
 
     func complete(_ index: Int, _ result: Result<TranscriptionEngineResult, any Error>) {
@@ -41,12 +45,24 @@ private final class JobHarness {
 
     let engine = FakeTranscriptionEngine()
     var versions: [Media: String] = [:]
+    var authorities: [UInt64: TranscriptionSessionAuthority] = [:]
+    var createAuthorityOnStart = true
+    var readiness: @MainActor (TranscriptionJob) -> Bool = { _ in true }
     var published: [(TranscriptionJob, UUID)] = []
     var onPublish: (@MainActor (TranscriptionJob) -> Void)?
     let previous = UUID()
     var callerResult: UUID
     lazy var jobs = TranscriptionJobs(
         engine: engine,
+        sessionAuthority: { [weak self] context in
+            guard let self else { return nil }
+            if let authority = authorities[context.sessionID] { return authority }
+            guard createAuthorityOnStart else { return nil }
+            let authority = TranscriptionSessionAuthority(identity: context.identity, sessionID: context.sessionID)
+            authorities[context.sessionID] = authority
+            return authority
+        },
+        isSessionReady: { [weak self] job in self?.readiness(job) ?? false },
         isSourceCurrent: { [weak self] job in
             guard let self else { return false }
             let media = Media(item: job.source.itemID, episode: job.source.episodeID)
@@ -91,6 +107,44 @@ private final class JobHarness {
 
     func waitForIdle() async throws {
         try #require(await eventually { !self.jobs.isWorkerBusy })
+    }
+}
+
+/// The first participant simulates a producer binding an authority to the source session.
+/// The real account source/lifecycle has no such producer yet.
+@MainActor
+private final class LifecycleJobHarness {
+    let jobs = JobHarness()
+    let log = CallLog()
+    let source: FakeAccountSource
+    let binder: FakeParticipant
+    let flusher: FakeParticipant
+    let lifecycle: SessionLifecycle
+
+    init() {
+        source = FakeAccountSource(log: log)
+        source.restoredPhase = .active(identityA, isOffline: true)
+        binder = FakeParticipant("binder", log: log)
+        flusher = FakeParticipant("flusher", log: log)
+        lifecycle = SessionLifecycle(source: source, clock: ManualClock())
+        jobs.createAuthorityOnStart = false
+        binder.onStart = { [weak jobs] in
+            guard let jobs, let context = self.binder.context else { return }
+            jobs.authorities[context.sessionID] = TranscriptionSessionAuthority(
+                identity: context.identity, sessionID: context.sessionID)
+        }
+        jobs.readiness = { [lifecycle] job in
+            lifecycle.isReady(identity: job.identity, sessionID: job.sessionID)
+        }
+        lifecycle.register(binder, stage: .connect)
+        lifecycle.register(jobs.jobs, stage: .connect)
+        lifecycle.register(flusher, stage: .progressSource)
+    }
+
+    func started() async throws -> SessionContext {
+        await lifecycle.start()
+        try #require(await eventually { lifecycle.reconciledObservations > 0 })
+        return try #require(binder.context)
     }
 }
 
@@ -338,5 +392,190 @@ struct TranscriptionJobsTests {
         #expect(h.engine.calls[2].job.id == reentrantID)
         h.engine.complete(2, .success(.completed(UUID())))
         try await h.waitForIdle()
+    }
+
+    @Test(arguments: [false, true])
+    func lifecycleFlushWindowRejectsStaleWork(switching: Bool) async throws {
+        let h = LifecycleJobHarness()
+        let flush = Gate()
+        h.flusher.flushGate = flush
+        defer {
+            flush.open()
+            h.jobs.engine.releaseAll()
+        }
+        let context = try await h.started()
+        let first = try h.jobs.start("first", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        _ = try h.jobs.start("queued", sessionID: context.sessionID)
+        let transition = Task { () throws in
+            if switching {
+                try await h.lifecycle.switchAccount(to: identityB.connectionID)
+            } else {
+                await h.lifecycle.signOut()
+            }
+        }
+        try #require(await eventually { h.log.entries.contains("flusher.flush") })
+        #expect(h.lifecycle.gate == (switching ? .switching(from: identityA) : .signingOut(from: identityA)))
+        #expect(
+            h.jobs.jobs.start(identity: identityA, sessionID: context.sessionID, source: h.jobs.source("new")) == .stale
+        )
+        await h.jobs.engine.calls[0].working()
+        #expect(h.jobs.jobs.active?.job.id == first)
+        #expect(h.jobs.jobs.active?.state == .starting)
+        h.jobs.engine.complete(0, .success(.completed(UUID())))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.engine.calls.count == 1)
+        #expect(h.jobs.jobs.waiting.isEmpty)
+        #expect(h.jobs.jobs.latest == nil)
+        #expect(h.jobs.published.isEmpty)
+        #expect(h.jobs.callerResult == h.jobs.previous)
+        flush.open()
+        try await transition.value
+        #expect(h.lifecycle.gate == (switching ? .ready(identityB, isOffline: false) : .connect))
+    }
+
+    @Test func unreconciledExpiryAndSameAccountRoundTripCannotReviveAuthority() async throws {
+        let h = LifecycleJobHarness()
+        defer { h.jobs.engine.releaseAll() }
+        let context = try await h.started()
+        _ = try h.jobs.start("first", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        _ = try h.jobs.start("queued", sessionID: context.sessionID)
+
+        // The fake producer revokes synchronously with expiry, before observation can reconcile.
+        let authority = try #require(h.jobs.authorities[context.sessionID])
+        authority.revoke()
+        h.source.expireUnobserved()
+        #expect(h.jobs.jobs.active == nil)
+        #expect(h.jobs.jobs.waiting.isEmpty)
+        #expect(h.jobs.jobs.isWorkerBusy)
+        #expect(
+            h.jobs.jobs.start(identity: identityA, sessionID: context.sessionID, source: h.jobs.source("new")) == .stale
+        )
+        h.source.publishUnobserved(.active(identityA, isOffline: true))
+        #expect(h.lifecycle.readySession?.sessionID == context.sessionID)
+        #expect(
+            h.jobs.jobs.start(identity: identityA, sessionID: context.sessionID, source: h.jobs.source("new")) == .stale
+        )
+        await h.jobs.engine.calls[0].working()
+        #expect(h.jobs.jobs.active == nil)
+        h.jobs.engine.complete(0, .success(.completed(UUID())))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.engine.calls[0].cancelledOnReturn)
+        #expect(h.jobs.engine.calls.count == 1)
+        #expect(h.jobs.published.isEmpty)
+        #expect(h.jobs.callerResult == h.jobs.previous)
+
+        // Reconcile an actual end and start a fresh session of the same identity.
+        h.source.expire()
+        try #require(await eventually { h.lifecycle.gate == .connect })
+        // FakeParticipant's onStart is one-shot: bind the new authority before the coordinator.
+        h.binder.onStart = { [weak jobs = h.jobs, weak binder = h.binder] in
+            guard let jobs, let context = binder?.context else { return }
+            jobs.authorities[context.sessionID] = TranscriptionSessionAuthority(
+                identity: context.identity, sessionID: context.sessionID)
+        }
+        h.source.phase = .active(identityA, isOffline: true)
+        try #require(await eventually { h.lifecycle.readySession?.identity == identityA })
+        let reentry = try #require(h.binder.context)
+        #expect(reentry.sessionID != context.sessionID)
+        let newJob = try h.jobs.start("book", sessionID: reentry.sessionID)
+        try await h.jobs.waitForCalls(2)
+        await h.jobs.engine.calls[0].working()
+        #expect(h.jobs.jobs.active?.job.id == newJob)
+        let token = UUID()
+        h.jobs.engine.complete(1, .success(.completed(token)))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.published.map(\.0.id) == [newJob])
+        #expect(h.jobs.callerResult == token)
+    }
+
+    @Test func revocationBeforeEngineEntrySkipsTheCall() async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        _ = try h.start("book")
+        try #require(h.authorities[1]).revoke()
+        try await h.waitForIdle()
+        #expect(h.engine.calls.isEmpty)
+        #expect(h.published.isEmpty)
+        #expect(h.callerResult == h.previous)
+    }
+
+    @Test func missingMismatchedOrRevokedAuthorityCannotStart() async {
+        let h = JobHarness()
+        h.createAuthorityOnStart = false
+        await h.jobs.sessionDidStart(h.context())
+        #expect(h.jobs.start(identity: identityA, sessionID: 1, source: h.source("book")) == .stale)
+        h.authorities[1] = TranscriptionSessionAuthority(identity: identityB, sessionID: 1)
+        await h.jobs.sessionDidStart(h.context())
+        #expect(h.jobs.start(identity: identityA, sessionID: 1, source: h.source("book")) == .stale)
+        let revoked = TranscriptionSessionAuthority(identity: identityA, sessionID: 1)
+        revoked.revoke()
+        h.authorities[1] = revoked
+        await h.jobs.sessionDidStart(h.context())
+        #expect(h.jobs.start(identity: identityA, sessionID: 1, source: h.source("book")) == .stale)
+        #expect(!h.jobs.isWorkerBusy)
+    }
+
+    @Test func authorityCannotBeAttachedToTwoCoordinators() async {
+        let first = JobHarness()
+        let second = JobHarness()
+        first.createAuthorityOnStart = false
+        second.createAuthorityOnStart = false
+        let authority = TranscriptionSessionAuthority(identity: identityA, sessionID: 1)
+        first.authorities[1] = authority
+        second.authorities[1] = authority
+        await first.jobs.sessionDidStart(first.context())
+        await second.jobs.sessionDidStart(second.context())
+        #expect(second.jobs.start(identity: identityA, sessionID: 1, source: second.source("book")) == .stale)
+        authority.revoke()
+        #expect(first.jobs.start(identity: identityA, sessionID: 1, source: first.source("book")) == .stale)
+    }
+
+    @Test func revokingRetiredAuthorityDoesNotCancelNewSession() async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        _ = try h.start("old")
+        try await h.waitForCalls(1)
+        let oldAuthority = try #require(h.authorities[1])
+        await h.jobs.sessionDidStart(h.context(identityA, 2))
+        let newJob = try h.start("new", sessionID: 2)
+        oldAuthority.revoke()
+        #expect(h.jobs.waiting.map(\.job.id) == [newJob])
+        h.engine.complete(0, .success(.completed(UUID())))
+        try await h.waitForCalls(2)
+        #expect(h.engine.calls[1].job.id == newJob)
+        h.engine.complete(1, .success(.completed(UUID())))
+        try await h.waitForIdle()
+        #expect(h.published.map(\.0.id) == [newJob])
+    }
+
+    @Test func liveSourceIsCheckedBeforeUnreconciledExpiryAndDuringRestoring() async throws {
+        let h = LifecycleJobHarness()
+        defer { h.jobs.engine.releaseAll() }
+        let context = try await h.started()
+        #expect(h.lifecycle.isReady(identity: identityA, sessionID: context.sessionID))
+        #expect(!h.lifecycle.isReady(identity: identityB, sessionID: context.sessionID))
+        #expect(!h.lifecycle.isReady(identity: identityA, sessionID: context.sessionID + 1))
+        _ = try h.jobs.start("book", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        // Even independently of revocation, readiness must check the live source.
+        h.source.publishUnobserved(.active(identityB, isOffline: false))
+        #expect(!h.lifecycle.isReady(identity: identityA, sessionID: context.sessionID))
+        h.source.expireUnobserved()
+        #expect(h.lifecycle.readySession?.sessionID == context.sessionID)
+        #expect(
+            h.jobs.jobs.start(identity: identityA, sessionID: context.sessionID, source: h.jobs.source("new")) == .stale
+        )
+        await h.jobs.engine.calls[0].working()
+        #expect(h.jobs.jobs.active?.state == .starting)
+        h.source.publishUnobserved(.restoring)
+        #expect(!h.lifecycle.isReady(identity: identityA, sessionID: context.sessionID))
+        h.jobs.engine.complete(0, .success(.completed(UUID())))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.published.isEmpty)
+        #expect(h.jobs.callerResult == h.jobs.previous)
     }
 }
