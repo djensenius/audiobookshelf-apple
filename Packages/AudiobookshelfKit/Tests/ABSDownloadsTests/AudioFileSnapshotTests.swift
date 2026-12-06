@@ -172,9 +172,37 @@ import Testing
         }
     }
 
+    @Test func rejectsEncodedDirectorySeparatorsBeforeCloning() throws {
+        try withDirectory { directory in
+            let source = directory.appending(path: "source")
+            try Data("bytes".utf8).write(to: source)
+            let handle = try FileHandle(forReadingFrom: source)
+            defer { try? handle.close() }
+            let parent = directory.appending(path: "parent", directoryHint: .isDirectory)
+            let child = parent.appending(path: "child", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+            let base =
+                parent.absoluteString.hasSuffix("/") ? String(parent.absoluteString.dropLast()) : parent.absoluteString
+            var cloneCalls = 0
+            for separator in ["%2F", "%2f"] {
+                let url = try #require(URL(string: "\(base)\(separator)child/"))
+                #expect(throws: AudioFileSnapshot.SystemError(operation: "directory URL", code: EINVAL)) {
+                    try AudioFileSnapshot(
+                        sourceFD: handle.fileDescriptor, directory: url,
+                        clone: { _, _, _ in
+                            cloneCalls += 1
+                            errno = EIO
+                            return -1
+                        })
+                }
+            }
+            #expect(cloneCalls == 0)
+        }
+    }
+
     @Test func acceptsLocalhostAndEncodedPath() throws {
         try withDirectory { directory in
-            let destination = directory.appending(path: "space # and ?")
+            let destination = directory.appending(path: "space # and ? %2F caf\u{E9}")
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
             let source = directory.appending(path: "source")
             try Data("bytes".utf8).write(to: source)

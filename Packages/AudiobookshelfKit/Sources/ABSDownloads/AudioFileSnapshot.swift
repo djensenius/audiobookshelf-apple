@@ -33,8 +33,8 @@ public final class AudioFileSnapshot {
     private var released = false
 
     /// The caller retains ownership of `sourceFD`; this helper never closes it. `directory`
-    /// must be a local file URL without a query, fragment, user information, port, NUL or
-    /// dot path components.
+    /// must be a local file URL without a query, fragment, user information, port, NUL,
+    /// encoded separators or dot path components.
     public convenience init(sourceFD: Int32, directory: URL) throws {
         try self.init(sourceFD: sourceFD, directory: directory, remove: Self.unlink)
     }
@@ -56,13 +56,18 @@ public final class AudioFileSnapshot {
             let components = URLComponents(url: directory, resolvingAgainstBaseURL: true),
             components.query == nil, components.fragment == nil,
             components.user == nil, components.password == nil, components.port == nil,
+            components.percentEncodedPath.range(of: "%2f", options: .caseInsensitive) == nil,
             components.host == nil || components.host == "" || components.host?.lowercased() == "localhost"
         else {
             throw SystemError(operation: "directory URL", code: EINVAL)
         }
-        var path = directory.path(percentEncoded: false)
+        guard !directory.path(percentEncoded: false).utf8.contains(0),
+            var path = directory.withUnsafeFileSystemRepresentation({ $0.map { String(cString: $0) } })
+        else {
+            throw SystemError(operation: "directory URL", code: EINVAL)
+        }
         while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
-        guard path.hasPrefix("/"), !path.utf8.contains(0),
+        guard path.hasPrefix("/"),
             !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
         else {
             throw SystemError(operation: "directory URL", code: EINVAL)
