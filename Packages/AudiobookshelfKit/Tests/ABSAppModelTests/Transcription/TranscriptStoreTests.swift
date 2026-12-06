@@ -123,6 +123,35 @@ import Testing
         #expect(chunks.reduce(into: Data(), { $0.append($1) }) == bytes)
     }
 
+    @Test func cancelledReadStopsAfterFirstChunk() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(root: root)
+        try put(store, scope, [1, 2, 3, 4, 5])
+        let root = root
+        let scope = scope
+        let task = Task {
+            var chunks: [Data] = []
+            #expect(throws: CancellationError.self) {
+                try TranscriptStore(root: root).read(scope, maxChunkBytes: 2) { chunk in
+                    chunks.append(chunk)
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+            return chunks
+        }
+        #expect(await task.value == [Data([1, 2])])
+        let alreadyCancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            var callbacks = 0
+            #expect(throws: CancellationError.self) {
+                try TranscriptStore(root: root).read(scope, maxChunkBytes: 2) { _ in callbacks += 1 }
+            }
+            return callbacks
+        }
+        #expect(await alreadyCancelled.value == 0)
+        #expect(try read(store, scope) == [Data([1, 2, 3]), Data([4, 5])])
+    }
+
     @Test func invalidBoundsAndStagingFailClosed() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)

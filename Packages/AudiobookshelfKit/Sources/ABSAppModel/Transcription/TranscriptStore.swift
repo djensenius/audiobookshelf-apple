@@ -103,11 +103,14 @@ public struct TranscriptStore {
     /// Returns false only when the completed object is absent. Calls `consume` with chunks
     /// bounded by `maxChunkBytes` and an internal 64 KiB buffer; errors, including errors from
     /// the consumer, are propagated. The buffer limit does not truncate the result.
+    /// Cancellation is cooperative: it cannot interrupt a blocking read or callback, nor make
+    /// cancellation or session authority atomic with delivering a chunk.
     @discardableResult
     public func read(
         _ scope: Scope, maxChunkBytes: Int, _ consume: (Data) throws -> Void
     ) throws -> Bool {
         guard maxChunkBytes > 0 else { throw StoreError.invalidChunkBound }
+        try Task.checkCancellation()
         return try withAccount(scope.account, create: false) { directory in
             let fd = openat(directory, Self.name(scope), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             if fd < 0 {
@@ -120,9 +123,11 @@ public struct TranscriptStore {
             guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw POSIXError(.EINVAL) }
             var buffer = [UInt8](repeating: 0, count: min(maxChunkBytes, 64 * 1024))
             while true {
+                try Task.checkCancellation()
                 let count = Darwin.read(fd, &buffer, buffer.count)
                 if count < 0, errno == EINTR { continue }
                 guard count >= 0 else { throw Self.failure() }
+                try Task.checkCancellation()
                 if count == 0 { return true }
                 try consume(Data(buffer.prefix(count)))
             }
