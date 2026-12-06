@@ -3,7 +3,8 @@ import Foundation
 import Observation
 
 /// Caller-supplied identity for the exact media source. A revision must change when the
-/// source changes; this type does not establish a file lease or validate a revision.
+/// source changes and must never be reused for a different source. This type does not
+/// establish a file lease or validate a revision.
 public struct TranscriptionSource: Sendable, Hashable {
     public let itemID: String
     public let episodeID: String?
@@ -44,6 +45,7 @@ public enum TranscriptionJobState: Sendable, Equatable {
     case queued
     case starting
     case working
+    case awaitingReadiness
     case cancelling
     case cancelled
     case failed
@@ -112,8 +114,11 @@ public final class TranscriptionSessionAuthority {
 /// or do I/O. All three are checked at admission, before engine entry,
 /// on updates, and before completion is published. Update the media authority and call
 /// ``invalidateMedia(identity:sessionID:itemID:episodeID:)`` without an intervening suspension
-/// when a source is replaced or removed. Readiness may temporarily reject work while restoring;
-/// a completion rejected then is discarded, not deferred.
+/// when a source is replaced or removed. When readiness changes, the owner must call
+/// ``readinessDidChange(identity:sessionID:)``; ``sessionDidReconnect(_:)`` also calls it.
+/// A temporarily unready session retains at most one unstarted job or terminal outcome in the
+/// active slot and keeps its bounded queue. No result is published until the same authority,
+/// session and source pass all checks again.
 /// Revocation immediately retires the session and requests cancellation of its worker.
 /// Cancellation suppresses publication immediately and signals the engine off the main actor.
 /// The live slot is held until both the engine and its cancellation signal return. A stuck
@@ -129,7 +134,8 @@ public final class TranscriptionSessionAuthority {
 public final class TranscriptionJobs: SessionParticipant {
     public static let maximumWaiting = 10
 
-    /// The current session's active job; nil while a retired session's worker drains.
+    /// The current session's active job, including one awaiting readiness; nil while a retired
+    /// session's worker drains.
     public private(set) var active: TranscriptionJobStatus?
     public private(set) var waiting: [TranscriptionJobStatus] = []
     /// Only the latest terminal status for the current session is retained.
@@ -144,6 +150,7 @@ public final class TranscriptionJobs: SessionParticipant {
     @ObservationIgnored private let publish: @MainActor (TranscriptionJob, UUID) -> Void
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var worker: Worker?
+    @ObservationIgnored private var parked: Parked?
 
     private struct Session {
         let identity: SessionIdentity
@@ -159,6 +166,17 @@ public final class TranscriptionJobs: SessionParticipant {
         var cancellationInFlight = false
         var exited = false
         var task: Task<Void, Never>?
+    }
+
+    private enum Parked {
+        case unstarted(TranscriptionJob)
+        case terminal(TranscriptionJob, TranscriptionJobState, UUID?)
+
+        var job: TranscriptionJob {
+            switch self {
+            case .unstarted(let job), .terminal(let job, _, _): job
+            }
+        }
     }
 
     public init(
@@ -190,6 +208,17 @@ public final class TranscriptionJobs: SessionParticipant {
         session = Session(identity: context.identity, id: context.sessionID, authority: authority)
     }
 
+    public func sessionDidReconnect(_ context: SessionContext) async {
+        readinessDidChange(identity: context.identity, sessionID: context.sessionID)
+    }
+
+    /// Retries parked work and the queue after readiness changes. Calls from an old session
+    /// do nothing; notifications never authorize work without rechecking all authorities.
+    public func readinessDidChange(identity: SessionIdentity, sessionID: UInt64) {
+        guard session?.identity == identity, session?.id == sessionID else { return }
+        resumeParked()
+    }
+
     /// Invalidates and requests cancellation before returning, without awaiting the engine.
     public func sessionWillEnd(_ reason: SessionEndReason) async {
         invalidateSession()
@@ -201,11 +230,12 @@ public final class TranscriptionJobs: SessionParticipant {
     {
         let job = TranscriptionJob(id: UUID(), identity: identity, sessionID: sessionID, source: source)
         guard isCurrent(job) else { return .stale }
-        if worker == nil {
+        if worker == nil && parked == nil && waiting.isEmpty {
             launch(job)
         } else {
             guard waiting.count < Self.maximumWaiting else { return .busy }
             waiting.append(TranscriptionJobStatus(job: job, state: .queued))
+            resumeParked()
         }
         return .accepted(job.id)
     }
@@ -216,6 +246,11 @@ public final class TranscriptionJobs: SessionParticipant {
         if let index = waiting.firstIndex(where: { $0.job.id == id }) {
             let job = waiting.remove(at: index).job
             if isCurrent(job) { latest = TranscriptionJobStatus(job: job, state: .cancelled) }
+        } else if let parked, parked.job.id == id, belongsToSession(parked.job) {
+            self.parked = nil
+            active = nil
+            if isCurrent(parked.job) { latest = TranscriptionJobStatus(job: parked.job, state: .cancelled) }
+            startNext()
         } else if let worker, worker.job.id == id, !worker.invalidated, belongsToSession(worker.job) {
             self.worker?.invalidated = true
             active = TranscriptionJobStatus(job: worker.job, state: .cancelling)
@@ -231,6 +266,10 @@ public final class TranscriptionJobs: SessionParticipant {
             job.source.itemID == itemID && job.source.episodeID == episodeID
         }
         waiting.removeAll { matches($0.job) }
+        if let parked, matches(parked.job) {
+            self.parked = nil
+            active = nil
+        }
         if let job = worker?.job, matches(job), job.identity == identity, job.sessionID == sessionID {
             worker?.invalidated = true
             worker?.discard = true
@@ -238,6 +277,7 @@ public final class TranscriptionJobs: SessionParticipant {
             active = nil
         }
         if let latest, matches(latest.job) { self.latest = nil }
+        startNext()
     }
 
     private func invalidateSession() {
@@ -246,6 +286,7 @@ public final class TranscriptionJobs: SessionParticipant {
         waiting.removeAll()
         latest = nil
         active = nil
+        parked = nil
         worker?.invalidated = true
         worker?.discard = true
         signalCancellation()
@@ -291,7 +332,17 @@ public final class TranscriptionJobs: SessionParticipant {
             let result: Result<TranscriptionEngineResult, any Error>
             do {
                 try Task.checkCancellation()
-                guard let worker, worker.job.id == job.id, !worker.invalidated, isCurrent(job) else {
+                guard let worker, worker.job.id == job.id, !worker.invalidated, belongsToSession(job) else {
+                    finish(job.id, result: .failure(CancellationError()))
+                    return
+                }
+                if !isSessionReady(job) {
+                    self.worker = nil
+                    isWorkerBusy = false
+                    park(.unstarted(job))
+                    return
+                }
+                guard isSourceCurrent(job) else {
                     finish(job.id, result: .failure(CancellationError()))
                     return
                 }
@@ -321,7 +372,7 @@ public final class TranscriptionJobs: SessionParticipant {
         isWorkerBusy = false
         active = nil
         var completion: UUID?
-        if !finished.discard && isCurrent(finished.job) {
+        if !finished.discard && belongsToSession(finished.job) {
             let state: TranscriptionJobState
             if finished.invalidated {
                 state = .cancelled
@@ -336,7 +387,15 @@ public final class TranscriptionJobs: SessionParticipant {
                     state = error is CancellationError ? .cancelled : .failed
                 }
             }
-            latest = TranscriptionJobStatus(job: finished.job, state: state)
+            if !isSessionReady(finished.job) {
+                park(.terminal(finished.job, state, completion))
+                return
+            }
+            if isSourceCurrent(finished.job) {
+                latest = TranscriptionJobStatus(job: finished.job, state: state)
+            } else {
+                completion = nil
+            }
         }
         // Start older waiters before calling out, so a reentrant start cannot jump the queue.
         startNext()
@@ -344,9 +403,44 @@ public final class TranscriptionJobs: SessionParticipant {
     }
 
     private func startNext() {
-        while worker == nil && !waiting.isEmpty {
-            let next = waiting.removeFirst().job
-            if isCurrent(next) { launch(next) }
+        while worker == nil && parked == nil && !waiting.isEmpty {
+            let next = waiting[0].job
+            guard belongsToSession(next) else {
+                waiting.removeFirst()
+                continue
+            }
+            guard isSessionReady(next) else { return }
+            waiting.removeFirst()
+            if isSourceCurrent(next) { launch(next) }
+        }
+    }
+
+    private func park(_ job: Parked) {
+        parked = job
+        active = TranscriptionJobStatus(job: job.job, state: .awaitingReadiness)
+    }
+
+    private func resumeParked() {
+        guard let parked else {
+            startNext()
+            return
+        }
+        let job = parked.job
+        guard belongsToSession(job), isSessionReady(job) else { return }
+        self.parked = nil
+        active = nil
+        guard isSourceCurrent(job) else {
+            startNext()
+            return
+        }
+        switch parked {
+        case .unstarted:
+            launch(job)
+        case .terminal(_, let state, let token):
+            latest = TranscriptionJobStatus(job: job, state: state)
+            // Older waiters start before a reentrant publication can enqueue newer work.
+            startNext()
+            if let token, isCurrent(job) { publish(job, token) }
         }
     }
 }

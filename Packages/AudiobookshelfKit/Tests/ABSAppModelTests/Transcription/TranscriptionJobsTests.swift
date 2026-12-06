@@ -229,6 +229,259 @@ private final class LifecycleJobHarness {
 
 @Suite @MainActor
 struct TranscriptionJobsTests {
+    @Test func reconnectPreservesCompletionAndQueuedWork() async throws {
+        let h = LifecycleJobHarness()
+        defer { h.jobs.engine.releaseAll() }
+        let context = try await h.started()
+        let first = try h.jobs.start("first", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        let queued = try h.jobs.start("queued", sessionID: context.sessionID)
+        h.source.publishUnobserved(.restoring)
+        let token = UUID()
+        h.jobs.engine.complete(0, .success(.completed(token)))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.published.isEmpty)
+        #expect(h.jobs.callerResult == h.jobs.previous)
+        #expect(h.jobs.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.jobs.waiting.map(\.job.id) == [queued])
+        h.jobs.jobs.readinessDidChange(identity: identityA, sessionID: context.sessionID)
+        #expect(h.jobs.published.isEmpty)
+        h.source.publishUnobserved(.active(identityA, isOffline: true))
+        await h.jobs.jobs.sessionDidReconnect(context)
+        h.jobs.jobs.readinessDidChange(identity: identityA, sessionID: context.sessionID)
+        #expect(h.jobs.published.map(\.0.id) == [first])
+        #expect(h.jobs.callerResult == token)
+        #expect(await eventually { h.jobs.engine.calls.count == 2 })
+        if h.jobs.engine.calls.count == 2 {
+            #expect(h.jobs.engine.calls[1].job.id == queued)
+            h.jobs.engine.complete(1, .success(.completed(UUID())))
+            try await h.jobs.waitForIdle()
+        }
+    }
+
+    @Test func explicitReadinessNotificationResumesAnUnchangedLifecycleSession() async throws {
+        let h = LifecycleJobHarness()
+        defer { h.jobs.engine.releaseAll() }
+        let context = try await h.started()
+        let first = try h.jobs.start("book", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        h.source.phase = .restoring
+        let token = UUID()
+        h.jobs.engine.complete(0, .success(.completed(token)))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.jobs.active?.state == .awaitingReadiness)
+        h.source.phase = .active(identityA, isOffline: true)
+        #expect(h.jobs.published.isEmpty)
+        h.jobs.jobs.readinessDidChange(identity: identityA, sessionID: context.sessionID)
+        #expect(h.jobs.published.map(\.0.id) == [first])
+        #expect(h.jobs.callerResult == token)
+    }
+
+    enum DeferredInvalidation: CaseIterable {
+        case cancel, signOut, revoke, replacement, media, revision
+    }
+
+    @Test(arguments: DeferredInvalidation.allCases)
+    func deferredCompletionIsDiscardedWhenInvalidated(path: DeferredInvalidation) async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        let id = try h.start("book", episode: "episode")
+        try await h.waitForCalls(1)
+        h.readiness = { _ in false }
+        h.engine.complete(0, .success(.completed(UUID())))
+        try await h.waitForIdle()
+        #expect(h.jobs.active?.state == .awaitingReadiness)
+        switch path {
+        case .cancel:
+            h.jobs.cancel(id)
+        case .signOut:
+            await h.jobs.sessionWillEnd(.signOut)
+        case .revoke:
+            try #require(h.authorities[1]).revoke()
+        case .replacement:
+            await h.jobs.sessionDidStart(h.context(identityA, 2))
+        case .media:
+            h.setVersion("v2", item: "book", episode: "episode")
+            h.jobs.invalidateMedia(identity: identityA, sessionID: 1, itemID: "book", episodeID: "episode")
+            h.setVersion("v1", item: "book", episode: "episode")
+        case .revision:
+            h.setVersion("v2", item: "book", episode: "episode")
+        }
+        h.readiness = { _ in true }
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        #expect(h.jobs.active == nil)
+        #expect(h.published.isEmpty)
+        #expect(h.callerResult == h.previous)
+    }
+
+    @Test(arguments: DeferredInvalidation.allCases)
+    func unstartedJobIsDiscardedWhenInvalidated(path: DeferredInvalidation) async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        let id = try h.start("book", episode: "episode")
+        h.readiness = { _ in false }
+        try await h.waitForIdle()
+        #expect(h.jobs.active?.state == .awaitingReadiness)
+        #expect(h.engine.calls.isEmpty)
+        switch path {
+        case .cancel:
+            h.jobs.cancel(id)
+        case .signOut:
+            await h.jobs.sessionWillEnd(.signOut)
+        case .revoke:
+            try #require(h.authorities[1]).revoke()
+        case .replacement:
+            await h.jobs.sessionDidStart(h.context(identityA, 2))
+        case .media:
+            h.setVersion("v2", item: "book", episode: "episode")
+            h.jobs.invalidateMedia(identity: identityA, sessionID: 1, itemID: "book", episodeID: "episode")
+        case .revision:
+            h.setVersion("v2", item: "book", episode: "episode")
+        }
+        h.readiness = { _ in true }
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        #expect(h.jobs.active == nil)
+        #expect(h.engine.calls.isEmpty)
+        #expect(h.published.isEmpty)
+        #expect(h.callerResult == h.previous)
+    }
+
+    @Test func unstartedJobWaitsForReadinessWithoutExceedingQueueCapacity() async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        let first = try h.start("first")
+        var waiting: [UUID] = []
+        for i in 0..<10 { waiting.append(try h.start("item-\(i)")) }
+        h.readiness = { _ in false }
+        try await h.waitForIdle()
+        #expect(h.engine.calls.isEmpty)
+        #expect(h.jobs.active?.job.id == first)
+        #expect(h.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.waiting.map(\.job.id) == waiting)
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        #expect(h.engine.calls.isEmpty)
+        h.readiness = { _ in true }
+        #expect(h.jobs.start(identity: identityA, sessionID: 1, source: h.source("overflow")) == .busy)
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        try await h.waitForCalls(1)
+        #expect(h.engine.calls[0].job.id == first)
+        h.engine.complete(0, .success(.completed(UUID())))
+        for (index, id) in waiting.enumerated() {
+            try await h.waitForCalls(index + 2)
+            #expect(h.engine.calls[index + 1].job.id == id)
+            h.engine.complete(index + 1, .success(.completed(UUID())))
+        }
+        try await h.waitForIdle()
+        #expect(h.published.map(\.0.id) == [first] + waiting)
+    }
+
+    @Test func deferredCompletionKeepsBoundedFifoUntilReadiness() async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        let first = try h.start("first")
+        try await h.waitForCalls(1)
+        var waiting: [UUID] = []
+        for i in 0..<10 { waiting.append(try h.start("item-\(i)")) }
+        h.readiness = { _ in false }
+        let token = UUID()
+        h.engine.complete(0, .success(.completed(token)))
+        try await h.waitForIdle()
+        for _ in 0..<3 { h.jobs.readinessDidChange(identity: identityA, sessionID: 1) }
+        #expect(h.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.waiting.map(\.job.id) == waiting)
+        #expect(h.engine.calls.count == 1)
+        #expect(h.published.isEmpty)
+        h.readiness = { _ in true }
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 2)
+        #expect(h.published.isEmpty)
+        #expect(h.jobs.start(identity: identityA, sessionID: 1, source: h.source("overflow")) == .busy)
+        h.jobs.cancel(waiting.remove(at: 4))
+        let replacement = try h.start("replacement")
+        waiting.append(replacement)
+        #expect(h.published.map(\.0.id) == [first])
+        #expect(h.callerResult == token)
+        for (index, id) in waiting.enumerated() {
+            try await h.waitForCalls(index + 2)
+            #expect(h.engine.calls[index + 1].job.id == id)
+            h.engine.complete(index + 1, .success(.completed(UUID())))
+        }
+        try await h.waitForIdle()
+        #expect(h.published.map(\.0.id) == [first] + waiting)
+    }
+
+    @Test func restoredQueueDropsReplacedRevisionBeforeStartingNext() async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        _ = try h.start("first")
+        try await h.waitForCalls(1)
+        _ = try h.start("stale")
+        let next = try h.start("next")
+        h.readiness = { _ in false }
+        h.engine.complete(0, .success(.completed(UUID())))
+        try await h.waitForIdle()
+        h.setVersion("v2", item: "stale")
+        h.readiness = { _ in true }
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        try await h.waitForCalls(2)
+        #expect(h.engine.calls[1].job.id == next)
+        h.engine.complete(1, .success(.completed(UUID())))
+        try await h.waitForIdle()
+        #expect(h.published.map(\.0.source.itemID) == ["first", "next"])
+    }
+
+    @Test func failedWorkerKeepsQueueUntilReadinessReturns() async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        _ = try h.start("first")
+        try await h.waitForCalls(1)
+        let queued = try h.start("queued")
+        h.readiness = { _ in false }
+        h.engine.complete(0, .failure(TestError.unexpected))
+        try await h.waitForIdle()
+        #expect(h.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.waiting.map(\.job.id) == [queued])
+        #expect(h.engine.calls.count == 1)
+        h.readiness = { _ in true }
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        try await h.waitForCalls(2)
+        #expect(h.jobs.latest?.state == .failed)
+        #expect(h.engine.calls[1].job.id == queued)
+        h.engine.complete(1, .success(.completed(UUID())))
+        try await h.waitForIdle()
+    }
+
+    @Test(arguments: [false, true])
+    func terminalStateWaitsForReadinessWithoutPublishing(cancelled: Bool) async throws {
+        let h = JobHarness()
+        defer { h.engine.releaseAll() }
+        await h.jobs.sessionDidStart(h.context())
+        let first = try h.start("first")
+        try await h.waitForCalls(1)
+        let next = try h.start("next")
+        h.readiness = { _ in false }
+        if cancelled { h.jobs.cancel(first) }
+        h.engine.complete(0, .success(cancelled ? .completed(UUID()) : .unavailable))
+        try await h.waitForIdle()
+        #expect(h.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.waiting.map(\.job.id) == [next])
+        #expect(h.published.isEmpty)
+        h.readiness = { _ in true }
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        try await h.waitForCalls(2)
+        #expect(h.jobs.latest?.state == (cancelled ? .cancelled : .unavailable))
+        #expect(h.engine.calls[1].job.id == next)
+        #expect(h.published.isEmpty)
+        h.engine.complete(1, .success(.completed(UUID())))
+        try await h.waitForIdle()
+    }
+
     @Test func temporarilyNotReadyCancellationStillSuppressesPublication() async throws {
         let h = LifecycleJobHarness()
         defer { h.jobs.engine.releaseAll() }
@@ -265,6 +518,7 @@ struct TranscriptionJobsTests {
         await h.jobs.sessionDidStart(h.context())
         let old = try h.start("old")
         try #require(await eventually { engine.state.withLock { $0.calls.count == 1 } })
+        h.readiness = { _ in false }
         switch path {
         case .user:
             h.jobs.cancel(old)
@@ -276,7 +530,9 @@ struct TranscriptionJobsTests {
             try #require(h.authorities[1]).revoke()
         }
         await h.jobs.sessionDidStart(h.context(identityA, 2))
+        h.readiness = { _ in true }
         next = try h.start("new", sessionID: 2)
+        h.jobs.readinessDidChange(identity: identityA, sessionID: 2)
         try #require(await eventually { blocker.state.withLock { $0.entered } })
         #expect(!blocker.state.withLock { $0.timedOut })
         #expect(blocker.state.withLock { $0.invocations } == 1)
@@ -515,7 +771,8 @@ struct TranscriptionJobsTests {
         try await h.waitForIdle()
     }
 
-    @Test func reentrantPublicationDoesNotJumpTheQueue() async throws {
+    @Test(arguments: [false, true])
+    func reentrantPublicationDoesNotJumpTheQueue(deferred: Bool) async throws {
         let h = JobHarness()
         defer { h.engine.releaseAll() }
         await h.jobs.sessionDidStart(h.context())
@@ -527,7 +784,13 @@ struct TranscriptionJobsTests {
             guard reentrant == nil, let h else { return }
             reentrant = try? h.start("reentrant")
         }
+        if deferred { h.readiness = { _ in false } }
         h.engine.complete(0, .success(.completed(UUID())))
+        if deferred {
+            try await h.waitForIdle()
+            h.readiness = { _ in true }
+            h.jobs.readinessDidChange(identity: identityA, sessionID: 1)
+        }
         try await h.waitForCalls(2)
         let reentrantID = try #require(reentrant)
         #expect(h.engine.calls[1].job.id == waiting)
@@ -551,7 +814,7 @@ struct TranscriptionJobsTests {
         let context = try await h.started()
         let first = try h.jobs.start("first", sessionID: context.sessionID)
         try await h.jobs.waitForCalls(1)
-        _ = try h.jobs.start("queued", sessionID: context.sessionID)
+        let queued = try h.jobs.start("queued", sessionID: context.sessionID)
         let transition = Task { () throws in
             if switching {
                 try await h.lifecycle.switchAccount(to: identityB.connectionID)
@@ -570,12 +833,15 @@ struct TranscriptionJobsTests {
         h.jobs.engine.complete(0, .success(.completed(UUID())))
         try await h.jobs.waitForIdle()
         #expect(h.jobs.engine.calls.count == 1)
-        #expect(h.jobs.jobs.waiting.isEmpty)
+        #expect(h.jobs.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.jobs.waiting.map(\.job.id) == [queued])
         #expect(h.jobs.jobs.latest == nil)
         #expect(h.jobs.published.isEmpty)
         #expect(h.jobs.callerResult == h.jobs.previous)
         flush.open()
         try await transition.value
+        #expect(h.jobs.jobs.active == nil)
+        #expect(h.jobs.jobs.waiting.isEmpty)
         #expect(h.lifecycle.gate == (switching ? .ready(identityB, isOffline: false) : .connect))
     }
 
