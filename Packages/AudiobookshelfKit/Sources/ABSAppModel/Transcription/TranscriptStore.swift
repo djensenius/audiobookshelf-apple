@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// Private, opaque transcript bytes. The caller supplies stable account, item and episode
 /// identities, an immutable source, and the authority to use them; hashes are path components,
@@ -10,18 +11,22 @@ import Foundation
 /// permissions and does not provide encryption. A caller-selected root must be a local
 /// filesystem directory whose rename has POSIX atomic replacement semantics.
 ///
-/// One owner must serialize *all* operations (including callbacks) and own the only instance
-/// accessing this root. No other process, session, or code may mutate it concurrently. This
-/// type does not coordinate processes, validate credentials, implement logout, or recover
+/// One owner must own the only instance accessing this root. This instance rejects overlapping
+/// operations, including reentrant callbacks, without queuing them. It does not coordinate
+/// separately constructed instances or processes; no other session or code may access this root
+/// concurrently. This type does not validate credentials, implement logout, or recover
 /// abandoned staging files after a crash. In particular it never sweeps staging files.
+/// POSIX I/O is synchronous, including in the async producer transaction; callers must schedule
+/// store operations away from the UI executor.
 ///
 /// A completed replacement is published with a same-directory POSIX rename, so readers see
 /// the old or the new file, not staging. This is atomic visibility, not durable storage:
 /// neither file nor directory is synced, and power loss can lose even a successful commit.
 /// Cancellation checks cannot close the race between the final check and rename. Integration
-/// must coordinate cancellation and session authority with publication.
+/// must coordinate cancellation and session authority with publication. The #817 credential
+/// gate and durable epoch journal remain integration prerequisites.
 /// The caller must handle deletion failures, hide old results on logout and retry separately.
-public struct TranscriptStore {
+public final class TranscriptStore: Sendable {
     public struct Scope: Sendable {
         public let account: String
         public let item: String
@@ -34,7 +39,9 @@ public struct TranscriptStore {
         }
     }
 
-    public enum Disposition {
+    /// One bounded chunk or an explicit end to a replacement.
+    public enum ProducerStep: Sendable {
+        case chunk(Data)
         case complete
         case abandon
     }
@@ -42,12 +49,13 @@ public struct TranscriptStore {
     public enum StoreError: Error {
         case invalidChunkBound
         case chunkTooLarge
-        case writerClosed
-        /// Both the original failure and the failure to remove its staging file.
+        case busy
+        /// Both the original failure and the failure to close or remove its staging file.
         case cleanupFailed(original: any Error, cleanup: any Error)
     }
 
     private let root: URL
+    private let busy = Mutex(false)
 
     /// `root` must be a trusted private directory owned exclusively by the caller.
     public init(root: URL = URL.applicationSupportDirectory.appending(path: "Transcripts", directoryHint: .isDirectory))
@@ -55,48 +63,57 @@ public struct TranscriptStore {
         self.root = root
     }
 
-    /// Writes only chunks no larger than `maxChunkBytes`. Returning `.complete` is the
-    /// explicit commit; throwing or returning `.abandon` preserves any previous result.
-    /// A caught append error still prevents commit. No total-size limit or eviction is imposed.
-    /// The producer is synchronous and cannot await an async stream; an integration needs a
-    /// bounded bridge or a separately designed async transaction, not whole-book buffering.
+    /// Requests one step at a time, awaiting the producer between bounded chunks. Returning
+    /// `.complete` explicitly commits; throwing, cancellation or `.abandon` preserves the old
+    /// result. The producer must supply an immutable source and must not buffer a whole book.
+    /// Cancellation is cooperative; a suspended producer must return or throw for cleanup
+    /// and gate release to occur.
+    /// No total-size limit or eviction is imposed.
     public func replace(
-        _ scope: Scope, maxChunkBytes: Int, _ produce: (Writer) throws -> Disposition
-    ) throws {
+        _ scope: Scope, maxChunkBytes: Int, _ produce: @Sendable () async throws -> ProducerStep
+    ) async throws {
+        try acquire()
+        defer { release() }
         guard maxChunkBytes > 0 else { throw StoreError.invalidChunkBound }
         try Task.checkCancellation()
-        _ = try withAccount(scope.account, create: true) { directory in
-            let staging = ".staging-\(UUID().uuidString)"
-            let fd = openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
-            guard fd >= 0 else { throw Self.failure() }
-            let writer = Writer(fd: fd, maxChunkBytes: maxChunkBytes)
-            do {
+        guard let directory = try openAccount(scope.account, create: true) else { throw POSIXError(.ENOENT) }
+        defer { close(directory) }
+        let staging = ".staging-\(UUID().uuidString)"
+        let fd = openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else { throw Self.failure() }
+        var descriptor = fd
+        do {
+            while true {
                 try Task.checkCancellation()
-                let disposition = try produce(writer)
+                let step = try await produce()
                 try Task.checkCancellation()
-                try writer.finish()
-                switch disposition {
+                switch step {
+                case .chunk(let bytes):
+                    guard bytes.count <= maxChunkBytes else { throw StoreError.chunkTooLarge }
+                    try Self.write(bytes, to: descriptor)
                 case .complete:
                     let name = Self.name(scope)
+                    descriptor = -1
+                    guard close(fd) == 0 else { throw Self.failure() }
                     try Task.checkCancellation()
-                    guard renameat(directory, staging, directory, name) == 0 else {
-                        throw Self.failure()
-                    }
+                    guard renameat(directory, staging, directory, name) == 0 else { throw Self.failure() }
+                    return
                 case .abandon:
+                    descriptor = -1
+                    guard close(fd) == 0 else { throw Self.failure() }
                     guard unlinkat(directory, staging, 0) == 0 else { throw Self.failure() }
+                    return
                 }
-            } catch {
-                var original = error
-                do {
-                    try writer.invalidate()
-                } catch {
-                    original = StoreError.cleanupFailed(original: original, cleanup: error)
-                }
-                if unlinkat(directory, staging, 0) != 0, errno != ENOENT {
-                    throw StoreError.cleanupFailed(original: original, cleanup: Self.failure())
-                }
-                throw original
             }
+        } catch {
+            var original = error
+            if descriptor >= 0, close(descriptor) != 0 {
+                original = StoreError.cleanupFailed(original: original, cleanup: Self.failure())
+            }
+            if unlinkat(directory, staging, 0) != 0, errno != ENOENT {
+                throw StoreError.cleanupFailed(original: original, cleanup: Self.failure())
+            }
+            throw original
         }
     }
 
@@ -109,6 +126,8 @@ public struct TranscriptStore {
     public func read(
         _ scope: Scope, maxChunkBytes: Int, _ consume: (Data) throws -> Void
     ) throws -> Bool {
+        try acquire()
+        defer { release() }
         guard maxChunkBytes > 0 else { throw StoreError.invalidChunkBound }
         try Task.checkCancellation()
         return try withAccount(scope.account, create: false) { directory in
@@ -136,6 +155,8 @@ public struct TranscriptStore {
 
     /// Deletes one completed result, leaving all others and any staging data untouched.
     public func delete(_ scope: Scope) throws {
+        try acquire()
+        defer { release() }
         _ = try withAccount(scope.account, create: false) { directory in
             if unlinkat(directory, Self.name(scope), 0) != 0, errno != ENOENT { throw Self.failure() }
         }
@@ -144,6 +165,8 @@ public struct TranscriptStore {
     /// Deletes the account's directory, including staging files. The caller must first stop
     /// all users of this store; this operation alone does not implement logout or retry.
     public func deleteAccount(_ account: String) throws {
+        try acquire()
+        defer { release() }
         let accountURL = root.appending(path: Self.digest(account), directoryHint: .isDirectory)
         // Verify both components without following links before recursive deletion. The
         // exclusive-owner requirement rules out concurrent replacement of these paths.
@@ -151,57 +174,41 @@ public struct TranscriptStore {
         try FileManager.default.removeItem(at: accountURL)
     }
 
-    public final class Writer {
-        private var fd: Int32
-        private let maxChunkBytes: Int
-        private var failure: (any Error)?
-
-        fileprivate init(fd: Int32, maxChunkBytes: Int) {
-            self.fd = fd
-            self.maxChunkBytes = maxChunkBytes
-        }
-
-        public func append(_ bytes: Data) throws {
-            guard fd >= 0 else { throw StoreError.writerClosed }
-            if let failure { throw failure }
-            do {
+    private static func write(_ bytes: Data, to fd: Int32) throws {
+        try bytes.withUnsafeBytes { buffer in
+            var offset = 0
+            while offset < buffer.count {
                 try Task.checkCancellation()
-                guard bytes.count <= maxChunkBytes else { throw StoreError.chunkTooLarge }
-                try bytes.withUnsafeBytes { buffer in
-                    var offset = 0
-                    while offset < buffer.count {
-                        try Task.checkCancellation()
-                        let count = Darwin.write(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
-                        if count < 0, errno == EINTR { continue }
-                        guard count > 0 else { throw count == 0 ? POSIXError(.EIO) : TranscriptStore.failure() }
-                        offset += count
-                    }
-                }
-            } catch {
-                failure = error
-                throw error
+                let count = Darwin.write(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { throw count == 0 ? POSIXError(.EIO) : failure() }
+                offset += count
             }
         }
+    }
 
-        fileprivate func finish() throws {
-            if let failure { throw failure }
-            let descriptor = fd
-            fd = -1
-            guard close(descriptor) == 0 else { throw TranscriptStore.failure() }
+    private func acquire() throws {
+        let acquired = busy.withLock { state in
+            guard !state else { return false }
+            state = true
+            return true
         }
+        guard acquired else { throw StoreError.busy }
+    }
 
-        fileprivate func invalidate() throws {
-            if fd >= 0 {
-                let descriptor = fd
-                fd = -1
-                guard close(descriptor) == 0 else { throw TranscriptStore.failure() }
-            }
-        }
+    private func release() {
+        busy.withLock { $0 = false }
     }
 
     private func withAccount<T>(
         _ account: String, create: Bool, _ body: (Int32) throws -> T
     ) throws -> T? {
+        guard let accountFD = try openAccount(account, create: create) else { return nil }
+        defer { close(accountFD) }
+        return try body(accountFD)
+    }
+
+    private func openAccount(_ account: String, create: Bool) throws -> Int32? {
         if create {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         }
@@ -230,9 +237,12 @@ public struct TranscriptStore {
             if !create, errno == ENOENT { return nil }
             throw Self.failure()
         }
-        defer { close(accountFD) }
-        if create, fchmod(accountFD, mode_t(0o700)) != 0 { throw Self.failure() }
-        return try body(accountFD)
+        if create, fchmod(accountFD, mode_t(0o700)) != 0 {
+            let error = Self.failure()
+            close(accountFD)
+            throw error
+        }
+        return accountFD
     }
 
     private static func digest(_ value: String) -> String {

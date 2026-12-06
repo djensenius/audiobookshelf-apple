@@ -19,14 +19,12 @@ import Testing
         return found ? chunks : nil
     }
 
-    private func put(_ store: TranscriptStore, _ scope: TranscriptStore.Scope, _ bytes: [UInt8]) throws {
-        try store.replace(scope, maxChunkBytes: 2) { writer in
-            for byte in bytes { try writer.append(Data([byte])) }
-            return .complete
-        }
+    private func put(_ store: TranscriptStore, _ scope: TranscriptStore.Scope, _ bytes: [UInt8]) async throws {
+        let steps = Steps(bytes.map { .chunk(Data([$0])) } + [.complete])
+        try await store.replace(scope, maxChunkBytes: 2) { try await steps.next() }
     }
 
-    @Test func isolationBoundsRestartAndNoEviction() throws {
+    @Test func isolationBoundsRestartAndNoEviction() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
         let otherAccount = TranscriptStore.Scope(account: "other", item: "../item", episode: "episode/1")
@@ -36,7 +34,7 @@ import Testing
         let emptyEpisode = TranscriptStore.Scope(account: "../account", item: "../item", episode: "")
         let scopes = [scope, otherAccount, otherItem, otherEpisode, book, emptyEpisode]
         for (index, key) in scopes.enumerated() {
-            try put(store, key, [UInt8(index), 1, 2, 3, 4, 5, 6])
+            try await put(store, key, [UInt8(index), 1, 2, 3, 4, 5, 6])
         }
         #expect(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         let restarted = TranscriptStore(root: root)
@@ -55,50 +53,34 @@ import Testing
         try restarted.delete(scope)
     }
 
-    @Test func abandonedAndFailedWritesPreserveCompletedObject() throws {
+    @Test func abandonedAndFailedWritesPreserveCompletedObject() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
-        try put(store, scope, [1, 2, 3])
-        try store.replace(scope, maxChunkBytes: 2) { writer in
-            try writer.append(Data([9, 9]))
-            return .abandon
+        try await put(store, scope, [1, 2, 3])
+        let abandoned = Steps([.chunk(Data([9, 9])), .abandon])
+        try await store.replace(scope, maxChunkBytes: 2) { try await abandoned.next() }
+        let failing = Steps([.chunk(Data([8]))], failure: .ENOSPC)
+        await #expect(throws: POSIXError(.ENOSPC)) {
+            try await store.replace(scope, maxChunkBytes: 2) { try await failing.next() }
         }
-        #expect(throws: POSIXError(.ENOSPC)) {
-            try store.replace(scope, maxChunkBytes: 2) { writer in
-                try writer.append(Data([8]))
-                throw POSIXError(.ENOSPC)
-            }
-        }
-        #expect(throws: TranscriptStore.StoreError.self) {
-            try store.replace(scope, maxChunkBytes: 2) { writer in
-                do { try writer.append(Data([1, 2, 3])) } catch {}
-                return .complete
-            }
+        await #expect(throws: TranscriptStore.StoreError.self) {
+            try await store.replace(scope, maxChunkBytes: 2) { .chunk(Data([1, 2, 3])) }
         }
         #expect(try read(store, scope) == [Data([1, 2, 3])])
-        var savedWriter: TranscriptStore.Writer?
-        try store.replace(scope, maxChunkBytes: 2) { writer in
-            savedWriter = writer
-            try writer.append(Data([4, 5]))
-            try writer.append(Data([6]))
-            return .complete
-        }
-        #expect(throws: TranscriptStore.StoreError.self) { try savedWriter?.append(Data([7])) }
+        let replacement = Steps([.chunk(Data([4, 5])), .chunk(Data([6])), .complete])
+        try await store.replace(scope, maxChunkBytes: 2) { try await replacement.next() }
         #expect(try read(TranscriptStore(root: root), scope) == [Data([4, 5, 6])])
     }
 
     @Test func cancelledProducerCannotPublish() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
-        try put(store, scope, [1, 2, 3])
+        try await put(store, scope, [1, 2, 3])
         let root = root
         let scope = scope
         let task = Task {
-            try TranscriptStore(root: root).replace(scope, maxChunkBytes: 2) { writer in
-                try writer.append(Data([8, 9]))
-                withUnsafeCurrentTask { $0?.cancel() }
-                return .complete
-            }
+            let steps = CancelledSteps()
+            try await TranscriptStore(root: root).replace(scope, maxChunkBytes: 2) { await steps.next() }
         }
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(try read(store, scope) == [Data([1, 2, 3])])
@@ -107,17 +89,15 @@ import Testing
         #expect(!entries.contains { $0.hasPrefix(".staging-") })
     }
 
-    @Test func largeReadBoundUsesSmallBufferWithoutTruncation() throws {
+    @Test func largeReadBoundUsesSmallBufferWithoutTruncation() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
-        try put(store, scope, [1, 2, 3])
+        try await put(store, scope, [1, 2, 3])
         #expect(try read(store, scope, bound: .max) == [Data([1, 2, 3])])
 
         let bytes = Data(repeating: 42, count: 64 * 1024 + 3)
-        try store.replace(scope, maxChunkBytes: bytes.count) { writer in
-            try writer.append(bytes)
-            return .complete
-        }
+        let steps = Steps([.chunk(bytes), .complete])
+        try await store.replace(scope, maxChunkBytes: bytes.count) { try await steps.next() }
         let chunks = try #require(try read(store, scope, bound: .max))
         #expect(chunks.map(\.count) == [64 * 1024, 3])
         #expect(chunks.reduce(into: Data(), { $0.append($1) }) == bytes)
@@ -126,7 +106,7 @@ import Testing
     @Test func cancelledReadStopsAfterFirstChunk() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
-        try put(store, scope, [1, 2, 3, 4, 5])
+        try await put(store, scope, [1, 2, 3, 4, 5])
         let root = root
         let scope = scope
         let task = Task {
@@ -152,16 +132,116 @@ import Testing
         #expect(try read(store, scope) == [Data([1, 2, 3]), Data([4, 5])])
     }
 
-    @Test func invalidBoundsAndStagingFailClosed() throws {
+    @Test func suspendedProducerRejectsOverlappingOperationsAndThenCommits() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
-        #expect(throws: TranscriptStore.StoreError.self) {
-            try store.replace(scope, maxChunkBytes: 0) { _ in .complete }
+        try await put(store, scope, [1, 2, 3])
+        let (arrivals, arrived) = AsyncStream<Void>.makeStream()
+        let gate = ManualGate()
+        let steps = GatedSteps(arrived: arrived, gate: gate, fail: false)
+        let scope = scope
+        let task = Task {
+            defer { arrived.finish() }
+            try await store.replace(scope, maxChunkBytes: 2) { try await steps.next() }
         }
+        var iterator = arrivals.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+        expectBusy { try store.read(scope, maxChunkBytes: 2) { _ in } }
+        expectBusy { try store.read(scope, maxChunkBytes: 0) { _ in } }
+        expectBusy { try store.delete(scope) }
+        expectBusy { try store.deleteAccount("different-account") }
+        do {
+            let other = TranscriptStore.Scope(account: "different-account", item: "different-item")
+            try await store.replace(other, maxChunkBytes: 2) { .complete }
+            Issue.record("Overlapping replacement succeeded")
+        } catch {
+            expectBusyError(error)
+        }
+        await gate.open()
+        try await task.value
+        #expect(try read(store, scope) == [Data([8, 9, 7])])
+        try store.read(scope, maxChunkBytes: 2) { _ in
+            expectBusy { try store.delete(scope) }
+        }
+        #expect(try read(store, scope) == [Data([8, 9, 7])])
+    }
+
+    @Test func suspendedProducerFailurePreservesOldBytesAndReleasesGate() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(root: root)
+        try await put(store, scope, [1, 2, 3])
+        let (arrivals, arrived) = AsyncStream<Void>.makeStream()
+        let gate = ManualGate()
+        let steps = GatedSteps(arrived: arrived, gate: gate, fail: true)
+        let scope = scope
+        let task = Task {
+            defer { arrived.finish() }
+            try await store.replace(scope, maxChunkBytes: 2) { try await steps.next() }
+        }
+        var iterator = arrivals.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+        expectBusy { try store.delete(scope) }
+        await gate.open()
+        await #expect(throws: POSIXError(.ENOSPC)) { try await task.value }
+        #expect(try read(store, scope) == [Data([1, 2, 3])])
+        let entries = try FileManager.default.contentsOfDirectory(
+            atPath: root.appending(path: digest(scope.account)).path())
+        #expect(!entries.contains { $0.hasPrefix(".staging-") })
+        try store.delete(scope)
+        #expect(try read(store, scope) == nil)
+    }
+
+    @Test func suspendedCancellationPreservesOldBytesAndReleasesGate() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(root: root)
+        try await put(store, scope, [1, 2, 3])
+        let (arrivals, arrived) = AsyncStream<Void>.makeStream()
+        let gate = ManualGate()
+        let steps = GatedSteps(arrived: arrived, gate: gate, fail: false)
+        let scope = scope
+        let task = Task {
+            defer { arrived.finish() }
+            try await store.replace(scope, maxChunkBytes: 2) { try await steps.next() }
+        }
+        var iterator = arrivals.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+        task.cancel()
+        expectBusy { try store.delete(scope) }
+        await gate.open()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(try read(store, scope) == [Data([1, 2, 3])])
+        let entries = try FileManager.default.contentsOfDirectory(
+            atPath: root.appending(path: digest(scope.account)).path())
+        #expect(!entries.contains { $0.hasPrefix(".staging-") })
+    }
+
+    private func expectBusy(_ operation: () throws -> Void) {
+        do {
+            try operation()
+            Issue.record("Overlapping operation succeeded")
+        } catch {
+            expectBusyError(error)
+        }
+    }
+
+    private func expectBusyError(_ error: any Error) {
+        guard let error = error as? TranscriptStore.StoreError, case .busy = error else {
+            Issue.record("Expected busy, got \(error)")
+            return
+        }
+    }
+
+    @Test func invalidBoundsAndStagingFailClosed() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(root: root)
+        await #expect(throws: TranscriptStore.StoreError.self) {
+            try await store.replace(scope, maxChunkBytes: 0) { .complete }
+        }
+
         #expect(throws: TranscriptStore.StoreError.self) {
             try store.read(scope, maxChunkBytes: -1) { _ in }
         }
-        try put(store, scope, [1])
+        try await put(store, scope, [1])
         let account = root.appending(path: digest(scope.account))
         let staging = account.appending(path: ".staging-abandoned")
         try Data([99]).write(to: staging)
@@ -170,20 +250,18 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: staging.path(percentEncoded: false)))
     }
 
-    @Test func pathAndCommitFailuresAreNotAbsenceOrSuccess() throws {
+    @Test func pathAndCommitFailuresAreNotAbsenceOrSuccess() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
-        try put(store, scope, [1])
+        try await put(store, scope, [1])
         let account = root.appending(path: digest(scope.account))
         let name = "episode-\(digest(scope.item))-\(digest(scope.episode!))"
         let destination = account.appending(path: name)
         try FileManager.default.removeItem(at: destination)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
-        #expect(throws: POSIXError.self) {
-            try store.replace(scope, maxChunkBytes: 1) { writer in
-                try writer.append(Data([2]))
-                return .complete
-            }
+        let steps = Steps([.chunk(Data([2])), .complete])
+        await #expect(throws: POSIXError.self) {
+            try await store.replace(scope, maxChunkBytes: 1) { try await steps.next() }
         }
         #expect(throws: POSIXError.self) { try read(store, scope) }
         #expect(throws: POSIXError.self) { try store.delete(scope) }
@@ -191,25 +269,114 @@ import Testing
         try FileManager.default.createSymbolicLink(at: account, withDestinationURL: root.deletingLastPathComponent())
         #expect(throws: POSIXError.self) { try read(store, scope) }
         #expect(throws: POSIXError.self) { try store.deleteAccount(scope.account) }
-        #expect(throws: POSIXError.self) { try put(store, scope, [3]) }
+        await #expect(throws: POSIXError.self) { try await put(store, scope, [3]) }
     }
 
-    @Test func failedRenamePreservesOldResultAndReportsFailedCleanup() throws {
+    @Test func failedRenamePreservesOldResultAndReportsFailedCleanup() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
-        try put(store, scope, [1, 2])
+        try await put(store, scope, [1, 2])
         let account = root.appending(path: digest(scope.account)).path(percentEncoded: false)
         defer { chmod(account, 0o700) }
-        #expect(throws: TranscriptStore.StoreError.self) {
-            try store.replace(scope, maxChunkBytes: 2) { writer in
-                try writer.append(Data([8, 9]))
-                guard chmod(account, 0o500) == 0 else { throw POSIXError(.EIO) }
-                return .complete
+        let steps = PermissionSteps(account: account)
+        do {
+            try await store.replace(scope, maxChunkBytes: 2) { try await steps.next() }
+            Issue.record("Rename unexpectedly succeeded")
+        } catch {
+            guard let storeError = error as? TranscriptStore.StoreError,
+                case .cleanupFailed(original: let original, cleanup: let cleanup) = storeError
+            else {
+                Issue.record("Expected cleanup failure, got \(error)")
+                return
             }
+            #expect(original is POSIXError)
+            #expect(cleanup is POSIXError)
         }
         #expect(chmod(account, 0o700) == 0)
         #expect(try read(store, scope) == [Data([1, 2])])
         let entries = try FileManager.default.contentsOfDirectory(atPath: account)
         #expect(entries.contains { $0.hasPrefix(".staging-") })
+    }
+}
+
+private actor Steps {
+    private var steps: [TranscriptStore.ProducerStep]
+    private let failure: POSIXErrorCode
+
+    init(_ steps: [TranscriptStore.ProducerStep], failure: POSIXErrorCode = .EINVAL) {
+        self.steps = steps
+        self.failure = failure
+    }
+
+    func next() throws -> TranscriptStore.ProducerStep {
+        guard !steps.isEmpty else { throw POSIXError(failure) }
+        return steps.removeFirst()
+    }
+}
+
+private actor CancelledSteps {
+    private var first = true
+    func next() -> TranscriptStore.ProducerStep {
+        if first {
+            first = false
+            return .chunk(Data([8, 9]))
+        }
+        withUnsafeCurrentTask { $0?.cancel() }
+        return .complete
+    }
+}
+
+private actor PermissionSteps {
+    private let account: String
+    private var first = true
+    init(account: String) { self.account = account }
+    func next() throws -> TranscriptStore.ProducerStep {
+        if first {
+            first = false
+            return .chunk(Data([8, 9]))
+        }
+        guard chmod(account, 0o500) == 0 else { throw POSIXError(.EIO) }
+        return .complete
+    }
+}
+
+private actor GatedSteps {
+    private let arrived: AsyncStream<Void>.Continuation
+    private let gate: ManualGate
+    private let fail: Bool
+    private var index = 0
+
+    init(arrived: AsyncStream<Void>.Continuation, gate: ManualGate, fail: Bool) {
+        self.arrived = arrived
+        self.gate = gate
+        self.fail = fail
+    }
+
+    func next() async throws -> TranscriptStore.ProducerStep {
+        index += 1
+        if index == 1 { return .chunk(Data([8, 9])) }
+        if index == 2 {
+            arrived.yield()
+            await gate.wait()
+            if fail { throw POSIXError(.ENOSPC) }
+            return .chunk(Data([7]))
+        }
+        return .complete
+    }
+}
+
+private actor ManualGate {
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        if released { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func open() {
+        released = true
+        waiter?.resume()
+        waiter = nil
     }
 }
