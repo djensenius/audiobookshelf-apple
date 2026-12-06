@@ -111,7 +111,8 @@ public struct TimedTranscript: Sendable {
     }
 
     /// Finds the cue containing a normalized global playback time, without snapping across gaps.
-    /// Returns nil for non-finite times, silence, gaps and the exact end of a cue.
+    /// Cues are half-open: at an end shared with the next cue, the next cue is returned.
+    /// Returns nil for non-finite times, silence, gaps and ends without an adjacent cue.
     public func cue(at time: Double) -> Cue? {
         guard time.isFinite else { return nil }
         var lower = 0
