@@ -179,11 +179,11 @@ public final class EPUBPairingSessionAuthority {
 
 /// In-memory confirmation policy. It neither persists pairings nor computes alignment evidence.
 ///
-/// The authoritative action owner must begin each selection or evidence change synchronously,
-/// before any asynchronous work. A delayed completion must apply its original intent, never begin
-/// another one. Every operation checks the session authority synchronously; an old selection
-/// cannot survive a session departure and reentry. The caller must bind evidence to the actual
-/// sources used and report changes before use.
+/// The authoritative action owner must begin each selection, evidence change or revocation
+/// synchronously, before any asynchronous work. A delayed completion must use its original intent,
+/// never begin another one. Every operation checks the session authority synchronously; an old
+/// selection cannot survive a session departure and reentry. The caller must bind evidence to the
+/// actual sources used and report changes before use.
 @MainActor
 public final class EPUBPairing {
     public struct SelectionIntent: Sendable, Hashable {
@@ -196,6 +196,10 @@ public final class EPUBPairing {
     }
 
     public struct ConfirmationRequest: Sendable, Hashable {
+        fileprivate let id: UUID
+    }
+
+    public struct RevocationIntent: Sendable, Hashable {
         fileprivate let id: UUID
     }
 
@@ -212,12 +216,18 @@ public final class EPUBPairing {
         let session: EPUBPairingSessionAuthority.Session
     }
 
+    private struct PendingRevocation {
+        let intent: RevocationIntent
+        let selectionToken: SelectionToken
+    }
+
     private weak var authority: EPUBPairingSessionAuthority?
     private let ownerID = UUID()
     private var intentGeneration: UInt64
     private var pendingSelection: PendingSelection?
     private var selection: Selection?
     private var pending: ConfirmationRequest?
+    private var pendingRevocation: PendingRevocation?
     private var confirmations: [EPUBPairIdentity: EPUBPairRevisions] = [:]
 
     fileprivate init(authority: EPUBPairingSessionAuthority, initialIntentGeneration: UInt64) {
@@ -247,6 +257,7 @@ public final class EPUBPairing {
     ) -> SelectionIntent? {
         guard let current = authority?.current, current.token == session else { return nil }
         pendingSelection = nil
+        pendingRevocation = nil
         pending = nil
         selection = nil
         // Never wrap and allow an old intent to become current again.
@@ -302,6 +313,7 @@ public final class EPUBPairing {
 
     /// Accepts an explicit listener confirmation once. Unverifiable evidence authorizes only the
     /// immediate action represented by `true`; it is never saved as reusable confirmation.
+    /// Success rotates the selection token; later actions must capture the new token at origin.
     @discardableResult
     public func confirm(_ request: ConfirmationRequest) -> Bool {
         guard let selection = currentSelection else {
@@ -310,24 +322,43 @@ public final class EPUBPairing {
         }
         guard pending == request else { return false }
         pending = nil
+        pendingRevocation = nil
         if let revisions = selection.evidence.revisions(for: selection.pair) {
             confirmations[selection.pair] = revisions
         } else {
             confirmations.removeValue(forKey: selection.pair)
         }
-        return true
-    }
-
-    /// Revokes the selection the action was chosen from, never a later selection or account.
-    /// Rotates its token so a delayed revoke cannot affect a subsequent confirmation.
-    @discardableResult
-    public func revoke(_ token: SelectionToken) -> Bool {
-        guard let selection = currentSelection, selection.token == token else { return false }
-        pending = nil
-        confirmations.removeValue(forKey: selection.pair)
         self.selection = Selection(
             pair: selection.pair, evidence: selection.evidence, session: selection.session,
             token: SelectionToken(id: UUID()))
+        return true
+    }
+
+    /// Begin synchronously at the authoritative revoke action, never from a delayed callback.
+    /// Revocation takes effect immediately: reuse and the previous question are withdrawn, and
+    /// the selection token rotates. The intent may only be used to acknowledge this revocation.
+    @discardableResult
+    public func beginRevocation(for token: SelectionToken) -> RevocationIntent? {
+        guard let selection = currentSelection, selection.token == token else { return nil }
+        pending = nil
+        confirmations.removeValue(forKey: selection.pair)
+        let newToken = SelectionToken(id: UUID())
+        self.selection = Selection(
+            pair: selection.pair, evidence: selection.evidence, session: selection.session,
+            token: newToken)
+        let intent = RevocationIntent(id: UUID())
+        pendingRevocation = PendingRevocation(intent: intent, selectionToken: newToken)
+        return intent
+    }
+
+    /// Acknowledges an unsuperseded revocation once. It performs no persistence or other I/O.
+    /// A newer confirmation, revocation, selection or session makes a delayed completion a no-op.
+    @discardableResult
+    public func completeRevocation(_ intent: RevocationIntent) -> Bool {
+        guard let pendingRevocation, pendingRevocation.intent == intent,
+            let selection = currentSelection, selection.token == pendingRevocation.selectionToken
+        else { return false }
+        self.pendingRevocation = nil
         return true
     }
 }

@@ -237,7 +237,8 @@ import Testing
         #expect(!policy.applyEvidence(newerB, evidence: .unverifiable))
         #expect(policy.selectionToken(for: session) == bToken)
         #expect(policy.confirm(questionB))
-        #expect(alias.hasReusableConfirmation(for: bToken))
+        #expect(!alias.hasReusableConfirmation(for: bToken))
+        #expect(Self.canReuse(alias, authority))
     }
 
     @Test func staleEvidenceCannotInvalidateNewerEvidenceForSamePair() throws {
@@ -276,11 +277,78 @@ import Testing
         let newQuestion = try Self.request(alias, authority)
         #expect(!policy.revoke(oldToken))
         #expect(alias.confirm(newQuestion))
-        #expect(alias.hasReusableConfirmation(for: newToken))
+        let confirmedToken = try #require(policy.selectionToken(for: session))
+        #expect(confirmedToken != newToken)
+        #expect(alias.hasReusableConfirmation(for: confirmedToken))
         #expect(!policy.revoke(oldToken))
-        #expect(alias.hasReusableConfirmation(for: newToken))
-        #expect(policy.revoke(newToken))
+        #expect(!policy.revoke(newToken))
+        #expect(alias.hasReusableConfirmation(for: confirmedToken))
+        #expect(policy.revoke(confirmedToken))
         #expect(!Self.canReuse(alias, authority))
+    }
+
+    @Test func delayedRevocationCannotRemoveNewerConfirmationAcrossAliases() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let alias = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let suggestion = EPUBPairSuggestion(pair: Self.pair())
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let oldToken = try #require(policy.selectionToken(for: session))
+        let oldQuestion = try Self.request(policy, authority)
+
+        // The authoritative action begins now, even if its completion is delayed.
+        let oldRevocation = try #require(alias.beginRevocation(for: oldToken))
+        #expect(!Self.canReuse(policy, authority))
+        #expect(!policy.confirm(oldQuestion))
+        let revokedToken = try #require(policy.selectionToken(for: session))
+        let newerQuestion = try Self.request(alias, authority)
+        #expect(policy.confirm(newerQuestion))
+        let confirmedToken = try #require(alias.selectionToken(for: session))
+        #expect(confirmedToken != revokedToken)
+        #expect(!alias.completeRevocation(oldRevocation))
+        #expect(alias.beginRevocation(for: oldToken) == nil)
+        #expect(alias.beginRevocation(for: revokedToken) == nil)
+        #expect(alias.hasReusableConfirmation(for: confirmedToken))
+
+        let validRevocation = try #require(policy.beginRevocation(for: confirmedToken))
+        #expect(!Self.canReuse(alias, authority))
+        let questionAfterRevocation = try Self.request(alias, authority)
+        #expect(alias.completeRevocation(validRevocation))
+        #expect(!policy.completeRevocation(validRevocation))
+        #expect(policy.confirm(questionAfterRevocation))
+        #expect(Self.canReuse(alias, authority))
+    }
+
+    @Test func revocationIntentsAreSupersededBySelectionRevocationAndSessionChanges() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let suggestion = EPUBPairSuggestion(pair: Self.pair())
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        let token = try #require(policy.selectionToken(for: session))
+        let first = try #require(policy.beginRevocation(for: token))
+        let secondToken = try #require(policy.selectionToken(for: session))
+        let second = try #require(policy.beginRevocation(for: secondToken))
+        #expect(!policy.completeRevocation(first))
+        #expect(policy.completeRevocation(second))
+
+        let thirdToken = try #require(policy.selectionToken(for: session))
+        let third = try #require(policy.beginRevocation(for: thirdToken))
+        let selection = try #require(policy.beginSelection(session: session, suggestion: suggestion))
+        #expect(!policy.completeRevocation(third))
+        #expect(policy.applyEvidence(selection, evidence: Self.evidence()))
+        let pending = try Self.request(policy, authority)
+        #expect(!policy.completeRevocation(third))
+        #expect(policy.confirm(pending))
+
+        let fourthToken = try #require(policy.selectionToken(for: session))
+        let fourth = try #require(policy.beginRevocation(for: fourthToken))
+        authority.invalidate()
+        #expect(!policy.completeRevocation(fourth))
+        authority.activate(account: Self.account, sessionID: 1)
+        #expect(!policy.completeRevocation(fourth))
     }
 
     @Test func pendingIntentCannotCrossSessionOrClearNewerIntent() throws {
@@ -517,5 +585,11 @@ private extension EPUBPairing {
     ) -> Bool {
         guard let intent = beginSelection(session: session, suggestion: suggestion) else { return false }
         return applyEvidence(intent, evidence: evidence)
+    }
+
+    @discardableResult
+    func revoke(_ token: SelectionToken) -> Bool {
+        guard let intent = beginRevocation(for: token) else { return false }
+        return completeRevocation(intent)
     }
 }
