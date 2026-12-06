@@ -95,6 +95,17 @@ import XCTest
             assertPrideDetail(in: app, after: "Item link")
             app.buttons["tabProbe.search"].press()
             assertSearchDetail(in: app, after: "Item link")
+            app.buttons["BackButton"].firstMatch.press()
+            let visibleSearch = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "hittable == true"), object: search)
+            XCTAssertEqual(
+                XCTWaiter().wait(for: [visibleSearch], timeout: Self.fixtureTimeout), .completed,
+                "Back did not show the Search root")
+            XCTAssertTrue(app.buttons["tab.search"].firstMatch.isSelected)
+            let details = app.descendants(matching: .any).matching(identifier: "item.detail").allElementsBoundByIndex
+            XCTAssertFalse(details.contains { $0.isHittable }, "A detail still covers the Search root")
+            app.buttons["tabProbe.restore"].press()
+            assertSearchDetail(in: app, after: "Restoration before Search link")
             app.buttons["tabProbe.home"].press()
             app.buttons["tabProbe.searchLink"].press()
             XCTAssertTrue(search.waitForExistence(timeout: Self.fixtureTimeout), "Search link did not show root")
