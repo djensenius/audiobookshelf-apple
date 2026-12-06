@@ -115,6 +115,37 @@ private final class BlockingTranscriptionEngine: TranscriptionJobEngine {
 }
 
 @MainActor
+private final class ControlledCancellationDispatch {
+    struct Signal: Sendable {
+        let task: Task<Void, Never>
+        let acknowledge: @MainActor @Sendable () -> Void
+    }
+
+    private(set) var pending: [Signal] = []
+
+    func dispatch(_ task: Task<Void, Never>, acknowledge: @escaping @MainActor @Sendable () -> Void) {
+        pending.append(Signal(task: task, acknowledge: acknowledge))
+    }
+
+    func release() async {
+        let signal = pending.removeFirst()
+        await Task.detached { signal.task.cancel() }.value
+        signal.acknowledge()
+    }
+
+    func releaseAll() {
+        let signals = pending
+        pending.removeAll()
+        for signal in signals {
+            Task {
+                await Task.detached { signal.task.cancel() }.value
+                signal.acknowledge()
+            }
+        }
+    }
+}
+
+@MainActor
 private final class JobHarness {
     struct Media: Hashable {
         let item: String
@@ -129,6 +160,7 @@ private final class JobHarness {
     var readiness: @MainActor (TranscriptionJob) -> Bool = { _ in true }
     var published: [(TranscriptionJob, UUID)] = []
     var onPublish: (@MainActor (TranscriptionJob) -> Void)?
+    var cancellationDispatch: TranscriptionCancellationDispatch?
     let previous = UUID()
     var callerResult: UUID
     lazy var jobs = TranscriptionJobs(
@@ -151,7 +183,8 @@ private final class JobHarness {
             self?.published.append((job, token))
             self?.callerResult = token
             self?.onPublish?(job)
-        })
+        },
+        cancellationDispatch: cancellationDispatch)
 
     init() { callerResult = previous }
 
@@ -701,6 +734,80 @@ struct TranscriptionJobsTests {
         try await h.waitForIdle()
         #expect(h.callerResult == newResult)
         #expect(h.published.map(\.0.id) == [next])
+    }
+
+    enum CancellationDrainOrder: CaseIterable {
+        case workerFirst, signalFirst
+    }
+
+    @Test(arguments: CancellationDrainOrder.allCases)
+    func cancellationHoldsSlotUntilBothWorkerAndSignalExit(order: CancellationDrainOrder) async throws {
+        let h = JobHarness()
+        let dispatch = ControlledCancellationDispatch()
+        h.cancellationDispatch = { task, acknowledge in dispatch.dispatch(task, acknowledge: acknowledge) }
+        var next: UUID?
+        defer {
+            if let next { h.jobs.cancel(next) }
+            h.engine.releaseAll()
+            dispatch.releaseAll()
+        }
+        await h.jobs.sessionDidStart(h.context())
+        let first = try h.start("first")
+        try await h.waitForCalls(1)
+        next = try h.start("next")
+        h.jobs.cancel(first)
+        h.jobs.cancel(first)
+        #expect(dispatch.pending.count == 1)
+        let signal = try #require(dispatch.pending.first)
+        var workerExited = false
+        let observer = Task {
+            await signal.task.value
+            workerExited = true
+        }
+        defer { observer.cancel() }
+
+        switch order {
+        case .workerFirst:
+            h.engine.complete(0, .success(.completed(UUID())))
+            try #require(await eventually { workerExited })
+            // Awaiting the actual worker proves finish returned, not merely a resume attempt.
+            await signal.task.value
+        case .signalFirst:
+            await dispatch.release()
+            #expect(signal.task.isCancelled)
+            #expect(dispatch.pending.isEmpty)
+            #expect(h.engine.calls[0].reply != nil)
+            #expect(!workerExited)
+        }
+        #expect(h.jobs.isWorkerBusy)
+        #expect(h.jobs.active?.state == .cancelling)
+        #expect(h.jobs.waiting.map(\.job.id) == [next])
+        #expect(h.engine.calls.count == 1)
+        #expect(h.published.isEmpty)
+        #expect(h.callerResult == h.previous)
+
+        switch order {
+        case .workerFirst:
+            await dispatch.release()
+        case .signalFirst:
+            h.engine.complete(0, .success(.completed(UUID())))
+            try #require(await eventually { workerExited })
+            await signal.task.value
+        }
+        try await h.waitForCalls(2)
+        #expect(dispatch.pending.isEmpty)
+        #expect(h.engine.calls.count == 2)
+        #expect(h.engine.calls[1].job.id == next)
+        #expect(h.jobs.waiting.isEmpty)
+        #expect(h.jobs.latest?.job.id == first)
+        #expect(h.jobs.latest?.state == .cancelled)
+        #expect(h.published.isEmpty)
+        let token = UUID()
+        h.engine.complete(1, .success(.completed(token)))
+        try await h.waitForIdle()
+        #expect(h.engine.calls.count == 2)
+        #expect(h.published.map(\.0.id) == [next])
+        #expect(h.callerResult == token)
     }
 
     @Test func cancellationBeforeEngineStartsDoesNotInvokeIt() async throws {

@@ -95,6 +95,10 @@ public final class TranscriptionSessionAuthority {
     fileprivate func detach() { onRevoke = nil }
 }
 
+/// Cancels off-main and acknowledges exactly once on the main actor after cancellation returns.
+typealias TranscriptionCancellationDispatch =
+    @MainActor (Task<Void, Never>, @escaping @MainActor @Sendable () -> Void) -> Void
+
 /// One app-owned coordinator holds at most one live engine call and ten waiting jobs.
 /// Its owner must retain one coordinator across views and sessions. This unwired foundation
 /// does not guarantee execution while backgrounded or after process termination.
@@ -148,6 +152,12 @@ public final class TranscriptionJobs: SessionParticipant {
     @ObservationIgnored private let isSessionReady: @MainActor (TranscriptionJob) -> Bool
     @ObservationIgnored private let isSourceCurrent: @MainActor (TranscriptionJob) -> Bool
     @ObservationIgnored private let publish: @MainActor (TranscriptionJob, UUID) -> Void
+    @ObservationIgnored private var cancellationDispatch: TranscriptionCancellationDispatch = { task, acknowledge in
+        DispatchQueue.global(qos: .utility).async {
+            task.cancel()
+            Task { @MainActor in acknowledge() }
+        }
+    }
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var worker: Worker?
     @ObservationIgnored private var parked: Parked?
@@ -191,6 +201,20 @@ public final class TranscriptionJobs: SessionParticipant {
         self.isSessionReady = isSessionReady
         self.isSourceCurrent = isSourceCurrent
         self.publish = publish
+    }
+
+    convenience init(
+        engine: any TranscriptionJobEngine,
+        sessionAuthority: @escaping @MainActor (SessionContext) -> TranscriptionSessionAuthority?,
+        isSessionReady: @escaping @MainActor (TranscriptionJob) -> Bool,
+        isSourceCurrent: @escaping @MainActor (TranscriptionJob) -> Bool,
+        publish: @escaping @MainActor (TranscriptionJob, UUID) -> Void,
+        cancellationDispatch: TranscriptionCancellationDispatch?
+    ) {
+        self.init(
+            engine: engine, sessionAuthority: sessionAuthority, isSessionReady: isSessionReady,
+            isSourceCurrent: isSourceCurrent, publish: publish)
+        if let cancellationDispatch { self.cancellationDispatch = cancellationDispatch }
     }
 
     /// Replaces the session, even when the identity is the same. No work starts here.
@@ -311,9 +335,8 @@ public final class TranscriptionJobs: SessionParticipant {
         self.worker?.cancellationRequested = true
         self.worker?.cancellationInFlight = true
         let id = worker.job.id
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            task.cancel()
-            Task { @MainActor [weak self] in self?.cancellationSignalled(id) }
+        cancellationDispatch(task) { [weak self] in
+            self?.cancellationSignalled(id)
         }
     }
 
