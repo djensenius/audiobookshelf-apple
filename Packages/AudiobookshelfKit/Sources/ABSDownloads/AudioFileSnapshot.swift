@@ -10,9 +10,12 @@ import Foundation
 /// mutation or replacement of the snapshot and keep the trusted private directory and its
 /// path stable. The caller must serialize access to this instance and its release.
 ///
-/// The directory must already exist on the source volume, have appropriate file protection,
-/// and be excluded from backup. The caller is responsible for those properties and for
-/// cleaning abandoned snapshots after crashes, without deleting other live snapshots.
+/// The directory must already exist on the source volume. The caller must ensure appropriate
+/// protection and backup exclusion for both the directory and the actual clone, including
+/// from creation onward, and verify and enforce those properties on the clone before use.
+/// Cloning copies source attributes and extended attributes (with system-documented exceptions)
+/// and inherits destination ACLs; the directory alone does not establish clone metadata.
+/// The caller must also clean abandoned snapshots after crashes, without deleting live snapshots.
 /// Cloning has no full-copy fallback. Retained original blocks and later changes can use
 /// storage, and release does not guarantee forensic erasure. Dropping this instance closes
 /// its directory descriptor but does not release the snapshot.
@@ -29,12 +32,18 @@ public final class AudioFileSnapshot {
     private let remove: (Int32, String) throws -> Void
     private var released = false
 
-    /// The caller retains ownership of `sourceFD`; this helper never closes it.
+    /// The caller retains ownership of `sourceFD`; this helper never closes it. `directory`
+    /// must be a local file URL without a query, fragment, user information or port.
     public convenience init(sourceFD: Int32, directory: URL) throws {
         try self.init(sourceFD: sourceFD, directory: directory, remove: Self.unlink)
     }
 
-    init(sourceFD: Int32, directory: URL, remove: @escaping (Int32, String) throws -> Void) throws {
+    init(
+        sourceFD: Int32,
+        directory: URL,
+        clone: (Int32, Int32, String) -> Int32 = { fclonefileat($0, $1, $2, 0) },
+        remove: @escaping (Int32, String) throws -> Void = AudioFileSnapshot.unlink
+    ) throws {
         var source = stat()
         guard fstat(sourceFD, &source) == 0 else {
             throw SystemError(operation: "fstat", code: errno)
@@ -42,7 +51,12 @@ public final class AudioFileSnapshot {
         guard source.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
             throw SystemError(operation: "regular file", code: EINVAL)
         }
-        guard directory.isFileURL else {
+        guard directory.isFileURL,
+            let components = URLComponents(url: directory, resolvingAgainstBaseURL: true),
+            components.query == nil, components.fragment == nil,
+            components.user == nil, components.password == nil, components.port == nil,
+            components.host == nil || components.host == "" || components.host?.lowercased() == "localhost"
+        else {
             throw SystemError(operation: "directory URL", code: EINVAL)
         }
         var path = directory.path(percentEncoded: false)
@@ -54,7 +68,7 @@ public final class AudioFileSnapshot {
         guard fd >= 0 else { throw SystemError(operation: "open directory", code: errno) }
 
         let name = "audio-snapshot-\(UUID().uuidString)"
-        guard fclonefileat(sourceFD, fd, name, 0) == 0 else {
+        guard clone(sourceFD, fd, name) == 0 else {
             let code = errno
             close(fd)
             throw SystemError(operation: "fclonefileat", code: code)

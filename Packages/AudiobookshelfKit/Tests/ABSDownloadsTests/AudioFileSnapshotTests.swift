@@ -91,6 +91,100 @@ import Testing
         }
     }
 
+    @Test func rejectsAmbiguousDirectoryURLsBeforeCloning() throws {
+        try withDirectory { directory in
+            let source = directory.appending(path: "source")
+            try Data("bytes".utf8).write(to: source)
+            let handle = try FileHandle(forReadingFrom: source)
+            defer { try? handle.close() }
+            let base = try #require(URLComponents(url: directory, resolvingAgainstBaseURL: true))
+            var variants: [URLComponents] = []
+            for value in ["q=1", ""] {
+                var components = base
+                components.query = value
+                variants.append(components)
+            }
+            for value in ["section", ""] {
+                var components = base
+                components.fragment = value
+                variants.append(components)
+            }
+            var remote = base
+            remote.host = "example.invalid"
+            variants.append(remote)
+            var user = base
+            user.host = "localhost"
+            user.user = "user"
+            variants.append(user)
+            var port = base
+            port.host = "localhost"
+            port.port = 1234
+            variants.append(port)
+
+            var cloneCalls = 0
+            for components in variants {
+                let url = try #require(components.url)
+                #expect(throws: AudioFileSnapshot.SystemError(operation: "directory URL", code: EINVAL)) {
+                    try AudioFileSnapshot(
+                        sourceFD: handle.fileDescriptor, directory: url,
+                        clone: { _, _, _ in
+                            cloneCalls += 1
+                            return -1
+                        })
+                }
+            }
+            #expect(cloneCalls == 0)
+            #expect(
+                try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) == ["source"]
+            )
+        }
+    }
+
+    @Test func acceptsLocalhostAndEncodedPath() throws {
+        try withDirectory { directory in
+            let destination = directory.appending(path: "space # and ?")
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            let source = directory.appending(path: "source")
+            try Data("bytes".utf8).write(to: source)
+            let handle = try FileHandle(forReadingFrom: source)
+            defer { try? handle.close() }
+            var components = try #require(URLComponents(url: destination, resolvingAgainstBaseURL: true))
+            components.host = "localhost"
+            let snapshot = try AudioFileSnapshot(sourceFD: handle.fileDescriptor, directory: #require(components.url))
+            defer { try? snapshot.release() }
+            #expect(try Data(contentsOf: snapshot.url) == Data("bytes".utf8))
+            try snapshot.release()
+        }
+    }
+
+    @Test func injectedCloneErrorsAreReportedWithoutFallback() throws {
+        try withDirectory { directory in
+            let source = directory.appending(path: "source")
+            try Data("bytes".utf8).write(to: source)
+            let handle = try FileHandle(forReadingFrom: source)
+            defer { try? handle.close() }
+            for code in [ENOTSUP, EXDEV, ENOSPC] {
+                var cloneCalls = 0
+                #expect(throws: AudioFileSnapshot.SystemError(operation: "fclonefileat", code: code)) {
+                    try AudioFileSnapshot(sourceFD: handle.fileDescriptor, directory: directory) { sourceFD, fd, name in
+                        cloneCalls += 1
+                        #expect(sourceFD == handle.fileDescriptor)
+                        #expect(fd >= 0)
+                        #expect(name.hasPrefix("audio-snapshot-"))
+                        errno = code
+                        return -1
+                    }
+                }
+                #expect(cloneCalls == 1)
+                #expect(
+                    try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) == [
+                        "source"
+                    ])
+                #expect(fcntl(handle.fileDescriptor, F_GETFD) != -1)
+            }
+        }
+    }
+
     @Test func releaseReportsFailureAndCanBeRetried() throws {
         try withDirectory { directory in
             let source = directory.appending(path: "source")
@@ -98,12 +192,14 @@ import Testing
             let handle = try FileHandle(forReadingFrom: source)
             defer { try? handle.close() }
             var fail = true
-            let snapshot = try AudioFileSnapshot(sourceFD: handle.fileDescriptor, directory: directory) { fd, name in
-                if fail { throw AudioFileSnapshot.SystemError(operation: "unlinkat", code: EACCES) }
-                guard unlinkat(fd, name, 0) == 0 else {
-                    throw AudioFileSnapshot.SystemError(operation: "unlinkat", code: errno)
-                }
-            }
+            let snapshot = try AudioFileSnapshot(
+                sourceFD: handle.fileDescriptor, directory: directory,
+                remove: { fd, name in
+                    if fail { throw AudioFileSnapshot.SystemError(operation: "unlinkat", code: EACCES) }
+                    guard unlinkat(fd, name, 0) == 0 else {
+                        throw AudioFileSnapshot.SystemError(operation: "unlinkat", code: errno)
+                    }
+                })
             defer { try? FileManager.default.removeItem(at: snapshot.url) }
             #expect(throws: AudioFileSnapshot.SystemError(operation: "unlinkat", code: EACCES)) {
                 try snapshot.release()
