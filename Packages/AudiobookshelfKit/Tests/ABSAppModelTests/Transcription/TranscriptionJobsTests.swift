@@ -229,7 +229,7 @@ private final class LifecycleJobHarness {
 
 @Suite @MainActor
 struct TranscriptionJobsTests {
-    @Test func reconnectPreservesCompletionAndQueuedWork() async throws {
+    @Test func directReconnectNotificationPreservesCompletionAndQueuedWork() async throws {
         let h = LifecycleJobHarness()
         defer { h.jobs.engine.releaseAll() }
         let context = try await h.started()
@@ -257,6 +257,91 @@ struct TranscriptionJobsTests {
             h.jobs.engine.complete(1, .success(.completed(UUID())))
             try await h.jobs.waitForIdle()
         }
+    }
+
+    @Test func lifecycleReconnectDeliversParkedCompletionBeforeFinalGateUpdate() async throws {
+        let h = LifecycleJobHarness()
+        let reconnectGate = Gate()
+        h.flusher.reconnectGate = reconnectGate
+        defer {
+            reconnectGate.open()
+            h.jobs.engine.releaseAll()
+        }
+        let context = try await h.started()
+        let first = try h.jobs.start("first", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        let queued = try h.jobs.start("queued", sessionID: context.sessionID)
+        let beforeRestoring = h.lifecycle.reconciledObservations
+        h.source.phase = .restoring
+        try #require(await eventually { h.lifecycle.reconciledObservations > beforeRestoring })
+        #expect(h.lifecycle.gate == .ready(identityA, isOffline: true))
+        let token = UUID()
+        h.jobs.engine.complete(0, .success(.completed(token)))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.jobs.waiting.map(\.job.id) == [queued])
+        #expect(h.jobs.published.isEmpty)
+
+        h.source.client = try makeClient()
+        h.source.phase = .active(identityA, isOffline: false)
+        try #require(await eventually { h.log.entries.contains("flusher.reconnect(a)") })
+        #expect(h.log.entries.contains("binder.reconnect(a)"))
+        #expect(h.lifecycle.gate == .ready(identityA, isOffline: true))
+        #expect(h.lifecycle.readySession?.sessionID == context.sessionID)
+        #expect(h.flusher.context?.sessionID == context.sessionID)
+        #expect(h.jobs.published.map(\.0.id) == [first])
+        #expect(h.jobs.callerResult == token)
+        try await h.jobs.waitForCalls(2)
+        #expect(h.jobs.engine.calls[1].job.id == queued)
+        reconnectGate.open()
+        try #require(await eventually { h.lifecycle.gate == .ready(identityA, isOffline: false) })
+        #expect(h.jobs.published.map(\.0.id) == [first])
+        h.jobs.engine.complete(1, .success(.completed(UUID())))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.published.map(\.0.id) == [first, queued])
+    }
+
+    @Test func lifecycleUnchangedReconnectNeedsExplicitReadinessNotification() async throws {
+        let h = LifecycleJobHarness()
+        defer { h.jobs.engine.releaseAll() }
+        let client = try makeClient()
+        h.source.restoredClient = client
+        h.source.restoredPhase = .active(identityA, isOffline: false)
+        let context = try await h.started()
+        #expect(context.client === client)
+        let first = try h.jobs.start("first", sessionID: context.sessionID)
+        try await h.jobs.waitForCalls(1)
+        let queued = try h.jobs.start("queued", sessionID: context.sessionID)
+        let beforeRestoring = h.lifecycle.reconciledObservations
+        h.source.phase = .restoring
+        try #require(await eventually { h.lifecycle.reconciledObservations > beforeRestoring })
+        let token = UUID()
+        h.jobs.engine.complete(0, .success(.completed(token)))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.jobs.active?.state == .awaitingReadiness)
+        #expect(h.jobs.jobs.waiting.map(\.job.id) == [queued])
+
+        let beforeRecovery = h.lifecycle.reconciledObservations
+        h.source.phase = .active(identityA, isOffline: false)
+        try #require(await eventually { h.lifecycle.reconciledObservations > beforeRecovery })
+        #expect(h.lifecycle.gate == .ready(identityA, isOffline: false))
+        #expect(h.source.client === client)
+        #expect(h.lifecycle.readySession?.sessionID == context.sessionID)
+        #expect(!h.log.entries.contains("binder.reconnect(a)"))
+        #expect(!h.log.entries.contains("flusher.reconnect(a)"))
+        #expect(h.jobs.published.isEmpty)
+        #expect(h.jobs.engine.calls.count == 1)
+
+        // The lifecycle emits no reconnect hook for an unchanged client/offline state.
+        // The future owner must notify readiness independently of that hook.
+        h.jobs.jobs.readinessDidChange(identity: identityA, sessionID: context.sessionID)
+        #expect(h.jobs.published.map(\.0.id) == [first])
+        #expect(h.jobs.callerResult == token)
+        try await h.jobs.waitForCalls(2)
+        #expect(h.jobs.engine.calls[1].job.id == queued)
+        h.jobs.engine.complete(1, .success(.completed(UUID())))
+        try await h.jobs.waitForIdle()
+        #expect(h.jobs.published.map(\.0.id) == [first, queued])
     }
 
     @Test func explicitReadinessNotificationResumesAnUnchangedLifecycleSession() async throws {
