@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ABSAppModel
@@ -8,6 +9,11 @@ import Testing
 @Suite struct TranscriptStoreTests {
     private let root = FileManager.default.temporaryDirectory.appending(path: "transcripts-\(UUID())")
     private let scope = TranscriptStore.Scope(account: "../account", item: "../item", episode: "episode/1")
+
+    enum ProtectionFailure: Sendable {
+        case account
+        case staging
+    }
 
     private func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -70,6 +76,33 @@ import Testing
         let replacement = Steps([.chunk(Data([4, 5])), .chunk(Data([6])), .complete])
         try await store.replace(scope, maxChunkBytes: 2) { try await replacement.next() }
         #expect(try read(TranscriptStore(root: root), scope) == [Data([4, 5, 6])])
+    }
+
+    @Test(arguments: [ProtectionFailure.account, .staging])
+    func protectionFailurePreservesCompletedObject(failure: ProtectionFailure) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(root: root)
+        try await put(store, scope, [1, 2, 3])
+        let account = root.appending(path: digest(scope.account), directoryHint: .isDirectory)
+        let protectedStore = TranscriptStore(root: root) { url in
+            if url == account, failure == .account { throw POSIXError(.EACCES) }
+            if url.lastPathComponent.hasPrefix(".staging-"), failure == .staging {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))
+                #expect((attributes[.size] as? NSNumber)?.intValue == 0)
+                throw POSIXError(.EACCES)
+            }
+        }
+        let producerCalled = Mutex(false)
+        await #expect(throws: POSIXError(.EACCES)) {
+            try await protectedStore.replace(scope, maxChunkBytes: 2) {
+                producerCalled.withLock { $0 = true }
+                return .complete
+            }
+        }
+        #expect(!producerCalled.withLock { $0 })
+        #expect(try read(protectedStore, scope) == [Data([1, 2, 3])])
+        let entries = try FileManager.default.contentsOfDirectory(atPath: account.path(percentEncoded: false))
+        #expect(!entries.contains { $0.hasPrefix(".staging-") })
     }
 
     @Test func cancelledProducerCannotPublish() async throws {

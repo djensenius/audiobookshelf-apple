@@ -6,10 +6,13 @@ import Synchronization
 /// Private, opaque transcript bytes. The caller supplies stable account, item and episode
 /// identities, an immutable source, and the authority to use them; hashes are path components,
 /// not authentication or encryption. Use a private application container, never an App Group.
-/// The root is excluded from backup; on iOS it uses complete-until-first-authentication file
-/// protection inherited by new files. On macOS the store relies on container and file
-/// permissions and does not provide encryption. A caller-selected root must be a local
-/// filesystem directory whose rename has POSIX atomic replacement semantics.
+/// The root is excluded from backup. For writes on iOS, the store requests
+/// complete-until-first-authentication file protection on the root, account directory and
+/// empty staging file before any producer bytes are written. It does not repair or verify
+/// protection on existing result files; device protection remains to be validated. On macOS
+/// the store relies on container and file permissions and does not provide encryption. A
+/// caller-selected root must be a local filesystem directory whose rename has POSIX atomic
+/// replacement semantics.
 ///
 /// One owner must own the only instance accessing this root. This instance rejects overlapping
 /// operations, including reentrant callbacks, without queuing them. It does not coordinate
@@ -55,12 +58,19 @@ public final class TranscriptStore: Sendable {
     }
 
     private let root: URL
+    private let protection: @Sendable (URL) throws -> Void
     private let busy = Mutex(false)
 
     /// `root` must be a trusted private directory owned exclusively by the caller.
     public init(root: URL = URL.applicationSupportDirectory.appending(path: "Transcripts", directoryHint: .isDirectory))
     {
         self.root = root
+        self.protection = Self.applyProtection
+    }
+
+    init(root: URL, protection: @escaping @Sendable (URL) throws -> Void) {
+        self.root = root
+        self.protection = protection
     }
 
     /// Requests one step at a time, awaiting the producer between bounded chunks. Returning
@@ -83,6 +93,8 @@ public final class TranscriptStore: Sendable {
         guard fd >= 0 else { throw Self.failure() }
         var descriptor = fd
         do {
+            try protection(
+                root.appending(path: Self.digest(scope.account), directoryHint: .isDirectory).appending(path: staging))
             while true {
                 try Task.checkCancellation()
                 let step = try await produce()
@@ -224,11 +236,7 @@ public final class TranscriptStore: Sendable {
             values.isExcludedFromBackup = true
             var directory = root
             try directory.setResourceValues(values)
-            #if os(iOS)
-                try FileManager.default.setAttributes(
-                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                    ofItemAtPath: root.path(percentEncoded: false))
-            #endif
+            try protection(root)
         }
         let name = Self.digest(account)
         if create, mkdirat(rootFD, name, mode_t(0o700)) != 0, errno != EEXIST { throw Self.failure() }
@@ -242,7 +250,23 @@ public final class TranscriptStore: Sendable {
             close(accountFD)
             throw error
         }
+        if create {
+            do {
+                try protection(root.appending(path: name, directoryHint: .isDirectory))
+            } catch {
+                close(accountFD)
+                throw error
+            }
+        }
         return accountFD
+    }
+
+    private static func applyProtection(_ url: URL) throws {
+        #if os(iOS)
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: url.path(percentEncoded: false))
+        #endif
     }
 
     private static func digest(_ value: String) -> String {
