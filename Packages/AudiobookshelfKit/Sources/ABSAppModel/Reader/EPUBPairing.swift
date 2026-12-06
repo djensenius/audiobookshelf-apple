@@ -136,17 +136,20 @@ public final class EPUBPairingSessionAuthority {
     }
 
     /// There is exactly one pairing store per authority; all references share its state.
-    public private(set) lazy var pairing = EPUBPairing(authority: self)
+    public private(set) lazy var pairing = EPUBPairing(
+        authority: self, initialIntentGeneration: initialIntentGeneration)
     fileprivate private(set) var current: Session?
     /// Captured by the operation's origin, never obtained again by a stale callback.
     public var sessionToken: SessionToken? { current?.token }
     private let id = UUID()
+    private let initialIntentGeneration: UInt64
     private var generation: UInt64
     private var exhausted = false
 
-    /// The nonzero starting value is a test seam for overflow.
-    init(initialGeneration: UInt64 = 0) {
+    /// The nonzero starting values are test seams for overflow.
+    init(initialGeneration: UInt64 = 0, initialIntentGeneration: UInt64 = 0) {
         generation = initialGeneration
+        self.initialIntentGeneration = initialIntentGeneration
     }
 
     /// Used only by a future trusted producer; each activation is a new authority instance,
@@ -176,11 +179,18 @@ public final class EPUBPairingSessionAuthority {
 
 /// In-memory confirmation policy. It neither persists pairings nor computes alignment evidence.
 ///
-/// The owner must report selection or evidence changes with `select`. Every operation checks the
-/// authority synchronously; an old selection cannot survive a session departure and reentry.
-/// The caller must bind evidence to the actual sources used and report changes before use.
+/// The authoritative action owner must begin each selection or evidence change synchronously,
+/// before any asynchronous work. A delayed completion must apply its original intent, never begin
+/// another one. Every operation checks the session authority synchronously; an old selection
+/// cannot survive a session departure and reentry. The caller must bind evidence to the actual
+/// sources used and report changes before use.
 @MainActor
 public final class EPUBPairing {
+    public struct SelectionIntent: Sendable, Hashable {
+        fileprivate let ownerID: UUID
+        fileprivate let generation: UInt64
+    }
+
     public struct SelectionToken: Sendable, Hashable {
         fileprivate let id: UUID
     }
@@ -196,13 +206,23 @@ public final class EPUBPairing {
         let token: SelectionToken
     }
 
+    private struct PendingSelection {
+        let intent: SelectionIntent
+        let pair: EPUBPairIdentity
+        let session: EPUBPairingSessionAuthority.Session
+    }
+
     private weak var authority: EPUBPairingSessionAuthority?
+    private let ownerID = UUID()
+    private var intentGeneration: UInt64
+    private var pendingSelection: PendingSelection?
     private var selection: Selection?
     private var pending: ConfirmationRequest?
     private var confirmations: [EPUBPairIdentity: EPUBPairRevisions] = [:]
 
-    fileprivate init(authority: EPUBPairingSessionAuthority) {
+    fileprivate init(authority: EPUBPairingSessionAuthority, initialIntentGeneration: UInt64) {
         self.authority = authority
+        intentGeneration = initialIntentGeneration
     }
 
     private var currentSelection: Selection? {
@@ -214,20 +234,42 @@ public final class EPUBPairing {
         return selection
     }
 
-    /// Replaces the selection only for the session the caller captured before starting its work.
-    /// A stale session does nothing, including leaving a newer session's selection intact.
-    /// A missing or mismatched suggestion clears the selection for a current session. Observed
-    /// changed or unverifiable evidence discards the pair's old confirmation.
+    /// Begins the action's selection synchronously, before fetching or computing evidence. It
+    /// immediately withdraws the previous selection and question. A missing or mismatched
+    /// suggestion clears them without an intent. A stale session does nothing.
+    ///
+    /// The caller must invoke this at the authoritative action, never from a delayed completion.
+    /// The intent captures the pair, so an evidence result cannot silently change its target.
     @discardableResult
-    public func select(
+    public func beginSelection(
         session: EPUBPairingSessionAuthority.SessionToken,
-        suggestion: EPUBPairSuggestion?, evidence: EPUBPairRevisionEvidence
-    ) -> Bool {
-        guard let current = authority?.current, current.token == session else { return false }
+        suggestion: EPUBPairSuggestion?
+    ) -> SelectionIntent? {
+        guard let current = authority?.current, current.token == session else { return nil }
+        pendingSelection = nil
         pending = nil
         selection = nil
+        // Never wrap and allow an old intent to become current again.
+        guard intentGeneration < UInt64.max else { return nil }
+        intentGeneration += 1
         guard let pair = suggestion?.pair, sameAccount(pair.account, current.account)
+        else { return nil }
+        let intent = SelectionIntent(ownerID: ownerID, generation: intentGeneration)
+        pendingSelection = PendingSelection(intent: intent, pair: pair, session: current)
+        return intent
+    }
+
+    /// Applies evidence once, only for the latest intent and its still-current session. A stale
+    /// result changes nothing, including another intent, selection, confirmation or question.
+    @discardableResult
+    public func applyEvidence(_ intent: SelectionIntent, evidence: EPUBPairRevisionEvidence) -> Bool {
+        guard let pendingSelection, pendingSelection.intent == intent, let current = authority?.current,
+            current.token == pendingSelection.session.token,
+            sameAccount(current.account, pendingSelection.session.account),
+            sameAccount(current.account, pendingSelection.pair.account)
         else { return false }
+        self.pendingSelection = nil
+        let pair = pendingSelection.pair
         selection = Selection(
             pair: pair, evidence: evidence, session: current, token: SelectionToken(id: UUID()))
         if let previous = confirmations[pair], evidence.revisions(for: pair) != previous {
@@ -277,11 +319,15 @@ public final class EPUBPairing {
     }
 
     /// Revokes the selection the action was chosen from, never a later selection or account.
+    /// Rotates its token so a delayed revoke cannot affect a subsequent confirmation.
     @discardableResult
     public func revoke(_ token: SelectionToken) -> Bool {
         guard let selection = currentSelection, selection.token == token else { return false }
         pending = nil
         confirmations.removeValue(forKey: selection.pair)
+        self.selection = Selection(
+            pair: selection.pair, evidence: selection.evidence, session: selection.session,
+            token: SelectionToken(id: UUID()))
         return true
     }
 }

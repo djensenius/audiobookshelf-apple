@@ -210,6 +210,120 @@ import Testing
         #expect(policy.confirm(secondQuestion))
     }
 
+    @Test func delayedSelectionCannotReplaceNewerIntentOrDisturbItsQuestion() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let alias = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let a = EPUBPairSuggestion(pair: Self.pair())
+        let b = EPUBPairSuggestion(pair: Self.pair(ebook: "other"))
+
+        // A has a reusable confirmation, so installing its late result would be observable.
+        #expect(policy.select(session: session, suggestion: a, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let oldQuestion = try Self.request(policy, authority)
+        let delayedA = try #require(policy.beginSelection(session: session, suggestion: a))
+        #expect(policy.selectionToken(for: session) == nil)
+        #expect(!policy.confirm(oldQuestion))
+        let newerB = try #require(alias.beginSelection(session: session, suggestion: b))
+        #expect(!policy.applyEvidence(delayedA, evidence: Self.evidence()))
+        #expect(policy.selectionToken(for: session) == nil)
+        #expect(alias.applyEvidence(newerB, evidence: Self.evidence()))
+        let bToken = try #require(alias.selectionToken(for: session))
+        #expect(!alias.hasReusableConfirmation(for: bToken))
+        let questionB = try Self.request(alias, authority)
+
+        #expect(!policy.applyEvidence(delayedA, evidence: Self.evidence()))
+        #expect(!policy.applyEvidence(newerB, evidence: .unverifiable))
+        #expect(policy.selectionToken(for: session) == bToken)
+        #expect(policy.confirm(questionB))
+        #expect(alias.hasReusableConfirmation(for: bToken))
+    }
+
+    @Test func staleEvidenceCannotInvalidateNewerEvidenceForSamePair() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let suggestion = EPUBPairSuggestion(pair: Self.pair())
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let old = try #require(policy.beginSelection(session: session, suggestion: suggestion))
+        let current = try #require(policy.beginSelection(session: session, suggestion: suggestion))
+        #expect(policy.applyEvidence(current, evidence: Self.evidence()))
+        let token = try #require(policy.selectionToken(for: session))
+        #expect(policy.hasReusableConfirmation(for: token))
+        #expect(!policy.applyEvidence(old, evidence: .unverifiable))
+        #expect(policy.hasReusableConfirmation(for: token))
+    }
+
+    @Test func revokedSelectionTokenCannotRevokeOrInterruptReconfirmation() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let alias = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let suggestion = EPUBPairSuggestion(pair: Self.pair())
+        #expect(policy.select(session: session, suggestion: suggestion, evidence: Self.evidence()))
+        #expect(policy.confirm(try Self.request(policy, authority)))
+        let oldToken = try #require(policy.selectionToken(for: session))
+        let oldQuestion = try Self.request(policy, authority)
+        #expect(alias.revoke(oldToken))
+        let newToken = try #require(policy.selectionToken(for: session))
+        #expect(newToken != oldToken)
+        #expect(!policy.confirm(oldQuestion))
+        #expect(!policy.hasReusableConfirmation(for: oldToken))
+        #expect(policy.requestConfirmation(for: oldToken) == nil)
+
+        let newQuestion = try Self.request(alias, authority)
+        #expect(!policy.revoke(oldToken))
+        #expect(alias.confirm(newQuestion))
+        #expect(alias.hasReusableConfirmation(for: newToken))
+        #expect(!policy.revoke(oldToken))
+        #expect(alias.hasReusableConfirmation(for: newToken))
+        #expect(policy.revoke(newToken))
+        #expect(!Self.canReuse(alias, authority))
+    }
+
+    @Test func pendingIntentCannotCrossSessionOrClearNewerIntent() throws {
+        let authority = Self.authority()
+        let policy = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let a = EPUBPairSuggestion(pair: Self.pair())
+        let old = try #require(policy.beginSelection(session: session, suggestion: a))
+        authority.invalidate()
+        #expect(!policy.applyEvidence(old, evidence: Self.evidence()))
+        authority.activate(account: Self.account, sessionID: 1)
+        let newSession = try #require(authority.sessionToken)
+        let current = try #require(policy.beginSelection(session: newSession, suggestion: a))
+        #expect(!policy.applyEvidence(old, evidence: .unverifiable))
+        #expect(policy.applyEvidence(current, evidence: Self.evidence()))
+        #expect(!policy.applyEvidence(old, evidence: Self.evidence()))
+
+        let previous = try #require(policy.beginSelection(session: newSession, suggestion: a))
+        authority.activate(account: Self.otherUser, sessionID: 2)
+        let otherSession = try #require(authority.sessionToken)
+        let other = EPUBPairSuggestion(pair: Self.pair(account: Self.otherUser))
+        let otherIntent = try #require(policy.beginSelection(session: otherSession, suggestion: other))
+        #expect(!policy.applyEvidence(previous, evidence: Self.evidence()))
+        #expect(policy.applyEvidence(otherIntent, evidence: Self.evidence()))
+    }
+
+    @Test func clearingAndIntentExhaustionFailClosed() throws {
+        let authority = EPUBPairingSessionAuthority(initialIntentGeneration: UInt64.max - 2)
+        authority.activate(account: Self.account, sessionID: 1)
+        let policy = authority.pairing
+        let session = try #require(authority.sessionToken)
+        let suggestion = EPUBPairSuggestion(pair: Self.pair())
+        let old = try #require(policy.beginSelection(session: session, suggestion: suggestion))
+        #expect(policy.beginSelection(session: session, suggestion: nil) == nil)
+        #expect(!policy.applyEvidence(old, evidence: Self.evidence()))
+        #expect(policy.beginSelection(session: session, suggestion: suggestion) == nil)
+        #expect(policy.selectionToken(for: session) == nil)
+        authority.activate(account: Self.account, sessionID: 2)
+        let reentered = try #require(authority.sessionToken)
+        #expect(policy.beginSelection(session: reentered, suggestion: suggestion) == nil)
+        #expect(!policy.applyEvidence(old, evidence: Self.evidence()))
+    }
+
     @Test func authorityIsCheckedBeforeCallbacksAndOnSameAccountReentry() throws {
         let authority = Self.authority()
         let policy = authority.pairing
@@ -390,5 +504,18 @@ import Testing
         #expect(
             !policy.select(
                 session: try #require(authority.sessionToken), suggestion: suggestion, evidence: .verified(revision)))
+    }
+}
+
+/// Existing tests perform a fully synchronous action; production has no one-step selection API.
+@MainActor
+private extension EPUBPairing {
+    @discardableResult
+    func select(
+        session: EPUBPairingSessionAuthority.SessionToken,
+        suggestion: EPUBPairSuggestion?, evidence: EPUBPairRevisionEvidence
+    ) -> Bool {
+        guard let intent = beginSelection(session: session, suggestion: suggestion) else { return false }
+        return applyEvidence(intent, evidence: evidence)
     }
 }
