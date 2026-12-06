@@ -498,4 +498,139 @@ private final class IdentityKeychain: KeychainStoring {
         #expect(cleared.session == nil && cleared.sessionInstanceID == nil && cleared.customHeaders == headers)
         #expect(try await provider(keychain, id).loadIdentifiedSession().sessionInstanceID == nil)
     }
+
+    @Test func writerAuthorityFollowsAcceptedMutations() async throws {
+        let keychain = IdentityKeychain()
+        let credentials = provider(keychain, UUID())
+        let session = StoredSession(tokens: first, openIDSession: nil)
+        let generation = try await credentials.signIn(session, customHeaders: headers, operation: 2).generation
+        let old = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(old.reserve())
+
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        await #expect(throws: KeychainError.self) {
+            try await credentials.signIn(session, customHeaders: headers)
+        }
+        await #expect(throws: KeychainError.self) { try await credentials.removeAll() }
+        #expect(writer.isAuthorized)
+        #expect(await credentials.signOut(ifGeneration: generation - 1) == nil)
+        #expect(await credentials.signOut(savedBefore: 2) == nil)
+        #expect(try await credentials.removeAll(ifGeneration: generation - 1) == nil)
+        #expect(writer.isAuthorized)
+
+        keychain.backing.failWrites(with: nil)
+        let gate = keychain.holdNextWrite()
+        defer { gate.open(); writer.complete() }
+        let replacement = Task { try await credentials.signIn(session, customHeaders: headers) }
+        await gate.arrived()
+        #expect(writer.isAuthorized)
+        let during = try #require(old.reserve())
+        during.complete()
+        gate.open()
+        _ = try await replacement.value
+        #expect(!writer.isAuthorized && old.reserve() == nil)
+        let current = try #require(await credentials.transcriptWriterCapability())
+        let currentWriter = try #require(current.reserve())
+        #expect(currentWriter.isAuthorized)
+        #expect(try await credentials.removeAll(ifGeneration: generation) == nil)
+        #expect(currentWriter.isAuthorized)
+        _ = try await credentials.removeAll()
+        #expect(!currentWriter.isAuthorized && current.reserve() == nil)
+        currentWriter.complete()
+        #expect(await current.waitForRetiredDrain())
+        #expect(await credentials.transcriptWriterCapability() == nil)
+    }
+
+    @Test func failedSignOutRetiresEvenWhenKeychainStillContainsSession() async throws {
+        let keychain = IdentityKeychain()
+        let credentials = provider(keychain, UUID())
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        let capability = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(capability.reserve())
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        #expect(await credentials.signOut()?.deleteError != nil)
+        #expect(!writer.isAuthorized && capability.reserve() == nil)
+        #expect(await credentials.transcriptWriterCapability() == nil)
+        writer.complete()
+        #expect(await capability.waitForRetiredDrain())
+    }
+
+    @Test func repeatedReentryCannotExceedTheReservationLimit() async throws {
+        let credentials = provider(IdentityKeychain(), UUID())
+        let session = StoredSession(tokens: first, openIDSession: nil)
+        _ = try await credentials.signIn(session, customHeaders: headers)
+        let old = try #require(await credentials.transcriptWriterCapability())
+        var held = [try #require(old.reserve())]
+        defer { for writer in held { writer.complete() } }
+        for index in 0..<12 {
+            #expect(await credentials.signOut() != nil)
+            _ = try await credentials.signIn(session, customHeaders: headers)
+            let current = try #require(await credentials.transcriptWriterCapability())
+            if index < 3 {
+                held.append(try #require(current.reserve()))
+            } else {
+                #expect(current.reserve() == nil)
+            }
+        }
+        #expect(held.allSatisfy { !$0.isAuthorized })
+        held[0].complete()
+        let current = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(current.reserve())
+        #expect(writer.isAuthorized && current.reserve() == nil)
+        writer.complete()
+        for writer in held { writer.complete() }
+        #expect(await old.waitForRetiredDrain())
+    }
+
+    @Test func migrationAndRefreshDoNotChangeAuthenticationOrRevokeAuthority() async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        try seed(keychain, id, identityJSON: nil)
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        let credentials = provider(keychain, id)
+        #expect(await credentials.transcriptWriterCapability() == nil)
+        #expect(await credentials.tokens() == first)
+        keychain.backing.failWrites(with: nil)
+        let capability = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(capability.reserve())
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        #expect(await credentials.replaceTokens(expected: first, with: second))
+        #expect(await credentials.tokens() == second)
+        #expect(writer.isAuthorized)
+        let another = try #require(capability.reserve())
+        another.complete()
+        writer.complete()
+
+        let locked = IdentityKeychain()
+        locked.backing.failReads(with: errSecInteractionNotAllowed)
+        #expect(await provider(locked, UUID()).transcriptWriterCapability() == nil)
+    }
+
+    @Test func expiryRetiresBeforeCallbackAndOldCallbackCannotRetireReentry() async throws {
+        let keychain = IdentityKeychain()
+        let callback = StubGate()
+        defer { callback.open() }
+        let credentials = ConnectionCredentials(connectionID: UUID(), vault: CredentialVault(keychain: keychain)) {
+            _, _, _ in await callback.pass()
+        }
+        let session = StoredSession(tokens: first, openIDSession: nil)
+        _ = try await credentials.signIn(session, customHeaders: headers)
+        let snapshot = try #require(await credentials.tokenSnapshot())
+        let old = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(old.reserve())
+        let expiry = Task { await credentials.expireSession(ifCurrent: snapshot) }
+        await callback.arrived()
+        #expect(!writer.isAuthorized && old.reserve() == nil)
+        #expect(await credentials.transcriptWriterCapability() == nil)
+        _ = try await credentials.signIn(session, customHeaders: headers)
+        let current = try #require(await credentials.transcriptWriterCapability())
+        let currentWriter = try #require(current.reserve())
+        #expect(await !credentials.expireSession(ifCurrent: snapshot))
+        callback.open()
+        #expect(await expiry.value)
+        #expect(currentWriter.isAuthorized)
+        currentWriter.complete()
+        writer.complete()
+        #expect(await old.waitForRetiredDrain())
+    }
 }

@@ -129,6 +129,7 @@ actor ConnectionCredentials: TokenProvider {
     private let queue = DispatchSerialQueue(label: "org.davidjensenius.Audiobookshelf.credentials")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private let vault: CredentialVault
+    private let transcriptWriterAuthority = TranscriptWriterAuthority()
     /// Runs after a rejected refresh token ended the session, before ``APIClient`` throws
     /// `sessionExpired`, with the ``generation`` that ended it, and whether the Keychain delete
     /// failed, which leaves the rejected tokens stored.
@@ -185,6 +186,14 @@ actor ConnectionCredentials: TokenProvider {
         return (loaded.session, persistedSessionInstanceID)
     }
 
+    /// Fail closed if the identity could not be read or its migration could not be persisted.
+    func transcriptWriterCapability() -> TranscriptWriterAuthority.Capability? {
+        guard let identified = try? loadIdentifiedSession(), identified.session != nil,
+            identified.sessionInstanceID != nil
+        else { return nil }
+        return transcriptWriterAuthority.capability()
+    }
+
     /// The stored session, as ``load()`` returns it, its ``generation``, for a delete with
     /// ``signOut(ifGeneration:savedBefore:)`` that mustn't end a session stored after this read,
     /// and whether a sign-in in this process stored it.
@@ -209,6 +218,7 @@ actor ConnectionCredentials: TokenProvider {
         let identity = UUID()
         try vault.setCredentials(
             session: new, customHeaders: headers, sessionInstanceID: identity, for: connectionID)
+        transcriptWriterAuthority.retire()
         session = new
         sessionInitialTokens = new.tokens
         sessionInstanceID = identity
@@ -249,6 +259,7 @@ actor ConnectionCredentials: TokenProvider {
     func removeAll() throws(KeychainError) -> (session: StoredSession?, customHeaders: [String: String]) {
         let loaded = (try? load()) ?? (session, customHeaders)
         try vault.removeAll(for: connectionID)
+        transcriptWriterAuthority.retire()
         session = nil
         sessionInitialTokens = nil
         sessionInstanceID = nil
@@ -390,6 +401,7 @@ actor ConnectionCredentials: TokenProvider {
 
     @discardableResult
     private func clearSession() -> KeychainError? {
+        transcriptWriterAuthority.retire()
         session = nil
         sessionInitialTokens = nil
         sessionInstanceID = nil
