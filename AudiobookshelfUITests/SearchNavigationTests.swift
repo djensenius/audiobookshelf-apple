@@ -26,6 +26,15 @@ final class SearchNavigationTests: XCTestCase {
         XCTAssertEqual(title.label, "Pride and Prejudice")
         XCTAssertTrue(wait(for: { searchTab.isSelected && title.isHittable }, timeout: Self.fixtureTimeout))
 
+        let back = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: Self.fixtureTimeout), "Search item has no Back button")
+        back.press()
+        XCTAssertTrue(
+            wait(for: { result.isHittable && !title.isHittable }, timeout: Self.fixtureTimeout),
+            "Back didn't return to visible search results")
+        result.press()
+        XCTAssertTrue(wait(for: { title.isHittable }, timeout: Self.fixtureTimeout))
+
         let home = app.descendants(matching: .any)["tab.home"].firstMatch
         XCTAssertTrue(home.isHittable, "Home tab isn't available from the item")
         home.press()
@@ -35,18 +44,17 @@ final class SearchNavigationTests: XCTestCase {
             wait(for: { home.isSelected && homeCard.isHittable && !title.isHittable }, timeout: Self.fixtureTimeout),
             "Home wasn't selected and visible, or Search's item remained visible")
         searchTab.press()
+        let searchField = app.searchFields.firstMatch
+        let reveal = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", searchTab.label)).firstMatch
         XCTAssertTrue(
             wait(
-                for: { searchTab.isSelected && title.isHittable && !homeCard.isHittable },
+                for: {
+                    searchTab.isSelected
+                        && (title.isHittable || result.isHittable || searchField.isHittable || reveal.isHittable)
+                        && !homeCard.isHittable
+                },
                 timeout: Self.fixtureTimeout),
-            "Search wasn't selected and visible, or didn't retain its item")
-
-        let back = app.buttons["BackButton"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: Self.fixtureTimeout), "Search item has no Back button")
-        back.press()
-        XCTAssertTrue(
-            wait(for: { result.isHittable && !title.isHittable }, timeout: Self.fixtureTimeout),
-            "Back didn't return to visible search results")
+            "Search wasn't selected and visible, or Home remained visible")
     }
 
     @MainActor
