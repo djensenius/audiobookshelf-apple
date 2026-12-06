@@ -87,6 +87,42 @@ import Testing
         #expect(try read(TranscriptStore(root: root), scope) == [Data([4, 5, 6])])
     }
 
+    @Test func cancelledProducerCannotPublish() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(root: root)
+        try put(store, scope, [1, 2, 3])
+        let root = root
+        let scope = scope
+        let task = Task {
+            try TranscriptStore(root: root).replace(scope, maxChunkBytes: 2) { writer in
+                try writer.append(Data([8, 9]))
+                withUnsafeCurrentTask { $0?.cancel() }
+                return .complete
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(try read(store, scope) == [Data([1, 2, 3])])
+        let entries = try FileManager.default.contentsOfDirectory(
+            atPath: root.appending(path: digest(scope.account)).path())
+        #expect(!entries.contains { $0.hasPrefix(".staging-") })
+    }
+
+    @Test func largeReadBoundUsesSmallBufferWithoutTruncation() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(root: root)
+        try put(store, scope, [1, 2, 3])
+        #expect(try read(store, scope, bound: .max) == [Data([1, 2, 3])])
+
+        let bytes = Data(repeating: 42, count: 64 * 1024 + 3)
+        try store.replace(scope, maxChunkBytes: bytes.count) { writer in
+            try writer.append(bytes)
+            return .complete
+        }
+        let chunks = try #require(try read(store, scope, bound: .max))
+        #expect(chunks.map(\.count) == [64 * 1024, 3])
+        #expect(chunks.reduce(into: Data(), { $0.append($1) }) == bytes)
+    }
+
     @Test func invalidBoundsAndStagingFailClosed() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)

@@ -18,6 +18,8 @@ import Foundation
 /// A completed replacement is published with a same-directory POSIX rename, so readers see
 /// the old or the new file, not staging. This is atomic visibility, not durable storage:
 /// neither file nor directory is synced, and power loss can lose even a successful commit.
+/// Cancellation checks cannot close the race between the final check and rename. Integration
+/// must coordinate cancellation and session authority with publication.
 /// The caller must handle deletion failures, hide old results on logout and retry separately.
 public struct TranscriptStore {
     public struct Scope: Sendable {
@@ -56,21 +58,28 @@ public struct TranscriptStore {
     /// Writes only chunks no larger than `maxChunkBytes`. Returning `.complete` is the
     /// explicit commit; throwing or returning `.abandon` preserves any previous result.
     /// A caught append error still prevents commit. No total-size limit or eviction is imposed.
+    /// The producer is synchronous and cannot await an async stream; an integration needs a
+    /// bounded bridge or a separately designed async transaction, not whole-book buffering.
     public func replace(
         _ scope: Scope, maxChunkBytes: Int, _ produce: (Writer) throws -> Disposition
     ) throws {
         guard maxChunkBytes > 0 else { throw StoreError.invalidChunkBound }
+        try Task.checkCancellation()
         _ = try withAccount(scope.account, create: true) { directory in
             let staging = ".staging-\(UUID().uuidString)"
             let fd = openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
             guard fd >= 0 else { throw Self.failure() }
             let writer = Writer(fd: fd, maxChunkBytes: maxChunkBytes)
             do {
+                try Task.checkCancellation()
                 let disposition = try produce(writer)
+                try Task.checkCancellation()
                 try writer.finish()
                 switch disposition {
                 case .complete:
-                    guard renameat(directory, staging, directory, Self.name(scope)) == 0 else {
+                    let name = Self.name(scope)
+                    try Task.checkCancellation()
+                    guard renameat(directory, staging, directory, name) == 0 else {
                         throw Self.failure()
                     }
                 case .abandon:
@@ -92,7 +101,8 @@ public struct TranscriptStore {
     }
 
     /// Returns false only when the completed object is absent. Calls `consume` with chunks
-    /// bounded by `maxChunkBytes`; errors, including errors from the consumer, are propagated.
+    /// bounded by `maxChunkBytes` and an internal 64 KiB buffer; errors, including errors from
+    /// the consumer, are propagated. The buffer limit does not truncate the result.
     @discardableResult
     public func read(
         _ scope: Scope, maxChunkBytes: Int, _ consume: (Data) throws -> Void
@@ -108,7 +118,7 @@ public struct TranscriptStore {
             var info = stat()
             guard fstat(fd, &info) == 0 else { throw Self.failure() }
             guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw POSIXError(.EINVAL) }
-            var buffer = [UInt8](repeating: 0, count: maxChunkBytes)
+            var buffer = [UInt8](repeating: 0, count: min(maxChunkBytes, 64 * 1024))
             while true {
                 let count = Darwin.read(fd, &buffer, buffer.count)
                 if count < 0, errno == EINTR { continue }
@@ -150,10 +160,12 @@ public struct TranscriptStore {
             guard fd >= 0 else { throw StoreError.writerClosed }
             if let failure { throw failure }
             do {
+                try Task.checkCancellation()
                 guard bytes.count <= maxChunkBytes else { throw StoreError.chunkTooLarge }
                 try bytes.withUnsafeBytes { buffer in
                     var offset = 0
                     while offset < buffer.count {
+                        try Task.checkCancellation()
                         let count = Darwin.write(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
                         if count < 0, errno == EINTR { continue }
                         guard count > 0 else { throw count == 0 ? POSIXError(.EIO) : TranscriptStore.failure() }
