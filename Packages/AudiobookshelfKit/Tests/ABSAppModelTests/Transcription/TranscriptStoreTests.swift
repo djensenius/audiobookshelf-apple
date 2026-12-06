@@ -11,6 +11,7 @@ import Testing
     private let scope = TranscriptStore.Scope(account: "../account", item: "../item", episode: "episode/1")
 
     enum ProtectionFailure: Sendable {
+        case root
         case account
         case staging
     }
@@ -78,13 +79,14 @@ import Testing
         #expect(try read(TranscriptStore(root: root), scope) == [Data([4, 5, 6])])
     }
 
-    @Test(arguments: [ProtectionFailure.account, .staging])
+    @Test(arguments: [ProtectionFailure.root, .account, .staging])
     func protectionFailurePreservesCompletedObject(failure: ProtectionFailure) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = TranscriptStore(root: root)
         try await put(store, scope, [1, 2, 3])
         let account = root.appending(path: digest(scope.account), directoryHint: .isDirectory)
         let protectedStore = TranscriptStore(root: root) { url in
+            if url == root, failure == .root { throw POSIXError(.EACCES) }
             if url == account, failure == .account { throw POSIXError(.EACCES) }
             if url.lastPathComponent.hasPrefix(".staging-"), failure == .staging {
                 let attributes = try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))
@@ -101,6 +103,63 @@ import Testing
         }
         #expect(!producerCalled.withLock { $0 })
         #expect(try read(protectedStore, scope) == [Data([1, 2, 3])])
+        let entries = try FileManager.default.contentsOfDirectory(atPath: account.path(percentEncoded: false))
+        #expect(!entries.contains { $0.hasPrefix(".staging-") })
+    }
+
+    @Test func protectionPrecedesProducerAndBytes() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = root.appending(path: digest(scope.account), directoryHint: .isDirectory)
+        let order = Mutex<[String]>([])
+        let store = TranscriptStore(root: root) { url in
+            if url == root {
+                order.withLock { $0.append("root") }
+            } else if url == account {
+                order.withLock { $0.append("account") }
+            } else if url.lastPathComponent.hasPrefix(".staging-") {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))
+                #expect((attributes[.size] as? NSNumber)?.intValue == 0)
+                order.withLock { $0.append("staging") }
+            } else {
+                Issue.record("Unexpected protection target")
+            }
+        }
+        let steps = Steps([.chunk(Data([1, 2])), .complete])
+        try await store.replace(scope, maxChunkBytes: 2) {
+            #expect(order.withLock { $0 } == ["root", "account", "staging"])
+            return try await steps.next()
+        }
+        #expect(try read(store, scope) == [Data([1, 2])])
+    }
+
+    @Test func partialWriteFailurePreservesCompletedObject() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = TranscriptStore(root: root)
+        try await put(original, scope, [1, 2, 3])
+        let calls = Mutex<[Int]>([])
+        let store = TranscriptStore(
+            root: root,
+            writeOperation: { fd, buffer, count in
+                let attempt = calls.withLock { values in
+                    values.append(count)
+                    return values.count
+                }
+                if attempt == 1 {
+                    let written = Darwin.write(fd, buffer, min(count, 2))
+                    #expect(written == 2)
+                    return written
+                }
+                errno = ENOSPC
+                return -1
+            },
+            protection: { _ in })
+        let steps = Steps([.chunk(Data([8, 9, 10, 11])), .complete])
+        await #expect(throws: POSIXError(.ENOSPC)) {
+            try await store.replace(scope, maxChunkBytes: 4) { try await steps.next() }
+        }
+        #expect(calls.withLock { $0 } == [4, 2])
+        #expect(try read(store, scope) == [Data([1, 2, 3])])
+        let account = root.appending(path: digest(scope.account), directoryHint: .isDirectory)
         let entries = try FileManager.default.contentsOfDirectory(atPath: account.path(percentEncoded: false))
         #expect(!entries.contains { $0.hasPrefix(".staging-") })
     }

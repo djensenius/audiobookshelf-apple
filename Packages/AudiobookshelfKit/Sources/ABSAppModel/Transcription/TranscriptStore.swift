@@ -59,6 +59,7 @@ public final class TranscriptStore: Sendable {
 
     private let root: URL
     private let protection: @Sendable (URL) throws -> Void
+    private let writeOperation: @Sendable (Int32, UnsafeRawPointer, Int) -> Int
     private let busy = Mutex(false)
 
     /// `root` must be a trusted private directory owned exclusively by the caller.
@@ -66,11 +67,17 @@ public final class TranscriptStore: Sendable {
     {
         self.root = root
         self.protection = Self.applyProtection
+        self.writeOperation = { Darwin.write($0, $1, $2) }
     }
 
-    init(root: URL, protection: @escaping @Sendable (URL) throws -> Void) {
+    init(
+        root: URL,
+        writeOperation: @escaping @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) },
+        protection: @escaping @Sendable (URL) throws -> Void
+    ) {
         self.root = root
         self.protection = protection
+        self.writeOperation = writeOperation
     }
 
     /// Requests one step at a time, awaiting the producer between bounded chunks. Returning
@@ -102,7 +109,7 @@ public final class TranscriptStore: Sendable {
                 switch step {
                 case .chunk(let bytes):
                     guard bytes.count <= maxChunkBytes else { throw StoreError.chunkTooLarge }
-                    try Self.write(bytes, to: descriptor)
+                    try write(bytes, to: descriptor)
                 case .complete:
                     let name = Self.name(scope)
                     descriptor = -1
@@ -186,14 +193,14 @@ public final class TranscriptStore: Sendable {
         try FileManager.default.removeItem(at: accountURL)
     }
 
-    private static func write(_ bytes: Data, to fd: Int32) throws {
+    private func write(_ bytes: Data, to fd: Int32) throws {
         try bytes.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
                 try Task.checkCancellation()
-                let count = Darwin.write(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+                let count = writeOperation(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
                 if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw count == 0 ? POSIXError(.EIO) : failure() }
+                guard count > 0 else { throw count == 0 ? POSIXError(.EIO) : Self.failure() }
                 offset += count
             }
         }
