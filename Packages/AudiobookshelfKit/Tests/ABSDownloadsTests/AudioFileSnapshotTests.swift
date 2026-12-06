@@ -140,6 +140,38 @@ import Testing
         }
     }
 
+    @Test func rejectsAmbiguousPathComponentsBeforeCloning() throws {
+        try withDirectory { directory in
+            let source = directory.appending(path: "source")
+            try Data("bytes".utf8).write(to: source)
+            let handle = try FileHandle(forReadingFrom: source)
+            defer { try? handle.close() }
+            let link = directory.appending(path: "link")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: directory)
+            let path = link.path(percentEncoded: false)
+            let urls = [
+                URL(fileURLWithPath: path + "/.", isDirectory: true),
+                URL(fileURLWithPath: path + "/./.", isDirectory: true),
+                URL(fileURLWithPath: path + "/../link", isDirectory: true),
+                try #require(URL(string: link.absoluteString + "/%2E")),
+                try #require(URL(string: directory.absoluteString + "%00suffix")),
+            ]
+            var cloneCalls = 0
+            for url in urls {
+                #expect(throws: AudioFileSnapshot.SystemError(operation: "directory URL", code: EINVAL)) {
+                    try AudioFileSnapshot(
+                        sourceFD: handle.fileDescriptor, directory: url,
+                        clone: { _, _, _ in
+                            cloneCalls += 1
+                            errno = EIO
+                            return -1
+                        })
+                }
+            }
+            #expect(cloneCalls == 0)
+        }
+    }
+
     @Test func acceptsLocalhostAndEncodedPath() throws {
         try withDirectory { directory in
             let destination = directory.appending(path: "space # and ?")

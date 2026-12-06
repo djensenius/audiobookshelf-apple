@@ -33,7 +33,8 @@ public final class AudioFileSnapshot {
     private var released = false
 
     /// The caller retains ownership of `sourceFD`; this helper never closes it. `directory`
-    /// must be a local file URL without a query, fragment, user information or port.
+    /// must be a local file URL without a query, fragment, user information, port, NUL or
+    /// dot path components.
     public convenience init(sourceFD: Int32, directory: URL) throws {
         try self.init(sourceFD: sourceFD, directory: directory, remove: Self.unlink)
     }
@@ -61,7 +62,9 @@ public final class AudioFileSnapshot {
         }
         var path = directory.path(percentEncoded: false)
         while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
-        guard path.hasPrefix("/") else {
+        guard path.hasPrefix("/"), !path.utf8.contains(0),
+            !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+        else {
             throw SystemError(operation: "directory URL", code: EINVAL)
         }
         let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
