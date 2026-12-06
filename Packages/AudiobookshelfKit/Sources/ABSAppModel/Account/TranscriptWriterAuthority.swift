@@ -67,6 +67,7 @@ final class TranscriptWriterRegistry: Sendable {
         func didWrite() { registry.didWrite(connection, tracked: tracked) }
         func didSignIn() { registry.didSignIn(connection, tracked: tracked) }
         func failedClear() { registry.failedClear(connection) }
+        var usesSharedRegistry: Bool { registry === TranscriptWriterRegistry.shared }
     }
 
     struct Capability: Sendable {

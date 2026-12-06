@@ -106,6 +106,9 @@ struct CredentialVault: Sendable {
     }
 }
 
+/// Marker for fake Keychain implementations used by isolated authority tests.
+protocol TranscriptAuthorityTestKeychain: KeychainStoring {}
+
 /// The ``TokenProvider`` for one connection's ``APIClient``, backed by the Keychain.
 ///
 /// ``AccountManager`` keeps one instance per connection for the life of the process, so the
@@ -169,6 +172,21 @@ actor ConnectionCredentials: TokenProvider {
         self.transcriptWriterAuthority = TranscriptWriterRegistry.shared.register(connectionID)
         self.onExpire = onExpire
     }
+
+    /// Only for fake-Keychain tests; actors sharing a fake vault must share this registry.
+    init(
+        connectionID: UUID, testingKeychain: any TranscriptAuthorityTestKeychain,
+        testingTranscriptRegistry: TranscriptWriterRegistry,
+        onExpire: @escaping @MainActor @Sendable (UUID, Int, Bool) async -> Void
+    ) {
+        self.connectionID = connectionID
+        self.vault = CredentialVault(keychain: testingKeychain)
+        self.transcriptWriterAuthority = testingTranscriptRegistry.register(connectionID)
+        self.onExpire = onExpire
+    }
+
+    /// Test hook: production-created credentials must use the process-wide registry.
+    func usesSharedTranscriptRegistry() -> Bool { transcriptWriterAuthority.usesSharedRegistry }
 
     /// The stored session and custom headers, read from the Keychain the first time. Retries a
     /// pending write.
