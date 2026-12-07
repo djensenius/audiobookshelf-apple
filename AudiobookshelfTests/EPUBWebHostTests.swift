@@ -1440,7 +1440,7 @@ private final class ReaderPage {
         _ = try await page.evaluate("(delete Object.prototype.documentObserver, 1)")
     }
 
-    @Test(.timeLimit(.minutes(1))) func viewBindingDoesNotProveCSSOMVisibility() async throws {
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsInsertedCSSOMOpacity() async throws {
         let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
         defer { page.controller.close() }
         try await armBinding(on: page)
@@ -1461,8 +1461,152 @@ private final class ReaderPage {
             try await page.evaluate(
                 "(function (doc) { return doc.defaultView.getComputedStyle(doc.querySelector('p')).opacity })(\(ReaderPage.section))"
             ) == #""0""#)
-        // A privileged control changed CSSOM, not a book script. The result remains rejection-only.
+        // A privileged control changed CSSOM, not a book script.
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsUnexpectedLiveCSSOM() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated <em>text</em>.</p>"))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        // These privileged mutations do not execute in a sandboxed EPUB.
+        let changes: [(String, String, String, EPUBReaderController.SourceInspection)] = [
+            ("clip", "s.insertRule('p { clip-path: inset(100%) }', 2)", "s.deleteRule(2)", .unsupported),
+            (
+                "mask", "s.insertRule('p { mask-image: linear-gradient(transparent, transparent) }', 2)",
+                "s.deleteRule(2)", .unsupported
+            ),
+            ("filter", "s.insertRule('p { filter: opacity(0) }', 2)", "s.deleteRule(2)", .unsupported),
+            ("transform", "s.insertRule('p { transform: scale(0) }', 2)", "s.deleteRule(2)", .unsupported),
+            ("animation", "s.insertRule('p { animation: fade 1s }', 2)", "s.deleteRule(2)", .unsupported),
+            (
+                "deleted", "window.savedRule = s.cssRules[0].cssText; s.deleteRule(0)",
+                "s.insertRule(window.savedRule, 0)", .unsupported
+            ),
+            (
+                "nested",
+                "window.savedRule = s.cssRules[0].cssText; s.deleteRule(0); s.insertRule('@media all { img { opacity: 0 } }', 0)",
+                "s.deleteRule(0); s.insertRule(window.savedRule, 0)", .unsupported
+            ),
+            (
+                "changed declaration", "s.cssRules[0].style.setProperty('opacity', '0')",
+                "s.cssRules[0].style.removeProperty('opacity')", .unsupported
+            ),
+            (
+                "declaration cap",
+                "window.savedStyle = s.cssRules[0].style.cssText; s.cssRules[0].style.cssText = 'color:red;display:block;position:static;opacity:1;visibility:visible;float:none;clear:none;overflow:visible;transform:none;filter:none;direction:ltr;unicode-bidi:normal;z-index:auto'",
+                "s.cssRules[0].style.cssText = window.savedStyle", .unsupported
+            ),
+            (
+                "inaccessible",
+                "Object.defineProperty(s, 'cssRules', { configurable: true, get() { throw Error('blocked') } })",
+                "delete s.cssRules", .unsupported
+            ),
+            (
+                "adopted", "d.adoptedStyleSheets = [new d.defaultView.CSSStyleSheet()]",
+                "d.adoptedStyleSheets = []", .unsupported
+            ),
+            (
+                "stylesheet cap",
+                "Object.defineProperty(d, 'styleSheets', { configurable: true, value: { length: 3 } })",
+                "delete d.styleSheets", .limitExceeded
+            ),
+            (
+                "rule limit", "for (let i = 0; i < 15; i++) s.insertRule('p {}', s.cssRules.length)",
+                "while (s.cssRules.length > 2) s.deleteRule(2)", .limitExceeded
+            ),
+        ]
+        for (name, change, restore, result) in changes {
+            _ = try await page.evaluate(
+                "(function (d) { const s = d.styleSheets[0]; \(change); return 1 })(\(ReaderPage.section))")
+            if name == "declaration cap" {
+                let count = try await page.evaluate("\(ReaderPage.section).styleSheets[0].cssRules[0].style.length")
+                #expect(count.flatMap { Int($0) }.map { $0 > 12 } == true)
+            }
+            #expect(try await page.controller.inspectCurrentViewBinding() == result, "\(name)")
+            _ = try await page.evaluate(
+                "(function (d) { const s = d.styleSheets[0]; \(restore); return 1 })(\(ReaderPage.section))")
+            // CSSOM changes are not a monotonic revision; this still grants no authority.
+            #expect(try await page.controller.inspectCurrentViewBinding() == .unverified, "\(name) restored")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func viewBindingRejectsInsertedOrRemovedStylesheet(insert: Bool) async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        let change =
+            insert
+            ? "d.head.appendChild(d.createElement('style'))"
+            : "d.getElementById('epubjs-inserted-css-').remove()"
+        _ = try await page.evaluate("(function (d) { \(change); return 1 })(\(ReaderPage.section))")
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsAmbiguousComputedStyleAndViewport() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated <em>text</em>.</p>"))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        // Simulate computed ancestry values without altering the observed DOM or CSSOM. This
+        // exercises the guard, not actual rendering, layout, font loading, or book-script behavior.
+        let cases = [
+            ("p", "opacity", "0"), ("p", "visibility", "hidden"), ("p", "clip-path", "inset(100%)"),
+            ("p", "mask-image", "linear-gradient(transparent, transparent)"), ("p", "filter", "opacity(0)"),
+            ("p", "transform", "matrix(0, 0, 0, 0, 0, 0)"), ("p", "animation-name", "fade"),
+            ("p", "font-size", "0px"), ("p", "overflow-x", "hidden"),
+            ("body", "overflow-x", "hidden"), ("body", "column-width", "auto"),
+        ]
+        for (tag, property, value) in cases {
+            _ = try await page.evaluate(
+                """
+                (function (d) {
+                  const w = d.defaultView, original = w.getComputedStyle
+                  w.savedComputedStyle = original
+                  w.getComputedStyle = function (element) {
+                    const actual = original.call(w, element)
+                    return { getPropertyValue: name => element.localName === '\(tag)' && name === '\(property)'
+                      ? '\(value)' : actual.getPropertyValue(name) }
+                  }
+                  return 1
+                })(\(ReaderPage.section))
+                """)
+            #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported, "\(tag) \(property)")
+            _ = try await page.evaluate(
+                "(function (w) { w.getComputedStyle = w.savedComputedStyle; return 1 })(\(ReaderPage.section).defaultView)"
+            )
+        }
+        _ = try await page.evaluate(
+            "(function (d) { Object.defineProperty(d.fonts, 'status', { configurable: true, value: 'loading' }); return 1 })(\(ReaderPage.section))"
+        )
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported)
+        _ = try await page.evaluate("(delete \(ReaderPage.section).fonts.status, 1)")
+        _ = try await page.evaluate(
+            "(Object.defineProperty(window.realRendition.manager.views._views[0].iframe, 'clientWidth', { configurable: true, value: 0 }), 1)"
+        )
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingDoesNotProveProgrammaticAnimationIsAbsent() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        // A privileged control, not a book script, starts an animation with unchanged computed
+        // opacity. getAnimations() is used only by the test and has no pre-allocation bound.
+        _ = try await page.evaluate(
+            "(function (d) { window.fixtureAnimation = d.querySelector('p').animate([{opacity: 1}, {opacity: 1}], {duration: 100000}); return 1 })(\(ReaderPage.section))"
+        )
+        #expect(try await page.evaluate("\(ReaderPage.section).getAnimations().length") == "1")
         #expect(try await page.controller.inspectCurrentViewBinding() == .unverified)
+        _ = try await page.evaluate("(window.fixtureAnimation.cancel(), 1)")
     }
 
     @Test(.timeLimit(.minutes(1))) func viewBindingRejectsChangedWritersSandboxAndFrames() async throws {

@@ -77,9 +77,27 @@ attributes, including scripts, event handlers, template/declarative shadow,
 custom and customized built-ins, form controls, iframes, SVG, authored styles
 and resource-bearing markup. The empty theme and exact `ReaderTheme` settings
 for light, dark, black and sepia are recognized, along with their expected
-generated style nodes. This is not a CSSOM or visibility validation.
-Unsupported content is rejected rather than partially accepted; ordinary reader
-rendering is unchanged.
+generated style nodes. Unsupported content is rejected rather than partially
+accepted; ordinary reader rendering is unchanged.
+
+The opt-in observation also performs **rejection checks**, not a visibility
+validation. It reads only the known epub.js layout and ReaderTheme CSSOM rules,
+rejecting extra, missing, nested, changed or inaccessible rules and adopted
+stylesheets. At most two sheets, 16 rules and 12 declarations per rule are
+examined, after the bounded DOM check. It checks computed styles on the HTML
+root, body and bounded body descendants, rejects unexpected display, opacity,
+visibility, clip, mask, filter, transform, CSS animation/transition, position,
+overflow and zero/unknown font size, and requires loaded document fonts and
+nonzero frame/document dimensions. Missing platform APIs/properties reject.
+These checks do not bound WebKit's internal style/layout work or prove glyph
+rendering, font metrics or visibility.
+
+For epub.js pagination the body is allowed only its observed `auto`/`hidden`
+overflow and positive column width. This is not evidence that every column is
+on the currently visible page, or that text is unclipped within a column.
+The checks are synchronous observations; a CSSOM change that is later restored
+can again report `unverified`. That does not confer authority, and an
+unsupported inspection result is not a monotonic revision or invalidation.
 
 ### Writer trust and remaining limits
 
@@ -105,14 +123,19 @@ trust boundary, not a guarantee against privileged test code or Web Inspector.
 
 The closed-shadow control above deliberately uses such privileged test code.
 It shows why light-DOM comparison and MutationObserver cannot prove visibility
-or detect arbitrary privileged writers. A separate generated control uses a
-privileged CSSOM `insertRule` to set a paragraph's opacity to zero: its style
-node remains empty and the binding still reports rejection-only `unverified`.
-CSSOM changes need not produce DOM mutations. The observation therefore cannot
-authorize historical text capture, navigation or highlights: document visibility,
-native account/book authority, and atomic use and presentation lifecycle remain
-unproved. It says nothing
-about native window occlusion, narration identity, timing or edition matching.
+or detect arbitrary privileged writers. A generated control inserts a
+CSSOM opacity rule with no DOM mutation; the new CSSOM check rejects it.
+However, a privileged writer can start a Web Animations API animation without
+changing CSSOM or its current computed properties; a generated control shows
+the result can remain `unverified`. The production sandbox and audited reader
+writers do not provide book scripts that do this. The diagnostic does not call
+`getAnimations()`, which can allocate an array of unbounded size, and cannot
+prove that no privileged writer created an animation.
+
+The observation cannot authorize historical text capture, navigation or
+highlights: document visibility, native account/book authority, and atomic use
+and presentation lifecycle remain unproved. It says nothing about native window
+occlusion, narration identity, timing or edition matching.
 
 ## Controls
 
@@ -123,6 +146,9 @@ The themed-section rejection control instruments the actual document observer
 and its binding property. It checks the observer disconnects, its reference is
 cleared, and it receives no subsequent callback. That does not force garbage
 collection or prove when WebKit releases the still-live frame.
+The CSSOM tests use generated books and privileged fixture mutations; computed
+style, font and viewport substitutions exercise rejection branches rather than
+proving real layout or visibility.
 
 Before that integration, the standalone macOS control at commit `6f9b402f9`
 passed with the same timer substitution, including frame navigation returning

@@ -1201,6 +1201,124 @@
       rules.a.color === theme[0] + '!important'
   }
 
+  // These are rejection checks only. They neither prove that text is visible nor authorize capture.
+  function bindingCSSOM(doc) {
+    try {
+      const themed = Object.keys(settings.themeRules).length !== 0
+      if (themed && !bindingReaderTheme()) return 'unsupported'
+      if (!doc.adoptedStyleSheets || doc.adoptedStyleSheets.length !== 0) return 'unsupported'
+      const sheets = doc.styleSheets
+      if (sheets.length > 2) return 'limitExceeded'
+      if (sheets.length !== (themed ? 2 : 1)) return 'unsupported'
+      const layout = doc.getElementById('epubjs-inserted-css-')
+      const theme = doc.getElementById('epubjs-inserted-css-abs')
+      if (!layout || !layout.sheet || (themed && (!theme || !theme.sheet))) return 'unsupported'
+      const expected = doc.createElement('span').style
+      const link = doc.createElement('span').style
+      if (themed) {
+        for (const key of ['color', 'background-color', 'line-height', '-webkit-text-stroke']) {
+          expected.setProperty(key, settings.themeRules['*'][key].slice(0, -10), 'important')
+        }
+        link.setProperty('color', settings.themeRules.a.color.slice(0, -10), 'important')
+      }
+      let foundLayout = false, foundTheme = false, total = 0
+      for (let i = 0; i < sheets.length; i++) {
+        const sheet = sheets[i]
+        if (sheet.disabled || sheet.href || sheet.media.mediaText !== '') return 'unsupported'
+        const rules = sheet.cssRules
+        if ((total += rules.length) > 16) return 'limitExceeded'
+        if (rules.length !== 2) return 'unsupported'
+        const isLayout = sheet === layout.sheet && !foundLayout
+        const isTheme = themed && sheet === theme.sheet && !foundTheme
+        if (!isLayout && !isTheme) return 'unsupported'
+        if (isLayout) foundLayout = true
+        if (isTheme) foundTheme = true
+        const seen = new Set()
+        for (let j = 0; j < rules.length; j++) {
+          const rule = rules[j]
+          if (rule.type !== 1 || !rule.style || rule.style.length > 12) return 'unsupported'
+          const selector = rule.selectorText
+          if (seen.has(selector)) return 'unsupported'
+          seen.add(selector)
+          if (isTheme) {
+            const wanted = selector === '*' ? expected : selector === 'a' ? link : null
+            if (!wanted || wanted.length !== rule.style.length) return 'unsupported'
+            for (let k = 0; k < wanted.length; k++) {
+              const property = wanted.item(k)
+              if (rule.style.getPropertyValue(property) !== wanted.getPropertyValue(property) ||
+                rule.style.getPropertyPriority(property) !== wanted.getPropertyPriority(property)) return 'unsupported'
+            }
+          } else {
+            const count = selector === 'img' ? 5 : selector === 'svg' ? 3 : 0
+            if (!count || rule.style.length !== count ||
+              rule.style.getPropertyValue('break-inside') !== 'avoid' ||
+              rule.style.getPropertyPriority('break-inside') !== '') return 'unsupported'
+            if (selector === 'img' && (rule.style.getPropertyValue('object-fit') !== 'contain' ||
+              rule.style.getPropertyPriority('object-fit') !== '' ||
+              rule.style.getPropertyValue('box-sizing') !== 'border-box' ||
+              rule.style.getPropertyPriority('box-sizing') !== '')) return 'unsupported'
+            for (const property of ['max-width', 'max-height']) {
+              const value = rule.style.getPropertyValue(property)
+              if (value.length > 32 || !/^(?:\d+|\d*\.\d+)px$/.test(value) ||
+                !(parseFloat(value) > 0) || parseFloat(value) > 100000 ||
+                rule.style.getPropertyPriority(property) !== 'important') return 'unsupported'
+            }
+          }
+        }
+      }
+      return foundLayout && (foundTheme === themed) ? 'unverified' : 'unsupported'
+    } catch (error) {
+      return 'unsupported'
+    }
+  }
+
+  function bindingComputedStyles(doc, frame, limit) {
+    try {
+      if (!doc.fonts || doc.fonts.status !== 'loaded' ||
+        !(frame.clientWidth > 0 && frame.clientHeight > 0 &&
+          doc.documentElement.clientWidth > 0 && doc.documentElement.clientHeight > 0)) return 'unsupported'
+      const display = {
+        html: 'block', body: 'block', p: 'block', h1: 'block', h2: 'block', h3: 'block',
+        h4: 'block', h5: 'block', h6: 'block', span: 'inline', em: 'inline',
+        strong: 'inline', b: 'inline', i: 'inline', br: 'inline'
+      }
+      let visited = 0
+      function allowed(element) {
+        if (++visited > limit) return false
+        const style = doc.defaultView.getComputedStyle(element)
+        const prop = function (name) { return style.getPropertyValue(name) }
+        const font = prop('font-size')
+        if (prop('display') !== display[element.localName] || prop('visibility') !== 'visible' ||
+          prop('opacity') !== '1' || prop('content-visibility') !== 'visible' ||
+          prop('clip') !== 'auto' || prop('clip-path') !== 'none' ||
+          prop('mask-image') !== 'none' || prop('-webkit-mask-image') !== 'none' ||
+          prop('filter') !== 'none' || prop('backdrop-filter') !== 'none' ||
+          prop('transform') !== 'none' || prop('rotate') !== 'none' ||
+          prop('translate') !== 'none' || prop('scale') !== 'none' ||
+          prop('perspective') !== 'none' || prop('animation-name') !== 'none' ||
+          prop('animation-duration') !== '0s' ||
+          prop('transition-duration') !== '0s' || prop('position') !== 'static' ||
+          font.length > 32 || !/^(?:\d+|\d*\.\d+)px$/.test(font) || !(parseFloat(font) > 0) ||
+          parseFloat(font) > 4096 || !prop('font-family')) return false
+        // epub.js's root body uses auto/hidden for columns; this says nothing about off-page text.
+        if (element === doc.body) {
+          const width = prop('column-width')
+          if (prop('overflow-x') !== 'auto' || prop('overflow-y') !== 'hidden' ||
+            width.length > 32 || !/^(?:\d+|\d*\.\d+)px$/.test(width) || !(parseFloat(width) > 0)) return false
+        } else if (prop('overflow-x') !== 'visible' || prop('overflow-y') !== 'visible') return false
+        return true
+      }
+      if (!allowed(doc.documentElement)) return 'unsupported'
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT)
+      for (let node = walker.currentNode; node; node = walker.nextNode()) {
+        if (!allowed(node)) return visited > limit ? 'limitExceeded' : 'unsupported'
+      }
+      return 'unverified'
+    } catch (error) {
+      return 'unsupported'
+    }
+  }
+
   // Reader/epub.js may add pagination and theme markup after the frame loads. Before taking a
   // bounded baseline, require the authored body and head to remain exact and allow only the
   // generated viewport and style nodes in the narrow empty or reader-theme configurations.
@@ -1387,6 +1505,10 @@
       clearViewBinding(session)
       return 'unavailable'
     }
+    const css = bindingCSSOM(binding.document)
+    if (css !== 'unverified') return css
+    const computed = bindingComputedStyles(binding.document, binding.frame, limits.nodes)
+    if (computed !== 'unverified') return computed
     return 'unverified'
   }
 
