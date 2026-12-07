@@ -1112,6 +1112,166 @@ private final class ReaderPage {
         return page
     }
 
+    /// Loads a generated section without locations generation unloading its source immediately.
+    /// The existing timer shim permits epub.js to start off screen; it proves no visibility.
+    private func inspectionPage(book: Data) async throws -> ReaderPage {
+        let page = try await realEPUBJSPage(book: book)
+        do {
+            try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+            return page
+        } catch {
+            page.controller.close()
+            throw error
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sourceInspectionRejectsInvalidLimitsAndBoundsWork() async throws {
+        let book = TinyEPUB.data(chapterBody: "<p>Visible 😀 <em>cafe\u{301}</em> text.</p>")
+        let page = try await inspectionPage(book: book)
+        defer { page.controller.close() }
+
+        // Unverified is a rejection, not permission to extract or a visibility or CFI claim.
+        #expect(try await page.controller.inspectCurrentSource() == .unverified)
+        #expect(try await page.controller.inspectCurrentSource(nodes: 0) == .invalidLimits)
+        #expect(try await page.controller.inspectCurrentSource(nodes: 4097) == .invalidLimits)
+        #expect(try await page.controller.inspectCurrentSource(units: 0) == .invalidLimits)
+        #expect(try await page.controller.inspectCurrentSource(units: 65537) == .invalidLimits)
+        #expect(try await page.controller.inspectCurrentSource(nodes: 1) == .limitExceeded)
+        #expect(try await page.controller.inspectCurrentSource(units: 1) == .limitExceeded)
+        for value in ["null", "{}", "{nodes: 1.5, units: 10}", "{nodes: 1, units: Infinity}"] {
+            #expect(try await page.evaluate("window.absReader.inspectSource(\(value))") == #""invalidLimits""#)
+        }
+    }
+
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [
+            #"<p hidden="hidden">hidden</p>"#,
+            #"<p style="opacity:0">hidden</p>"#,
+            #"<p style="clip-path:inset(100%)">hidden</p>"#,
+            #"<p style="overflow:hidden;height:0">hidden</p>"#,
+            #"<style>p { display:none }</style><p>hidden</p>"#,
+            #"<script>window.scriptRan = true</script><p>text</p>"#,
+        ])
+    func sourceInspectionRejectsUnsupportedGeneratedContent(body: String) async throws {
+        let page = try await inspectionPage(book: TinyEPUB.data(chapterBody: body))
+        defer { page.controller.close() }
+
+        #expect(try await page.controller.inspectCurrentSource() == .unsupported)
+        #expect(
+            try await page.evaluate("document.querySelector('.epub-container iframe').getAttribute('sandbox')")
+                == #""allow-same-origin""#)
+        #expect(try await page.evaluate("\(ReaderPage.section).defaultView.scriptRan === true") == "false")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sourceInspectionRejectsLinkedStylesAndOversizeText() async throws {
+        let css = TinyEPUB.Entry(name: "OEBPS/a.css", body: Data("p { display:none }".utf8))
+        let styled = TinyEPUB.data(
+            extra: [css], manifest: #"<item id="css" href="a.css" media-type="text/css"/>"#,
+            chapterBody: #"<link rel="stylesheet" href="a.css"/><p>hidden</p>"#)
+        let styledPage = try await inspectionPage(book: styled)
+        defer { styledPage.controller.close() }
+        #expect(try await styledPage.controller.inspectCurrentSource() == .unsupported)
+
+        let long = TinyEPUB.data(chapterBody: "<p>\(String(repeating: "x", count: 1000))</p>")
+        let longPage = try await inspectionPage(book: long)
+        defer { longPage.controller.close() }
+        #expect(try await longPage.controller.inspectCurrentSource(units: 100) == .limitExceeded)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sourceInspectionRejectsStaleSourcesAndFrames() async throws {
+        let page = try await inspectionPage(book: TinyEPUB.data(chapterBody: "<p>One <em>two</em>.</p>"))
+        defer { page.controller.close() }
+        let section = "window.realRendition.manager.views._views[0].section"
+        let cached = #"["epubcfi(/6/2!/4/2/1:0)"]"#
+
+        _ = try await page.evaluate("(\(section).document.body.firstElementChild.setAttribute('hidden', ''), 1)")
+        #expect(try await page.controller.inspectCurrentSource() == .unsupported)
+        try await page.open("tiny", locations: cached)
+        _ = try await page.evaluate("(\(section).document = document.implementation.createHTMLDocument('new'), 1)")
+        #expect(try await page.controller.inspectCurrentSource() == .unavailable)
+        try await page.open("tiny", locations: cached)
+        _ = try await page.evaluate(
+            "(window.realRendition.manager.views._views.push(window.realRendition.manager.views._views[0]), 1)")
+        #expect(try await page.controller.inspectCurrentSource() == .ambiguous)
+        _ = try await page.evaluate("(window.realRendition.manager.views._views.pop(), 1)")
+        _ = try await page.evaluate("(\(ReaderPage.section).body.setAttribute('style', 'opacity:0'), 1)")
+        // Even after the rendered DOM changes, unverified never authorizes that document.
+        #expect(try await page.controller.inspectCurrentSource() == .unverified)
+        _ = try await page.evaluate("(\(section).unload(), 1)")
+        #expect(try await page.controller.inspectCurrentSource() == .unavailable)
+        try await page.open("tiny", locations: cached)
+        _ = try await page.evaluate(
+            """
+            (function () {
+              const frame = window.navigatingInspectionFrame = document.querySelector('.epub-container iframe')
+              window.oldInspectionDocument = frame.contentDocument
+              frame.removeAttribute('srcdoc')
+              frame.src = 'about:blank'
+              return 1
+            })()
+            """)
+        let navigated = """
+            window.navigatingInspectionFrame.isConnected && window.navigatingInspectionFrame.contentDocument &&
+            window.oldInspectionDocument !== window.navigatingInspectionFrame.contentDocument
+            """
+        for _ in 0..<500 {
+            if try await page.evaluate(navigated) == "true" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(try await page.evaluate(navigated) == "true")
+        let afterNavigation = try await page.controller.inspectCurrentSource()
+        #expect(afterNavigation == .unavailable || afterNavigation == .unverified)
+        try await page.open("tiny", locations: cached)
+        _ = try await page.evaluate("(window.oldInspectionFrame = document.querySelector('.epub-container iframe'), 1)")
+        try await page.open("tiny", locations: cached)
+        #expect(try await page.evaluate("window.oldInspectionFrame.isConnected") == "false")
+        // A new book is still only a candidate, not an authorization for the replaced frame.
+        #expect(try await page.controller.inspectCurrentSource() == .unverified)
+        _ = try await page.evaluate("(document.querySelector('.epub-container iframe').remove(), 1)")
+        #expect(try await page.controller.inspectCurrentSource() == .unavailable)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func closingSettlesAPendingSourceInspection() async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        _ = try await page.evaluate("(window.absReader.inspectSource = () => 'authorized', 1)")
+        await #expect(throws: EPUBReaderController.CommandError.invalidInspectionResult) {
+            try await page.controller.inspectCurrentSource()
+        }
+        _ = try await page.evaluate(
+            """
+            (function () {
+              window.inspectionArmed = false
+              window.absReader.inspectSource = function () {
+                window.inspectionArmed = true
+                return new Promise(function () {})
+              }
+              return 1
+            })()
+            """)
+        var settled = false
+        let inspection = Task {
+            defer { settled = true }
+            return try await page.controller.inspectCurrentSource()
+        }
+        defer { inspection.cancel() }
+        for _ in 0..<500 {
+            if try await page.evaluate("window.inspectionArmed") == "true" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(try await page.evaluate("window.inspectionArmed") == "true")
+        page.controller.close()
+        for _ in 0..<500 where !settled { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(settled)
+        if settled {
+            await #expect(throws: EPUBReaderController.CommandError.closed) { try await inspection.value }
+        }
+        await #expect(throws: EPUBReaderController.CommandError.closed) {
+            try await page.controller.inspectCurrentSource()
+        }
+    }
+
     /// Cached locations that aren't an array of CFIs aren't loaded; they're generated afresh.
     @Test(.timeLimit(.minutes(1))) func unusableCachedLocationsAreRegenerated() async throws {
         let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })

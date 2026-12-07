@@ -25,28 +25,14 @@ visibility, and it does not attempt to validate later changes to the frame.
 No result proves narration identity, timing, same-edition pairing or permission
 to expose data. Extraction and user-visible follow-along remain disabled.
 
-## Standalone generated-fixture control
+## Controls
 
-From the repository root on macOS, with Xcode 27.2:
+`EPUBWebHostTests` exercises the diagnostic with generated in-memory EPUBs and
+the actual reader scripts. Its existing offscreen fixture substitutes timers for
+animation frames; it is not a visibility, layout or CFI round-trip test.
 
-```sh
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/abs-epub-inspect.XXXXXX")
-trap 'rm -rf "$scratch"' EXIT
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ABS_XCODEBUILD_JOBS=2 \
-  lockf -k "${TMPDIR:-/tmp}/xbuild-${USER}.lock" \
-  /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc \
-  -j 2 -swift-version 6 -strict-concurrency=complete \
-  -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk \
-  scripts/epub-source-inspection-tests.swift \
-  Audiobookshelf/Features/Reader/EPUB/EPUBSchemeHandler.swift \
-  Audiobookshelf/Features/Reader/EPUB/EPUBMessageHandler.swift \
-  Audiobookshelf/Features/Reader/EPUB/EPUBPageGestures.swift \
-  Audiobookshelf/Features/Reader/EPUB/EPUBWebView.swift \
-  AudiobookshelfTests/TinyEPUB.swift -o "$scratch/control"
-"$scratch/control"
-```
-
-The control uses generated in-memory EPUBs and the actual reader scripts and
-host. It substitutes timer-based animation frames for the offscreen WebKit
-window. It is not a hosted app test, an iOS test, a real-rendering or
-visibility proof, or a CFI round-trip test.
+Before that integration, the standalone macOS control at commit `6f9b402f9`
+passed with the same timer substitution, including frame navigation returning
+`unverified`, which is still a rejection. Earlier harness runs failed on a
+non-serializable JavaScript result and an incorrect navigation comparison;
+those harness errors were corrected. This was not a hosted or iOS test.
