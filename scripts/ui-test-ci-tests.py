@@ -431,15 +431,25 @@ exit 66
         signal_command = binaries / "signal-command"
         signal_command.write_text("""#!/usr/bin/env bash
 trap 'printf terminated > "$SIGNAL_FILE"; exit 42' INT TERM
-printf '%s\\n' "$$" > "$COMMAND_PID_FILE"
+printf '%s\\n' "$$" > "$COMMAND_PID_FILE.tmp"
+mv "$COMMAND_PID_FILE.tmp" "$COMMAND_PID_FILE"
 /bin/sleep 60 &
-printf '%s\\n' "$!" > "$DESCENDANT_PID_FILE"
-wait "$!"
+descendant=$!
+exec 3>"$DESCENDANT_PID_FILE.tmp"
+if [[ "${HOLD_PID_PUBLICATION:-}" == 1 ]]; then
+  : > "$PUBLICATION_HELD_FILE"
+  while [[ ! -f "$PUBLICATION_RELEASE_FILE" ]]; do /bin/sleep 0.01; done
+fi
+printf '%s\\n' "$descendant" >&3
+exec 3>&-
+mv "$DESCENDANT_PID_FILE.tmp" "$DESCENDANT_PID_FILE"
+wait "$descendant"
 """)
         signal_command.chmod(0o700)
         sleeper = binaries / "sleep"
         sleeper.write_text("""#!/usr/bin/env bash
-printf '%s\\n' "$$" > "$SLEEP_PID_FILE"
+printf '%s\\n' "$$" > "$SLEEP_PID_FILE.tmp"
+mv "$SLEEP_PID_FILE.tmp" "$SLEEP_PID_FILE"
 exec /bin/sleep "$@"
 """)
         sleeper.chmod(0o700)
@@ -450,6 +460,8 @@ exec /bin/sleep "$@"
                         DIAGNOSTICS_LOG=str(self.root / "collectors.log"), FAIL_COLLECTOR="memory_pressure",
                         SLEEP_PID_FILE=str(self.sleep_pid_file), COMMAND_PID_FILE=str(self.command_pid_file),
                         DESCENDANT_PID_FILE=str(self.descendant_pid_file),
+                        PUBLICATION_HELD_FILE=str(self.root / "publication-held"),
+                        PUBLICATION_RELEASE_FILE=str(self.root / "publication-release"),
                         SIGNAL_FILE=str(self.root / "signal"))
 
     def test_a_failed_collector_doesnt_replace_the_wrapped_command_status(self):
@@ -480,51 +492,71 @@ exec /bin/sleep "$@"
                             os.kill(sleeper_pid, 15)
 
     def test_signals_are_forwarded_to_the_command_and_the_monitor_is_reaped(self):
-        script = ROOT / "scripts/with-runner-diagnostics.sh"
         for interrupt, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
             with self.subTest(signal=interrupt):
-                (self.root / "signal").unlink(missing_ok=True)
-                self.command_pid_file.unlink(missing_ok=True)
-                self.sleep_pid_file.unlink(missing_ok=True)
-                self.descendant_pid_file.unlink(missing_ok=True)
-                process = subprocess.Popen([str(script), "signal-command"], env=self.env, stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, text=True)
-                try:
-                    deadline = time.monotonic() + 5
-                    while not (self.command_pid_file.exists() and self.sleep_pid_file.exists()
-                               and self.descendant_pid_file.exists()):
-                        if process.poll() is not None or time.monotonic() >= deadline:
-                            self.fail("command or sampler did not start")
-                        time.sleep(0.01)
-                    command_pid = int(self.command_pid_file.read_text())
-                    self.assertEqual(os.getpgid(command_pid), command_pid)
-                    descendant_pid = int(self.descendant_pid_file.read_text())
-                    self.assertEqual(os.getpgid(descendant_pid), command_pid)
-                    process.send_signal(interrupt)
-                    stdout, stderr = process.communicate(timeout=5)
-                    self.assertEqual(process.returncode, status, stdout + stderr)
-                    self.assertEqual((self.root / "signal").read_text(), "terminated")
-                    for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
-                        pid = int(pid_file.read_text())
-                        with self.assertRaises(ProcessLookupError):
-                            os.kill(pid, 0)
-                finally:
-                    for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
-                        if pid_file.exists():
-                            pid = int(pid_file.read_text())
-                            try:
-                                os.kill(pid, 0)
-                            except ProcessLookupError:
-                                pass
-                            else:
-                                os.kill(pid, signal.SIGTERM)
-                    if process.poll() is None:
-                        process.send_signal(signal.SIGTERM)
-                        try:
-                            process.communicate(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.communicate()
+                self.exercise_signal(interrupt, status)
+
+    def test_incomplete_pid_is_not_published(self):
+        self.exercise_signal(signal.SIGTERM, 143, hold_publication=True)
+
+    def test_cleanup_when_publication_does_not_finish(self):
+        with self.assertRaisesRegex(AssertionError, "controlled failure"):
+            self.exercise_signal(signal.SIGTERM, 143, hold_publication=True, fail_while_held=True)
+        command_pid = int(self.command_pid_file.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(command_pid, 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(self.sleep_pid_file.read_text()), 0)
+
+    def exercise_signal(self, interrupt, status, *, hold_publication=False, fail_while_held=False):
+        script = ROOT / "scripts/with-runner-diagnostics.sh"
+        held = self.root / "publication-held"
+        release = self.root / "publication-release"
+        for path in (self.root / "signal", self.command_pid_file, self.sleep_pid_file,
+                     self.descendant_pid_file, held, release):
+            path.unlink(missing_ok=True)
+        env = dict(self.env, HOLD_PID_PUBLICATION="1" if hold_publication else "0")
+        process = subprocess.Popen([str(script), "signal-command"], env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 5
+            if hold_publication:
+                while not (held.exists() and self.command_pid_file.exists() and self.sleep_pid_file.exists()):
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        self.fail("command or sampler did not start")
+                    time.sleep(0.01)
+                self.assertEqual(self.descendant_pid_file.with_suffix(".pid.tmp").read_text(), "")
+                self.assertFalse(self.descendant_pid_file.exists())
+                if fail_while_held:
+                    self.fail("controlled failure")
+                release.touch()
+            while not (self.command_pid_file.exists() and self.sleep_pid_file.exists()
+                       and self.descendant_pid_file.exists()):
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    self.fail("command or sampler did not start")
+                time.sleep(0.01)
+            command_pid = int(self.command_pid_file.read_text())
+            self.assertEqual(os.getpgid(command_pid), command_pid)
+            descendant_pid = int(self.descendant_pid_file.read_text())
+            self.assertEqual(os.getpgid(descendant_pid), command_pid)
+            process.send_signal(interrupt)
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, status, stdout + stderr)
+            self.assertEqual((self.root / "signal").read_text(), "terminated")
+            for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
+                pid = int(pid_file.read_text())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+        finally:
+            release.touch()
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)
 
 
 class TestUITaskTests(unittest.TestCase):
