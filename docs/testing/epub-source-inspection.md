@@ -82,13 +82,17 @@ accepted; ordinary reader rendering is unchanged.
 
 The opt-in observation also performs **rejection checks**, not a visibility
 validation. It reads only the known epub.js layout and ReaderTheme CSSOM rules,
-rejecting extra, missing, nested, changed or inaccessible rules and adopted
-stylesheets. At most two sheets, 16 rules and 12 declarations per rule are
-examined, after the bounded DOM check. It checks computed styles on the HTML
-root, body and bounded body descendants, rejects unexpected display, opacity,
-visibility, clip, mask, filter, transform, CSS animation/transition, position,
-overflow and zero/unknown font size, and requires loaded document fonts and
-nonzero frame/document dimensions. Missing platform APIs/properties reject.
+rejecting extra, missing, nested or inaccessible rules, adopted stylesheets and
+declarations outside their expected forms. The layout rules' `max-width` and
+`max-height` accept bounded positive pixel values up to 100,000 with
+`!important`; changing a value within that range can still return `unverified`
+and never authorizes extraction. At most two sheets, 16 rules and 12
+declarations per rule are examined, after the bounded DOM check. It checks
+computed styles on the HTML root, body and bounded body descendants, rejects
+unexpected display, opacity, visibility, clip, mask, filter, transform, CSS
+animation/transition, position, overflow and zero/unknown font size, and
+requires loaded document fonts and nonzero frame/document dimensions. Missing
+platform APIs/properties reject.
 These checks do not bound WebKit's internal style/layout work or prove glyph
 rendering, font metrics or visibility.
 

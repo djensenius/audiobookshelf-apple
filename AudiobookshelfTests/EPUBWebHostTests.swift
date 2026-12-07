@@ -1465,6 +1465,37 @@ private final class ReaderPage {
         #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported)
     }
 
+    @Test(.timeLimit(.minutes(1))) func viewBindingDoesNotProveLayoutDimensionsAreUnchanged() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        // A privileged fixture changes CSSOM, not a book script or the light DOM.
+        #expect(
+            try await page.evaluate(
+                """
+                (function (d) {
+                  const rule = Array.from(d.getElementById('epubjs-inserted-css-').sheet.cssRules)
+                    .find(rule => rule.selectorText === 'img')
+                  const before = d.documentElement.outerHTML
+                  window.originalWidth = rule.style.getPropertyValue('max-width')
+                  const changed = window.originalWidth === '1px' ? '2px' : '1px'
+                  rule.style.setProperty('max-width', changed, 'important')
+                  return rule.style.getPropertyValue('max-width') === changed &&
+                    window.originalWidth !== changed && d.documentElement.outerHTML === before
+                })(\(ReaderPage.section))
+                """) == "true")
+        // This is a rejection-only observation, never authority to extract or display text.
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unverified)
+        for (value, priority) in [("0px", "important"), ("100001px", "important"), ("1px", "")] {
+            _ = try await page.evaluate(
+                "(Array.from(\(ReaderPage.section).getElementById('epubjs-inserted-css-').sheet.cssRules).find(rule => rule.selectorText === 'img').style.setProperty('max-width', '\(value)', '\(priority)'), 1)"
+            )
+            #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1))) func viewBindingRejectsUnexpectedLiveCSSOM() async throws {
         let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated <em>text</em>.</p>"))
         defer { page.controller.close() }
