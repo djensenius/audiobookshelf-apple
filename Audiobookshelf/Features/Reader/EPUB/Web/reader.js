@@ -1011,6 +1011,67 @@
     return rendition
   }
 
+  // Rejection-only source inspection. This is not a source-to-frame binding: epub.js can unload
+  // and reload a Section independently of its displayed view. Even "unverified" rejects use of
+  // the source as rendered text. No text, DOM reference, CFI or authorization leaves this call.
+  // The caller must not cache the result as authority across *any* reader or account change.
+  function inspectSource(limits) {
+    if (
+      !limits || typeof limits !== 'object' ||
+      !Number.isSafeInteger(limits.nodes) || limits.nodes < 1 || limits.nodes > 4096 ||
+      !Number.isSafeInteger(limits.units) || limits.units < 1 || limits.units > 65536
+    ) return 'invalidLimits'
+    if (!book || !rendition || !session || displaying || session.pendingDisplays) return 'unavailable'
+    const views = rendition.manager && rendition.manager.views && rendition.manager.views._views
+    if (!Array.isArray(views) || views.length === 0) return 'unavailable'
+    if (views.length !== 1) return 'ambiguous'
+    const view = views[0]
+    const frame = view && view.iframe
+    const section = view && view.section
+    const source = section && section.document
+    if (
+      !frame || !frame.isConnected || !view.displayed || !view.document ||
+      !view.contents || view.contents.document !== view.document || frame.contentDocument !== view.document ||
+      !frame.sandbox || frame.getAttribute('sandbox') !== 'allow-same-origin' ||
+      !source || section.contents !== source.documentElement ||
+      !book.spine || book.spine.get(section.index) !== section
+    ) return 'unavailable'
+
+    // Whitelist only simple markup. epub.js injects base/canonical/identifier nodes before this
+    // call; accepting them here is NOT a trust decision, since an author can supply them too.
+    // Attributes on body content, stylesheets, processing instructions and unknown nodes fail.
+    const elements = new Set(['html', 'head', 'title', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'p', 'span', 'em', 'strong', 'b', 'i', 'br', 'base', 'link', 'meta'])
+    let nodes = 0
+    let units = 0
+    const charge = function (amount) {
+      units += amount
+      return units <= limits.units
+    }
+    const walker = source.createTreeWalker(source, NodeFilter.SHOW_ALL)
+    for (let node = walker.currentNode; node; node = walker.nextNode()) {
+      if (++nodes > limits.nodes) return 'limitExceeded'
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const name = node.localName
+        if (!charge(name.length)) return 'limitExceeded'
+        if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !elements.has(name)) return 'unsupported'
+        let rel
+        for (const attr of node.attributes) {
+          if (++nodes > limits.nodes || !charge(attr.name.length + attr.value.length)) return 'limitExceeded'
+          if (attr.name === 'style' || attr.name === 'hidden') return 'unsupported'
+          if (!['html', 'base', 'link', 'meta'].includes(name)) return 'unsupported'
+          if (attr.name === 'rel') rel = attr.value
+        }
+        if (name === 'link' && rel !== 'canonical') return 'unsupported'
+      } else if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) {
+        if (!charge(node.length)) return 'limitExceeded'
+      } else if (node.nodeType !== Node.DOCUMENT_NODE && node.nodeType !== Node.DOCUMENT_TYPE_NODE) {
+        return 'unsupported'
+      }
+    }
+    return 'unverified'
+  }
+
   async function run(command, context) {
     switch (command.type) {
       case 'open':
@@ -1043,6 +1104,8 @@
         throw failure
       }
     },
+    /** Reports only rejections or an unverified candidate; never authorizes or returns book text. */
+    inspectSource: inspectSource,
     /** A touch or click on the reader began (before WebKit acts on it). */
     touchBegan: function () {
       selectedAtTouch = hasSelection()
