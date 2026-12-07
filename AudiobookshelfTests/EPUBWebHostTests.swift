@@ -1315,6 +1315,89 @@ private final class ReaderPage {
         #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
     }
 
+    @Test(.timeLimit(.minutes(1))) func rejectedViewBindingDisconnectsItsDocumentObserver() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        _ = try await page.evaluate(
+            """
+            (function () {
+              const RealObserver = window.MutationObserver
+              window.sectionObserverStats = []
+              window.bindingObserverAssignments = { assigned: 0, cleared: 0 }
+              const observers = new WeakMap()
+              Object.defineProperty(Object.prototype, 'documentObserver', {
+                configurable: true,
+                get() { return observers.get(this) },
+                set(value) {
+                  if (value) window.bindingObserverAssignments.assigned++
+                  else window.bindingObserverAssignments.cleared++
+                  observers.set(this, value)
+                }
+              })
+              window.MutationObserver = class {
+                constructor(callback) {
+                  const stats = this.stats = { section: false, disconnects: 0, callbacks: 0 }
+                  this.inner = new RealObserver((records) => {
+                    if (stats.section) stats.callbacks++
+                    callback(records, this)
+                  })
+                }
+                observe(target, options) {
+                  if (target.nodeType === 9 && target !== document) {
+                    this.stats.section = true
+                    window.sectionObserverStats.push(this.stats)
+                  }
+                  this.inner.observe(target, options)
+                }
+                disconnect() {
+                  if (this.stats.section) this.stats.disconnects++
+                  this.inner.disconnect()
+                }
+                takeRecords() { return this.inner.takeRecords() }
+              }
+              return 1
+            })()
+            """)
+        try await armBinding(on: page)
+        try await page.open(
+            "tiny", settings: ["themeRules": ["body": ["color": "#000000"]]],
+            locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unsupported)
+        #expect(try await page.evaluate("window.sectionObserverStats.length") == "1")
+        #expect(try await page.evaluate("window.sectionObserverStats[0].disconnects") == "1")
+        #expect(try await page.evaluate("window.bindingObserverAssignments") == #"{"assigned":1,"cleared":1}"#)
+        let callbacks = try await page.evaluate("window.sectionObserverStats[0].callbacks")
+        _ = try await page.evaluate("(\(ReaderPage.section).querySelector('p').textContent = 'changed', 1)")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(try await page.evaluate("window.sectionObserverStats[0].callbacks") == callbacks)
+        _ = try await page.evaluate("(delete Object.prototype.documentObserver, 1)")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingDoesNotProveCSSOMVisibility() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        _ = try await page.evaluate(
+            """
+            (function (doc) {
+              const style = doc.getElementById('epubjs-inserted-css-')
+              style.sheet.insertRule('p { opacity: 0 !important }', style.sheet.cssRules.length)
+              return 1
+            })(\(ReaderPage.section))
+            """)
+        #expect(
+            try await page.evaluate("\(ReaderPage.section).getElementById('epubjs-inserted-css-').childNodes.length")
+                == "0")
+        #expect(
+            try await page.evaluate(
+                "(function (doc) { return doc.defaultView.getComputedStyle(doc.querySelector('p')).opacity })(\(ReaderPage.section))"
+            ) == #""0""#)
+        // A privileged control changed CSSOM, not a book script. The result remains rejection-only.
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unverified)
+    }
+
     @Test(.timeLimit(.minutes(1))) func viewBindingRejectsChangedWritersSandboxAndFrames() async throws {
         let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
         defer { page.controller.close() }

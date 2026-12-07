@@ -1019,6 +1019,7 @@
   function releaseViewBindingData(binding) {
     if (binding.frameObserver) binding.frameObserver.disconnect()
     if (binding.documentObserver) binding.documentObserver.disconnect()
+    binding.documentObserver = null
     if (binding.frame && binding.onload && binding.frame.onload === binding.onload) {
       binding.frame.onload = binding.originalOnload
     }

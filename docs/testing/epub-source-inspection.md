@@ -62,9 +62,11 @@ document to an inert parse of that argument. A later bounded light-DOM baseline
 must preserve the authored body and head through epub.js's initial formatting.
 The observation rejects other frame writers, ambiguous views, detachment,
 navigation, book replacement and changed live markup. It does not depend on
-the reloadable `Section.document`. One record is retained at most; its payload
-and DOM references are released on mismatch, view destruction, detachment or
-book close. A supported observation is limited to 65,536 UTF-16 payload units,
+the reloadable `Section.document`. One record is retained at most; its payload,
+parsed and baseline DOM references, and document-observer callback are released
+on mismatch, view destruction, detachment or book close. A rejected record may
+still reference its view and attached frame for the rejection result. A supported
+observation is limited to 65,536 UTF-16 payload units,
 4,096 DOM nodes and attributes, and depth 128; smaller caller limits also
 reject. This is separate from epub.js's earlier archive parsing.
 
@@ -101,10 +103,13 @@ trust boundary, not a guarantee against privileged test code or Web Inspector.
 
 The closed-shadow control above deliberately uses such privileged test code.
 It shows why light-DOM comparison and MutationObserver cannot prove visibility
-or detect arbitrary privileged writers. CSSOM changes also need not produce DOM
-mutations. The observation therefore cannot authorize historical text capture,
-navigation or highlights: document visibility, native account/book authority,
-and atomic use and presentation lifecycle remain unproved. It says nothing
+or detect arbitrary privileged writers. A separate generated control uses a
+privileged CSSOM `insertRule` to set a paragraph's opacity to zero: its style
+node remains empty and the binding still reports rejection-only `unverified`.
+CSSOM changes need not produce DOM mutations. The observation therefore cannot
+authorize historical text capture, navigation or highlights: document visibility,
+native account/book authority, and atomic use and presentation lifecycle remain
+unproved. It says nothing
 about native window occlusion, narration identity, timing or edition matching.
 
 ## Controls
@@ -112,6 +117,10 @@ about native window occlusion, narration identity, timing or edition matching.
 `EPUBWebHostTests` exercises the diagnostic with generated in-memory EPUBs and
 the actual reader scripts. Its existing offscreen fixture substitutes timers for
 animation frames; it is not a visibility, layout or CFI round-trip test.
+The themed-section rejection control instruments the actual document observer
+and its binding property. It checks the observer disconnects, its reference is
+cleared, and it receives no subsequent callback. That does not force garbage
+collection or prove when WebKit releases the still-live frame.
 
 Before that integration, the standalone macOS control at commit `6f9b402f9`
 passed with the same timer substitution, including frame navigation returning
