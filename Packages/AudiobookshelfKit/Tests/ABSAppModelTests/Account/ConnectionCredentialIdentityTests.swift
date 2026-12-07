@@ -670,6 +670,17 @@ private final class IdentityKeychain: TranscriptAuthorityTestKeychain {
         #expect(!writer.isAuthorized)
         #expect(during == nil)
         during?.complete()
+        let drainReturned = StubGate()
+        let observedDrain = Mutex<Bool?>(nil)
+        let drain = Task {
+            let result = await old.waitForRetiredDrain()
+            observedDrain.withLock { $0 = result }
+            drainReturned.reach()
+        }
+        await drainReturned.arrived()
+        #expect(observedDrain.withLock { $0 } == false)
+        drain.cancel()
+        await drain.value
         gate.open()
         await #expect(throws: KeychainError.self) { try await operation.value }
         #expect(writer.isAuthorized)
