@@ -235,6 +235,8 @@ actor ConnectionCredentials: TokenProvider {
     ) throws(KeychainError) -> (generation: Int, replaced: StoredSession?) {
         let replaced = try? load().session
         let identity = UUID()
+        transcriptWriterAuthority.beginMutation()
+        defer { transcriptWriterAuthority.endMutation() }
         try vault.setCredentials(
             session: new, customHeaders: headers, sessionInstanceID: identity, for: connectionID)
         transcriptWriterAuthority.didSignIn()
@@ -277,6 +279,8 @@ actor ConnectionCredentials: TokenProvider {
     /// nothing in memory or in the Keychain, if the delete fails.
     func removeAll() throws(KeychainError) -> (session: StoredSession?, customHeaders: [String: String]) {
         let loaded = (try? load()) ?? (session, customHeaders)
+        transcriptWriterAuthority.beginMutation()
+        defer { transcriptWriterAuthority.endMutation() }
         try vault.removeAll(for: connectionID)
         transcriptWriterAuthority.retire()
         transcriptWriterAuthority.didWrite()

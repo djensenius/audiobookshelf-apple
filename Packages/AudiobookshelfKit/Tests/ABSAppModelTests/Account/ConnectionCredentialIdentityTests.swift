@@ -7,18 +7,39 @@ import Testing
 
 @testable import ABSAppModel
 
-/// Records successful storage mutations, and can hold a write before it commits. The blocking
-/// gate models Keychain IPC on ConnectionCredentials' dedicated serial executor, not the pool.
+/// Records successful storage mutations, and can hold them before or after they commit. The
+/// blocking gates model Keychain IPC on ConnectionCredentials' dedicated serial executor.
 private final class IdentityKeychain: TranscriptAuthorityTestKeychain {
     let backing = InMemoryKeychain()
     private let mutations = Mutex<[Data?]>([])
     private let nextWrite = Mutex<StubGate?>(nil)
+    private let committedWrite = Mutex<StubGate?>(nil)
+    private let nextDelete = Mutex<StubGate?>(nil)
+    private let committedDelete = Mutex<StubGate?>(nil)
 
     var writes: [Data?] { mutations.withLock { $0 } }
 
     func holdNextWrite() -> StubGate {
         let gate = StubGate()
         nextWrite.withLock { $0 = gate }
+        return gate
+    }
+
+    func holdNextCommittedWrite() -> StubGate {
+        let gate = StubGate()
+        committedWrite.withLock { $0 = gate }
+        return gate
+    }
+
+    func holdNextDelete() -> StubGate {
+        let gate = StubGate()
+        nextDelete.withLock { $0 = gate }
+        return gate
+    }
+
+    func holdNextCommittedDelete() -> StubGate {
+        let gate = StubGate()
+        committedDelete.withLock { $0 = gate }
         return gate
     }
 
@@ -37,24 +58,46 @@ private final class IdentityKeychain: TranscriptAuthorityTestKeychain {
             defer { gate = nil }
             return gate
         }
-        if let gate {
-            let opened = DispatchSemaphore(value: 0)
-            gate.hold { opened.signal() }
-            if opened.wait(timeout: .now() + 20) == .timedOut {
-                Issue.record("A held credential write wasn't released")
-            }
-        }
+        hold(gate)
         try backing.set(data, for: item, accessibility: accessibility)
         mutations.withLock { $0.append(data) }
+        let committed = committedWrite.withLock { gate in
+            defer { gate = nil }
+            return gate
+        }
+        hold(committed)
     }
 
     func delete(_ item: KeychainItem) throws(KeychainError) {
+        let gate = nextDelete.withLock { gate in
+            defer { gate = nil }
+            return gate
+        }
+        hold(gate)
         try backing.delete(item)
         mutations.withLock { $0.append(nil) }
+        let committed = committedDelete.withLock { gate in
+            defer { gate = nil }
+            return gate
+        }
+        hold(committed)
+    }
+
+    private func hold(_ gate: StubGate?) {
+        guard let gate else { return }
+        let opened = DispatchSemaphore(value: 0)
+        gate.hold { opened.signal() }
+        if opened.wait(timeout: .now() + 20) == .timedOut {
+            Issue.record("A held credential mutation wasn't released")
+        }
     }
 }
 
 @Suite(.timeLimit(.minutes(1))) struct ConnectionCredentialIdentityTests {
+    enum Mutation: Sendable, Equatable {
+        case replace, remove
+    }
+
     private struct Envelope: Decodable {
         let session: StoredSession?
         let customHeaders: [String: String]
@@ -536,9 +579,10 @@ private final class IdentityKeychain: TranscriptAuthorityTestKeychain {
         defer { gate.open(); writer.complete() }
         let replacement = Task { try await credentials.signIn(session, customHeaders: headers) }
         await gate.arrived()
-        #expect(writer.isAuthorized)
-        let during = try #require(old.reserve())
-        during.complete()
+        let during = old.reserve()
+        #expect(!writer.isAuthorized)
+        #expect(during == nil)
+        during?.complete()
         gate.open()
         _ = try await replacement.value
         #expect(!writer.isAuthorized && old.reserve() == nil)
@@ -552,6 +596,132 @@ private final class IdentityKeychain: TranscriptAuthorityTestKeychain {
         currentWriter.complete()
         #expect(await current.waitForRetiredDrain())
         #expect(await credentials.transcriptWriterCapability() == nil)
+    }
+
+    @Test(arguments: [Mutation.replace, .remove])
+    func committedMutationDeniesOldWriterBeforeKeychainReturns(mutation: Mutation) async throws {
+        let keychain = IdentityKeychain()
+        let id = UUID()
+        let credentials = provider(keychain, id)
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        let old = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(old.reserve())
+        let gate =
+            mutation == .replace ? keychain.holdNextCommittedWrite() : keychain.holdNextCommittedDelete()
+        defer { gate.open(); writer.complete() }
+
+        let operation = Task {
+            switch mutation {
+            case .replace:
+                _ = try await credentials.signIn(StoredSession(tokens: second, openIDSession: nil), customHeaders: [:])
+            case .remove:
+                _ = try await credentials.removeAll()
+            }
+        }
+        await gate.arrived()
+        switch mutation {
+        case .replace:
+            #expect(try stored(keychain, id).session?.tokens == second)
+        case .remove:
+            #expect(try keychain.backing.data(for: CredentialVault.item(id)) == nil)
+        }
+        let during = old.reserve()
+        #expect(!writer.isAuthorized)
+        #expect(during == nil)
+        during?.complete()
+
+        gate.open()
+        try await operation.value
+        #expect(!writer.isAuthorized && old.reserve() == nil)
+        writer.complete()
+        #expect(await old.waitForRetiredDrain())
+        if mutation == .replace {
+            let current = try #require(await credentials.transcriptWriterCapability())
+            let replacement = try #require(current.reserve())
+            #expect(replacement.isAuthorized)
+            replacement.complete()
+        } else {
+            #expect(await credentials.transcriptWriterCapability() == nil)
+        }
+    }
+
+    @Test(arguments: [Mutation.replace, .remove])
+    func failedMutationRestoresOldWriterAfterTemporaryDenial(mutation: Mutation) async throws {
+        let keychain = IdentityKeychain()
+        let credentials = provider(keychain, UUID())
+        let session = StoredSession(tokens: first, openIDSession: nil)
+        _ = try await credentials.signIn(session, customHeaders: headers)
+        let old = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(old.reserve())
+        keychain.backing.failWrites(with: errSecInteractionNotAllowed)
+        let gate = mutation == .replace ? keychain.holdNextWrite() : keychain.holdNextDelete()
+        defer { gate.open(); writer.complete() }
+
+        let operation = Task {
+            switch mutation {
+            case .replace:
+                _ = try await credentials.signIn(session, customHeaders: headers)
+            case .remove:
+                _ = try await credentials.removeAll()
+            }
+        }
+        await gate.arrived()
+        let during = old.reserve()
+        #expect(!writer.isAuthorized)
+        #expect(during == nil)
+        during?.complete()
+        gate.open()
+        await #expect(throws: KeychainError.self) { try await operation.value }
+        #expect(writer.isAuthorized)
+        let another = try #require(old.reserve())
+        #expect(another.isAuthorized)
+        another.complete()
+    }
+
+    @Test func sameInstanceRefreshKeepsWriterAuthorizedDuringKeychainWrite() async throws {
+        let keychain = IdentityKeychain()
+        let credentials = provider(keychain, UUID())
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: headers)
+        let capability = try #require(await credentials.transcriptWriterCapability())
+        let writer = try #require(capability.reserve())
+        let gate = keychain.holdNextWrite()
+        defer { gate.open(); writer.complete() }
+
+        let refresh = Task { await credentials.replaceTokens(expected: first, with: second) }
+        await gate.arrived()
+        #expect(writer.isAuthorized)
+        let another = try #require(capability.reserve())
+        #expect(another.isAuthorized)
+        another.complete()
+        gate.open()
+        #expect(await refresh.value)
+        #expect(writer.isAuthorized)
+    }
+
+    @Test func mutationDoesNotSuspendAnotherConnection() async throws {
+        let keychain = IdentityKeychain()
+        let changing = provider(keychain, UUID())
+        let other = provider(keychain, UUID())
+        let session = StoredSession(tokens: first, openIDSession: nil)
+        _ = try await changing.signIn(session, customHeaders: headers)
+        _ = try await other.signIn(session, customHeaders: headers)
+        let current = try #require(await changing.transcriptWriterCapability())
+        let otherCapability = try #require(await other.transcriptWriterCapability())
+        let writer = try #require(current.reserve())
+        let otherWriter = try #require(otherCapability.reserve())
+        let gate = keychain.holdNextWrite()
+        defer { gate.open(); writer.complete(); otherWriter.complete() }
+
+        let replacement = Task { try await changing.signIn(session, customHeaders: headers) }
+        await gate.arrived()
+        #expect(!writer.isAuthorized)
+        #expect(otherWriter.isAuthorized)
+        let another = try #require(otherCapability.reserve())
+        #expect(another.isAuthorized)
+        another.complete()
+        gate.open()
+        _ = try await replacement.value
+        #expect(otherWriter.isAuthorized)
     }
 
     @Test func isolatedFakeCredentialsSurviveUnrelatedRegistryOverflow() async throws {

@@ -6,6 +6,10 @@ import Synchronization
 /// startup retry and same-account namespace isolation remain necessary (#820). If both durable
 /// intent and deletion fail, physical deletion cannot be guaranteed.
 ///
+/// Replacement and removal temporarily deny admission and authorization while the Keychain
+/// operation is in flight. A failed operation restores the same generation; denial is not always
+/// retirement. A successful operation retires the old generation before reopening admission.
+///
 /// Concurrent credential actors quarantine their connection until all owners go away. A failed
 /// clear, or a successful write while quarantined, also leaves a bounded connection tombstone
 /// across owner lifetimes. Only a successful fresh sign-in by a provably sole, unquarantined
@@ -18,6 +22,7 @@ final class TranscriptWriterRegistry: Sendable {
         var count: Int
         var quarantined: Bool
         var current: UUID?
+        var pendingMutations: Int
     }
 
     private struct Reservation {
@@ -63,6 +68,8 @@ final class TranscriptWriterRegistry: Sendable {
         deinit { registry.unregister(connection, tracked: tracked) }
 
         func capability() -> Capability? { registry.capability(connection, tracked: tracked) }
+        func beginMutation() { registry.beginMutation(connection, tracked: tracked) }
+        func endMutation() { registry.endMutation(connection, tracked: tracked) }
         func retire() { registry.retire(connection, tracked: tracked) }
         func didWrite() { registry.didWrite(connection, tracked: tracked) }
         func didSignIn() { registry.didSignIn(connection, tracked: tracked) }
@@ -94,7 +101,7 @@ final class TranscriptWriterRegistry: Sendable {
         fileprivate let registry: TranscriptWriterRegistry
         fileprivate let id: UUID
 
-        /// This check is not a durable publication transaction.
+        /// False can be temporary during a mutation; this is not a durable publication transaction.
         var isAuthorized: Bool { registry.isAuthorized(id) }
         func cancel() { registry.cancel(id) }
         /// Call once the writer has actually stopped, on every terminal path. Idempotent.
@@ -117,7 +124,7 @@ final class TranscriptWriterRegistry: Sendable {
                 }
                 return false
             }
-            state.owners[connection] = Owner(count: 1, quarantined: false, current: nil)
+            state.owners[connection] = Owner(count: 1, quarantined: false, current: nil, pendingMutations: 0)
             return true
         }
         return Registration(registry: self, connection: connection, tracked: tracked)
@@ -143,7 +150,7 @@ final class TranscriptWriterRegistry: Sendable {
         let candidate = UUID()
         let generation: UUID? = state.withLock { state in
             guard tracked, !state.overflow, !state.uncertain.contains(connection),
-                var owner = state.owners[connection], !owner.quarantined
+                var owner = state.owners[connection], !owner.quarantined, owner.pendingMutations == 0
             else {
                 return nil
             }
@@ -153,6 +160,16 @@ final class TranscriptWriterRegistry: Sendable {
             return generation
         }
         return generation.map { Capability(registry: self, connection: connection, generation: $0) }
+    }
+
+    private func beginMutation(_ connection: UUID, tracked: Bool) {
+        guard tracked else { return }
+        state.withLock { $0.owners[connection]?.pendingMutations += 1 }
+    }
+
+    private func endMutation(_ connection: UUID, tracked: Bool) {
+        guard tracked else { return }
+        state.withLock { $0.owners[connection]?.pendingMutations -= 1 }
     }
 
     private func retire(_ connection: UUID, tracked: Bool) {
@@ -202,6 +219,7 @@ final class TranscriptWriterRegistry: Sendable {
         let id = UUID()
         let admitted = state.withLock { state in
             guard !state.overflow, state.owners[connection]?.current == generation,
+                state.owners[connection]?.pendingMutations == 0,
                 state.reservations.count < reservationLimit
             else { return false }
             state.reservations[id] = Reservation(connection: connection, generation: generation)
@@ -215,6 +233,7 @@ final class TranscriptWriterRegistry: Sendable {
             guard let reservation = state.reservations[id] else { return false }
             return !state.overflow && !reservation.cancelled
                 && state.owners[reservation.connection]?.current == reservation.generation
+                && state.owners[reservation.connection]?.pendingMutations == 0
         }
     }
 
