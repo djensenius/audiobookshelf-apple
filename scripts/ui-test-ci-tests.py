@@ -431,7 +431,12 @@ exit 66
         signal_command = binaries / "signal-command"
         signal_command.write_text("""#!/usr/bin/env bash
 trap 'printf terminated > "$SIGNAL_FILE"; exit 42' INT TERM
-printf '%s\\n' "$$" > "$COMMAND_PID_FILE.tmp"
+printf '%s\\n' "$$" > "$COMMAND_PID_FILE.actual"
+if [[ "${BAD_COMMAND_PID:-}" == 1 ]]; then
+  printf 'invalid\\n' > "$COMMAND_PID_FILE.tmp"
+else
+  printf '%s\\n' "$$" > "$COMMAND_PID_FILE.tmp"
+fi
 mv "$COMMAND_PID_FILE.tmp" "$COMMAND_PID_FILE"
 /bin/sleep 60 &
 descendant=$!
@@ -508,14 +513,26 @@ exec /bin/sleep "$@"
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.sleep_pid_file.read_text()), 0)
 
-    def exercise_signal(self, interrupt, status, *, hold_publication=False, fail_while_held=False):
+    def test_cleanup_after_invalid_pid(self):
+        with self.assertRaises(ValueError):
+            self.exercise_signal(signal.SIGTERM, 143, bad_command_pid=True)
+        command_pid = int(self.command_pid_file.with_suffix(".pid.actual").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(command_pid, 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(self.sleep_pid_file.read_text()), 0)
+
+    def exercise_signal(
+        self, interrupt, status, *, hold_publication=False, fail_while_held=False, bad_command_pid=False
+    ):
         script = ROOT / "scripts/with-runner-diagnostics.sh"
         held = self.root / "publication-held"
         release = self.root / "publication-release"
         for path in (self.root / "signal", self.command_pid_file, self.sleep_pid_file,
                      self.descendant_pid_file, held, release):
             path.unlink(missing_ok=True)
-        env = dict(self.env, HOLD_PID_PUBLICATION="1" if hold_publication else "0")
+        env = dict(self.env, HOLD_PID_PUBLICATION="1" if hold_publication else "0",
+                   BAD_COMMAND_PID="1" if bad_command_pid else "0")
         process = subprocess.Popen([str(script), "signal-command"], env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
         try:
