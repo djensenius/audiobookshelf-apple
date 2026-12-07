@@ -16,7 +16,7 @@ final class EPUBReaderController {
         case invalidInspectionResult
     }
 
-    /// A rejection-only observation of a candidate source, not a rendered-document binding.
+    /// A rejection-only observation, never authority over a rendered document.
     /// Every case, including `unverified`, forbids using it as narrated or visible text.
     enum SourceInspection: String {
         case invalidLimits, unavailable, ambiguous, unsupported, limitExceeded, unverified
@@ -92,12 +92,21 @@ final class EPUBReaderController {
     /// Inspects at most one currently loaded candidate source without returning its content.
     /// This diagnostic never authorizes extraction and is not valid across reader changes.
     func inspectCurrentSource(nodes: Int = 4096, units: Int = 65536) async throws -> SourceInspection {
+        try await inspectSource("inspectSource", nodes: nodes, units: units)
+    }
+
+    /// Observes an explicitly armed view load; every result still rejects extraction or display.
+    func inspectCurrentViewBinding(nodes: Int = 4096, units: Int = 65536) async throws -> SourceInspection {
+        try await inspectSource("inspectViewBinding", nodes: nodes, units: units)
+    }
+
+    private func inspectSource(_ operation: String, nodes: Int, units: Int) async throws -> SourceInspection {
         guard !isClosed else { throw CommandError.closed }
         let id = UUID()
         return try await withCheckedThrowingContinuation { continuation in
             pendingInspections[id] = continuation
             webView.callAsyncJavaScript(
-                "return window.absReader.inspectSource(limits)",
+                "return window.absReader.\(operation)(limits)",
                 arguments: ["limits": ["nodes": nodes, "units": units]], in: nil, in: .page
             ) { [weak self] result in
                 MainActor.assumeIsolated {

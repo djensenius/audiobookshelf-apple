@@ -68,6 +68,14 @@ private actor BookGate {
 
 private struct LoadFailed: Error {}
 
+private actor BindingBooks {
+    let a = TinyEPUB.data(chapterBody: "<p>First 😀 <em>cafe\u{301}</em>.</p>")
+    let b = TinyEPUB.data(chapterBody: "<p>Second generated book.</p>")
+    private var selected = false
+    func selectB(_ value: Bool) { selected = value }
+    func load() -> Data { selected ? b : a }
+}
+
 /// The reader page in a web view, with the events it posts.
 @MainActor
 private final class ReaderPage {
@@ -1070,8 +1078,10 @@ private final class ReaderPage {
     /// none of for a page that isn't on screen, as in the test host. Its rendition, once a book is
     /// opened, is `window.realRendition`, and the reader's `resize` calls on it `window.realResizes`.
     /// With `touch`, epub.js finds touch support, as on iPhone and iPad, and swipes to turn pages.
-    private func realEPUBJSPage(touch: Bool = false, book: Data = TinyEPUB.data) async throws -> ReaderPage {
-        let page = try await ReaderPage(loadBook: { _ in book })
+    private func realEPUBJSPage(
+        touch: Bool = false, book: Data = TinyEPUB.data, loadBook: EPUBSchemeHandler.BookLoader? = nil
+    ) async throws -> ReaderPage {
+        let page = try await ReaderPage(loadBook: loadBook ?? { _ in book })
         let webView = page.controller.webView
         webView.frame = CGRect(x: 0, y: 0, width: 1000, height: 600)
         webView.configuration.userContentController.addUserScript(
@@ -1123,6 +1133,339 @@ private final class ReaderPage {
             page.controller.close()
             throw error
         }
+    }
+
+    private func armBinding(on page: ReaderPage) async throws {
+        try await page.controller.send(Data(#"{"type":"armSourceBinding"}"#.utf8))
+    }
+
+    private func waitForBinding(on page: ReaderPage) async throws -> EPUBReaderController.SourceInspection {
+        for _ in 0..<100 {
+            let result = try await page.controller.inspectCurrentViewBinding()
+            if result != .unavailable { return result }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return .unavailable
+    }
+
+    @Test(.timeLimit(.minutes(1))) func serializationHookDoesNotIdentifyTheRenderedPayload() async throws {
+        let book = TinyEPUB.data(
+            extra: [TinyEPUB.Entry(name: "OEBPS/a.png", body: Data(repeating: 0, count: 16))],
+            manifest: #"<item id="image" href="a.png" media-type="image/png"/>"#,
+            chapterBody: #"<p>Generated fixture</p><img src="a.png"/>"#)
+        let page = try await realEPUBJSPage(book: book)
+        defer { page.controller.close() }
+        _ = try await page.evaluate(
+            """
+            (function () {
+              const real = window.ePub
+              window.serializeInputs = []
+              window.ePub = function () {
+                const book = real.apply(this, arguments)
+                book.spine.hooks.serialize.register(function (input, section) {
+                  window.serializeInputs.push({ input, section })
+                })
+                return book
+              }
+              return 1
+            })()
+            """)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        let result = try await page.evaluate(
+            """
+            (function () {
+              const view = window.realRendition.manager.views._views[0], frame = view.iframe
+              const inputs = window.serializeInputs.filter(x => x.section === view.section)
+              return {
+                count: inputs.length,
+                attached: frame.isConnected,
+                sandbox: frame.getAttribute('sandbox'),
+                sameDocument: frame.contentDocument === view.document,
+                hookEqualsPayload: inputs.some(x => x.input === frame.srcdoc),
+                hookHasOriginal: inputs.some(x => x.input.includes('src="a.png"')),
+                payloadHasBlob: frame.srcdoc.includes('src="blob:'),
+                liveHasBlob: view.document.querySelector('img').getAttribute('src').startsWith('blob:')
+              }
+            })()
+            """)
+        let json = try #require(result)
+        let values = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(values["count"] as? Int == 1)
+        #expect(values["attached"] as? Bool == true)
+        #expect(values["sandbox"] as? String == "allow-same-origin")
+        #expect(values["sameDocument"] as? Bool == true)
+        #expect(values["hookEqualsPayload"] as? Bool == false)
+        #expect(values["hookHasOriginal"] as? Bool == true)
+        #expect(values["payloadHasBlob"] as? Bool == true)
+        #expect(values["liveHasBlob"] as? Bool == true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewLoadProbeCannotDetectAClosedShadowTree() async throws {
+        let book = TinyEPUB.data(chapterBody: "<p>Visible 😀 <em>cafe\u{301}</em> text.</p>")
+        let page = try await realEPUBJSPage(book: book)
+        defer { page.controller.close() }
+        _ = try await page.evaluate(
+            """
+            (function () {
+              const real = window.ePub
+              window.viewLoadTrace = []
+              window.ePub = function () {
+                const book = real.apply(this, arguments), renderTo = book.renderTo
+                book.renderTo = function () {
+                  const rendition = renderTo.apply(this, arguments)
+                  rendition.started.then(function () {
+                    const manager = rendition.manager, create = manager.createView
+                    window.viewLoadTrace.push('started')
+                    manager.createView = function () {
+                      const view = create.apply(this, arguments), load = view.load
+                      window.viewLoadTrace.push(load === manager.View.prototype.load ? 'create' : 'unknown')
+                      view.load = function (payload) {
+                        window.viewLoadTrace.push(view.settings.method)
+                        window.probeView = view
+                        window.probePayload = payload
+                        const result = load.call(this, payload)
+                        window.viewLoadTrace.push(view.iframe.srcdoc === payload ? 'write' : 'mismatch')
+                        const onload = view.iframe.onload
+                        view.iframe.onload = function (event) {
+                          const doc = view.iframe.contentDocument
+                          window.probeDocument = doc
+                          const expected = new DOMParser().parseFromString(payload, 'text/html')
+                          window.viewLoadTrace.push(doc.documentElement.isEqualNode(expected.documentElement)
+                            ? 'onload' : 'mismatch')
+                          return onload.call(this, event)
+                        }
+                        return result
+                      }
+                      return view
+                    }
+                  })
+                  return rendition
+                }
+                return book
+              }
+              return 1
+            })()
+            """)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await page.evaluate("window.viewLoadTrace") == #"["started","create","srcdoc","write","onload"]"#)
+        let result = try await page.evaluate(
+            """
+            (function () {
+              const view = window.probeView, doc = window.probeDocument, frame = view.iframe
+              const before = doc.documentElement.outerHTML, paragraph = doc.querySelector('p')
+              const observer = new MutationObserver(function () {})
+              observer.observe(doc, { subtree: true, childList: true, attributes: true, characterData: true })
+              // Simulates an unknown privileged writer, not a script from the sandboxed book.
+              const shadow = Element.prototype.attachShadow.call(doc.body, { mode: 'closed' })
+              const slot = doc.createElement('slot')
+              slot.style.clipPath = 'inset(100%)'
+              shadow.appendChild(slot)
+              const result = {
+                sameMarkup: before === doc.documentElement.outerHTML,
+                hiddenRoot: doc.body.shadowRoot === null,
+                hiddenSlot: paragraph.assignedSlot === null,
+                mutations: observer.takeRecords().length,
+                clipped: doc.defaultView.getComputedStyle(slot).clipPath === 'inset(100%)',
+                sameDocument: frame.contentDocument === doc,
+                samePayload: frame.srcdoc === window.probePayload,
+                sandbox: frame.getAttribute('sandbox')
+              }
+              observer.disconnect()
+              return result
+            })()
+            """)
+        let json = try #require(result)
+        let values = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(values["sameMarkup"] as? Bool == true)
+        #expect(values["hiddenRoot"] as? Bool == true)
+        #expect(values["hiddenSlot"] as? Bool == true)
+        #expect(values["mutations"] as? Int == 0)
+        #expect(values["clipped"] as? Bool == true)
+        #expect(values["sameDocument"] as? Bool == true)
+        #expect(values["samePayload"] as? Bool == true)
+        #expect(values["sandbox"] as? String == "allow-same-origin")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingIsOptInBoundedAndSurvivesSectionReload() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Visible 😀 <em>cafe\u{301}</em>.</p>"))
+        defer { page.controller.close() }
+        let cached = #"["epubcfi(/6/2!/4/2/1:0)"]"#
+        try await page.open("tiny", locations: cached)
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: cached)
+        // Even a matched view-load observation is never extraction or display authority.
+        #expect(try await waitForBinding(on: page) == .unverified)
+        #expect(try await page.controller.inspectCurrentViewBinding(nodes: 0) == .invalidLimits)
+        #expect(try await page.controller.inspectCurrentViewBinding(nodes: 1) == .limitExceeded)
+        #expect(try await page.controller.inspectCurrentViewBinding(units: 1) == .limitExceeded)
+        for value in ["null", "{}", "{nodes: 1.5, units: 10}", "{nodes: 1, units: Infinity}"] {
+            #expect(try await page.evaluate("window.absReader.inspectViewBinding(\(value))") == #""invalidLimits""#)
+        }
+        let view = "window.realRendition.manager.views._views[0]"
+        _ = try await page.evaluate("(\(view).section.unload(), 1)")
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unverified)
+        _ = try await page.controller.webView.callAsyncJavaScript(
+            "const s = window.realRendition.manager.views._views[0].section; await s.load(window.realRendition.manager.request); return 1",
+            arguments: [:], in: nil, contentWorld: .page)
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unverified)
+        _ = try await page.evaluate("(\(view).section.document.body.firstElementChild.setAttribute('hidden', ''), 1)")
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unverified)
+        _ = try await page.evaluate("(\(view).document.querySelector('p').firstChild.data = 'changed', 1)")
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsChangedWritersSandboxAndFrames() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        let cached = #"["epubcfi(/6/2!/4/2/1:0)"]"#
+        let view = "window.realRendition.manager.views._views[0]"
+        for mutation in [
+            "\(view).settings.method = 'write'",
+            "\(view).load = function () {}",
+            "\(view).iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')",
+            "\(view).iframe.remove()",
+            "\(view).iframe.remove(), \(view).element.appendChild(\(view).iframe)",
+            "\(view).iframe.replaceWith(\(view).iframe.cloneNode(false))",
+        ] {
+            try await armBinding(on: page)
+            try await page.open("tiny", locations: cached)
+            #expect(try await waitForBinding(on: page) == .unverified)
+            _ = try await page.evaluate("(\(mutation), 1)")
+            #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+            _ = try await page.evaluate(
+                """
+                (function () {
+                  const view = \(view), frame = view.iframe
+                  if (!frame.isConnected) {
+                    const replacement = view.element.querySelector('iframe')
+                    if (replacement) replacement.remove()
+                    view.element.appendChild(frame)
+                  }
+                  return 1
+                })()
+                """)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsAnUnknownWriterBeforeTheFirstLoad() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        _ = try await page.evaluate(
+            """
+            (function () {
+              const real = window.ePub
+              window.ePub = function () {
+                const book = real.apply(this, arguments), renderTo = book.renderTo
+                book.renderTo = function () {
+                  const rendition = renderTo.apply(this, arguments)
+                  rendition.started.then(function () {
+                    const manager = rendition.manager, create = manager.createView
+                    manager.createView = function () {
+                      const view = create.apply(this, arguments), load = view.load
+                      view.load = function () { window.unknownWriterCalled = true; return load.apply(this, arguments) }
+                      return view
+                    }
+                  })
+                  return rendition
+                }
+                return book
+              }
+              return 1
+            })()
+            """)
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await page.evaluate("window.unknownWriterCalled === true") == "true")
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingDoesNotReuseSameURLBookABA() async throws {
+        let books = BindingBooks()
+        let page = try await realEPUBJSPage(loadBook: { _ in await books.load() })
+        defer { page.controller.close() }
+        let cached = #"["epubcfi(/6/2!/4/2/1:0)"]"#
+        try await armBinding(on: page)
+        try await page.open("same", locations: cached)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        _ = try await page.evaluate(
+            "(window.firstBindingFrame = window.realRendition.manager.views._views[0].iframe, window.firstBindingDocument = window.firstBindingFrame.contentDocument, 1)"
+        )
+        await books.selectB(true)
+        try await armBinding(on: page)
+        try await page.open("same", locations: cached)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        await books.selectB(false)
+        try await armBinding(on: page)
+        try await page.open("same", locations: cached)
+        #expect(try await waitForBinding(on: page) == .unverified)
+        #expect(
+            try await page.evaluate(
+                "!window.firstBindingFrame.isConnected && window.firstBindingDocument !== window.realRendition.manager.views._views[0].document"
+            ) == "true")
+    }
+
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [
+            #"<span><template shadowrootmode="closed">hidden</template>light</span>"#,
+            #"<my-widget>custom</my-widget>"#,
+            #"<p is="custom-paragraph">customized built-in</p>"#,
+            #"<p onclick="window.executed = true">inline handler</p>"#,
+            #"<input value="native control"/>"#,
+            #"<script>window.executed = true</script><p>script</p>"#,
+            #"<style>p { display: none }</style><p>hidden</p>"#,
+            #"<svg xmlns="http://www.w3.org/2000/svg"><text>svg</text></svg>"#,
+            #"<iframe src="about:blank"></iframe>"#,
+            #"<img src="data:image/png;base64,AA=="/>"#,
+        ])
+    func viewBindingRejectsUnsafeAuthorContent(body: String) async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: body))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unsupported)
+        #expect(
+            try await page.evaluate("document.querySelector('.epub-container iframe').getAttribute('sandbox')")
+                == #""allow-same-origin""#)
+        _ = try await page.evaluate(
+            "(function (doc) { const target = doc.querySelector('[onclick]'); if (target) target.dispatchEvent(new Event('click')); return 1 })(\(ReaderPage.section))"
+        )
+        #expect(try await page.evaluate("\(ReaderPage.section).defaultView.executed === true") == "false")
+        _ = try await page.evaluate(
+            "(window.realRendition.manager.views._views[0].iframe.remove(), 1)"
+        )
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+        _ = try await page.evaluate(
+            "(function (view) { view.element.appendChild(view.iframe); return 1 })(window.realRendition.manager.views._views[0])"
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsOversizePayload() async throws {
+        let book = TinyEPUB.data(chapterBody: "<p>\(String(repeating: "x", count: 70_000))</p>")
+        let page = try await realEPUBJSPage(book: book)
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .limitExceeded)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsExcessiveDepth() async throws {
+        let body = String(repeating: "<span>", count: 140) + "text" + String(repeating: "</span>", count: 140)
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: body))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .limitExceeded)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsExcessiveNodeCount() async throws {
+        let body = "<p>" + String(repeating: "<br/>", count: 4096) + "</p>"
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: body))
+        defer { page.controller.close() }
+        try await armBinding(on: page)
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .limitExceeded)
     }
 
     @Test(.timeLimit(.minutes(1))) func sourceInspectionRejectsInvalidLimitsAndBoundsWork() async throws {
@@ -1232,18 +1575,24 @@ private final class ReaderPage {
         #expect(try await page.controller.inspectCurrentSource() == .unavailable)
     }
 
-    @Test(.timeLimit(.minutes(1))) func closingSettlesAPendingSourceInspection() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func closingSettlesAPendingSourceInspection(binding: Bool) async throws {
         let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
         defer { page.controller.close() }
-        _ = try await page.evaluate("(window.absReader.inspectSource = () => 'authorized', 1)")
+        let operation = binding ? "inspectViewBinding" : "inspectSource"
+        func inspect() async throws -> EPUBReaderController.SourceInspection {
+            if binding { return try await page.controller.inspectCurrentViewBinding() }
+            return try await page.controller.inspectCurrentSource()
+        }
+        _ = try await page.evaluate("(window.absReader.\(operation) = () => 'authorized', 1)")
         await #expect(throws: EPUBReaderController.CommandError.invalidInspectionResult) {
-            try await page.controller.inspectCurrentSource()
+            try await inspect()
         }
         _ = try await page.evaluate(
             """
             (function () {
               window.inspectionArmed = false
-              window.absReader.inspectSource = function () {
+              window.absReader.\(operation) = function () {
                 window.inspectionArmed = true
                 return new Promise(function () {})
               }
@@ -1253,7 +1602,7 @@ private final class ReaderPage {
         var settled = false
         let inspection = Task {
             defer { settled = true }
-            return try await page.controller.inspectCurrentSource()
+            return try await inspect()
         }
         defer { inspection.cancel() }
         for _ in 0..<500 {
@@ -1268,7 +1617,7 @@ private final class ReaderPage {
             await #expect(throws: EPUBReaderController.CommandError.closed) { try await inspection.value }
         }
         await #expect(throws: EPUBReaderController.CommandError.closed) {
-            try await page.controller.inspectCurrentSource()
+            try await inspect()
         }
     }
 
