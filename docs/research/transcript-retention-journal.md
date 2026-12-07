@@ -56,7 +56,10 @@ not the App Group. Its root is verified as excluded from backup; journal directo
 private, and files must be owned regular files with one link. New lock and staging files
 are created empty with exclusive no-follow opens, assigned
 `completeUntilFirstUserAuthentication`, and checked against both a descriptor and a
-fresh URL before the first content byte. Existing files are checked again before use.
+fresh URL before the first content byte. The descriptor must report Darwin class C
+(3), both before and after explicitly setting that class. Existing files must also
+report class C before use. The SDK exposes the fcntl operations but not the class
+constants; an unexpected class fails closed.
 Unsupported or unreadable protection and backup attributes fail closed. The iOS
 simulator exercises these metadata checks, but does not prove a physical device's
 encryption or locked-device behavior.
@@ -67,7 +70,9 @@ as authority also request file and directory sync and verify the checksum. Failu
 any write, sync, or rename is indeterminate and does not authorize exposure; the next
 successful recovery settles the visible state before advancing its generation.
 Tests kill a generated-data child process at several write boundaries and reopen the
-real files. This demonstrates process-death recovery, not physical power-loss
+real files. CI's `mise run test:kit` (also part of `mise run test`) runs all 12
+process-crash checks via its `test:kit:retention-crash` dependency before the normal
+package suite. This demonstrates process-death recovery, not physical power-loss
 durability. The directory sync and the device/filesystem's behavior are platform
 dependent; neither a successful syscall nor a simulator run proves a drive honored
 power-loss ordering. If a valid older file reappears after a hardware rollback, this
@@ -84,6 +89,9 @@ From the repository root, under the shared Xcode build lock:
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ABS_XCODEBUILD_JOBS=2 lockf -k "${TMPDIR:-/tmp}/xbuild-${USER}.lock" swift test --package-path Packages/AudiobookshelfKit --scratch-path .build/swiftpm --disable-automatic-resolution --jobs 2 --filter RetentionJournalTests
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ABS_XCODEBUILD_JOBS=2 lockf -k "${TMPDIR:-/tmp}/xbuild-${USER}.lock" /bin/bash -c 'set -eu; trap '"'"'rm -f .build/retention-journal-crash-check'"'"' EXIT; xcrun swiftc -j 2 -swift-version 6 -strict-concurrency=complete -parse-as-library Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournal.swift Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournalFiles.swift scripts/retention-journal-crash-check.swift -o .build/retention-journal-crash-check; .build/retention-journal-crash-check'
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ABS_XCODEBUILD_JOBS=2 lockf -k "${TMPDIR:-/tmp}/xbuild-${USER}.lock" bash scripts/retention-journal-ios-check.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ABS_XCODEBUILD_JOBS=2 lockf -k "${TMPDIR:-/tmp}/xbuild-${USER}.lock" mise run test:kit:retention-crash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ABS_XCODEBUILD_JOBS=2 lockf -k "${TMPDIR:-/tmp}/xbuild-${USER}.lock" mise run test:kit:retention-ios
 ```
+
+The simulator diagnostic is opt-in and creates and deletes its own simulator; it is
+not a dependency of the macOS CI path. It observes metadata only, not device encryption.

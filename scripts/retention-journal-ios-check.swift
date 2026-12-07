@@ -28,7 +28,7 @@ struct RetentionJournalIOSCheck {
                 let names = try FileManager.default.contentsOfDirectory(atPath: epoch.path)
                 guard let pending = names.first(where: { $0.hasPrefix(".pending-") }),
                     fstat(fd, &info) == 0, info.st_size == 0,
-                    fcntl(fd, F_GETPROTECTIONCLASS) > 0,
+                    fcntl(fd, F_GETPROTECTIONCLASS) == JournalFiles.protectionClassC,
                     try epoch.appendingPathComponent(pending)
                         .resourceValues(forKeys: [.fileProtectionKey]).fileProtection
                         == .completeUntilFirstUserAuthentication

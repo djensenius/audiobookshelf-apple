@@ -71,6 +71,8 @@ actor RetentionJournal {
     /// Synchronous, generated-data test seam. The descriptor at `protectedEmptyFile` is borrowed.
     struct Hooks: Sendable {
         var visit: @Sendable (FaultPoint, Int32) throws -> Void = { _, _ in }
+        var getProtectionClass: @Sendable (Int32) -> Int32 = { fcntl($0, F_GETPROTECTIONCLASS) }
+        var setProtectionClass: @Sendable (Int32, Int32) -> Int32 = { fcntl($0, F_SETPROTECTIONCLASS, $1) }
     }
 
     enum OpenError: Error {

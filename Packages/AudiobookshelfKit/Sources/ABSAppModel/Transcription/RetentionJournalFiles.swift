@@ -7,6 +7,10 @@ import Foundation
 /// without following symlinks. As with the app container itself, concurrent mutation by code
 /// outside this journal's advisory-lock contract is not supported.
 enum JournalFiles {
+    // Darwin's class C is complete-until-first-user-authentication. The SDK exposes
+    // the fcntl commands but not the class constants; reject unknown platform behavior.
+    static let protectionClassC: Int32 = 3
+
     struct Root {
         let fd: Int32
         let url: URL
@@ -62,11 +66,13 @@ enum JournalFiles {
         else { throw RetentionJournal.OpenError.unavailable }
     }
 
-    private static func checkFile(_ fd: Int32, directory: Int32, directoryURL: URL, name: String) throws {
+    private static func checkFile(
+        _ fd: Int32, directory: Int32, directoryURL: URL, name: String, hooks: RetentionJournal.Hooks
+    ) throws {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
             info.st_uid == geteuid(), info.st_nlink == 1, info.st_mode & 0o077 == 0,
-            fcntl(fd, F_GETPROTECTIONCLASS) > 0
+            hooks.getProtectionClass(fd) == protectionClassC
         else { throw RetentionJournal.OpenError.unavailable }
         try checkIdentity(fd, parent: directory, name: name)
         let url = URL(fileURLWithPath: directoryURL.appendingPathComponent(name).path)
@@ -91,11 +97,11 @@ enum JournalFiles {
             let path = directoryURL.appendingPathComponent(name).path
             try FileManager.default.setAttributes(
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
-            let protection = fcntl(fd, F_GETPROTECTIONCLASS)
-            guard protection > 0, fcntl(fd, F_SETPROTECTIONCLASS, protection) == 0,
-                fcntl(fd, F_GETPROTECTIONCLASS) == protection
+            guard hooks.getProtectionClass(fd) == protectionClassC,
+                hooks.setProtectionClass(fd, protectionClassC) == 0,
+                hooks.getProtectionClass(fd) == protectionClassC
             else { throw RetentionJournal.OpenError.unavailable }
-            try checkFile(fd, directory: directory, directoryURL: directoryURL, name: name)
+            try checkFile(fd, directory: directory, directoryURL: directoryURL, name: name, hooks: hooks)
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_size == 0 else {
                 throw RetentionJournal.OpenError.unavailable
@@ -109,11 +115,13 @@ enum JournalFiles {
         }
     }
 
-    static func openProtected(directory: Int32, directoryURL: URL, name: String) throws -> Int32 {
+    static func openProtected(
+        directory: Int32, directoryURL: URL, name: String, hooks: RetentionJournal.Hooks = .init()
+    ) throws -> Int32 {
         let fd = openat(directory, name, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw RetentionJournal.OpenError.unavailable }
         do {
-            try checkFile(fd, directory: directory, directoryURL: directoryURL, name: name)
+            try checkFile(fd, directory: directory, directoryURL: directoryURL, name: name, hooks: hooks)
             return fd
         } catch {
             close(fd)

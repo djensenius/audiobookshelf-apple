@@ -55,7 +55,7 @@ private final class Injection: Sendable {
                     && (try? epochDirectory.appendingPathComponent(pending[0])
                         .resourceValues(forKeys: [.fileProtectionKey]).fileProtection)
                         == .completeUntilFirstUserAuthentication
-                let valid = empty && protection && fcntl(fd, F_GETPROTECTIONCLASS) > 0
+                let valid = empty && protection && fcntl(fd, F_GETPROTECTIONCLASS) == JournalFiles.protectionClassC
                 state.withLock { $0.emptyAndProtected.append(valid) }
             }
             let shouldFail = state.withLock { state in
@@ -110,6 +110,80 @@ private actor RetentionJournalGate {
 
     private func scope(episode: Bool = false) -> Journal.Scope {
         Journal.Scope(item: UUID(), episode: episode ? UUID() : nil)
+    }
+
+    @Test func mismatchedDescriptorClassFailsBeforeAnyContent() throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        #expect(directory >= 0)
+        guard directory >= 0 else { throw MissingValue() }
+        defer { close(directory) }
+        let visits = Mutex(0)
+        let hooks = Journal.Hooks(
+            visit: { _, _ in visits.withLock { $0 += 1 } },
+            getProtectionClass: { _ in 4 },
+            setProtectionClass: { _, _ in 0 })
+        do {
+            let fd = try JournalFiles.createProtected(
+                directory: directory, directoryURL: parent, name: "staging", hooks: hooks)
+            defer { close(fd) }
+            Issue.record("A nonzero mismatched descriptor class was accepted")
+        } catch {
+            #expect(visits.withLock { $0 } == 0)
+            #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("staging").path))
+        }
+    }
+
+    @Test func changedDescriptorClassAfterSetFailsBeforeAnyContent() throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        #expect(directory >= 0)
+        guard directory >= 0 else { throw MissingValue() }
+        defer { close(directory) }
+        let reads = Mutex(0)
+        let assigned = Mutex<Int32?>(nil)
+        let visits = Mutex(0)
+        let hooks = Journal.Hooks(
+            visit: { _, _ in visits.withLock { $0 += 1 } },
+            getProtectionClass: { _ in
+                reads.withLock { count in
+                    count += 1
+                    return count == 1 ? 3 : 4
+                }
+            },
+            setProtectionClass: { _, value in
+                assigned.withLock { $0 = value }
+                return 0
+            })
+        #expect(throws: (any Error).self) {
+            let fd = try JournalFiles.createProtected(
+                directory: directory, directoryURL: parent, name: "staging", hooks: hooks)
+            close(fd)
+        }
+        #expect(assigned.withLock { $0 } == 3)
+        #expect(reads.withLock { $0 } == 2)
+        #expect(visits.withLock { $0 } == 0)
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("staging").path))
+    }
+
+    @Test func existingFileWithMismatchedDescriptorClassFailsClosed() throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        #expect(directory >= 0)
+        guard directory >= 0 else { throw MissingValue() }
+        defer { close(directory) }
+        let fd = try JournalFiles.createProtected(
+            directory: directory, directoryURL: parent, name: "state", hooks: .init())
+        close(fd)
+        let hooks = Journal.Hooks(getProtectionClass: { _ in 4 })
+        #expect(throws: (any Error).self) {
+            let opened = try JournalFiles.openProtected(
+                directory: directory, directoryURL: parent, name: "state", hooks: hooks)
+            close(opened)
+        }
     }
 
     @Test func independentScopesReplacementAndRetirement() async throws {
