@@ -1,4 +1,5 @@
 import ABSAppModel
+import ABSCore
 import Foundation
 import Testing
 import WebKit
@@ -1313,6 +1314,72 @@ private final class ReaderPage {
         #expect(try await page.controller.inspectCurrentViewBinding() == .unverified)
         _ = try await page.evaluate("(\(view).document.querySelector('p').firstChild.data = 'changed', 1)")
         #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+    }
+
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [ReaderSettings.Theme.light, .dark, .black, .sepia])
+    func viewBindingRecognizesReaderTheme(theme: ReaderSettings.Theme) async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        let payload = ReaderSettingsPayload(
+            settings: ReaderSettings(theme: theme, lineSpacing: 125, textStroke: 5, spread: .none),
+            resolvedAppearance: .light)
+        let encoded = try JSONEncoder().encode(payload)
+        let settings = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        try await armBinding(on: page)
+        try await page.open("tiny", settings: settings, locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        // The recognized theme is still neither visibility nor extraction authority.
+        #expect(try await waitForBinding(on: page) == .unverified)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func viewBindingRejectsAlteredReaderTheme() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated.</p>"))
+        defer { page.controller.close() }
+        let payload = ReaderSettingsPayload(
+            settings: ReaderSettings(theme: .light, spread: .none), resolvedAppearance: .light)
+        var settings = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+        var rules = try #require(settings["themeRules"] as? [String: [String: String]])
+        rules["*"]?["opacity"] = "0!important"
+        settings["themeRules"] = rules
+        try await armBinding(on: page)
+        try await page.open("tiny", settings: settings, locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        #expect(try await waitForBinding(on: page) == .unsupported)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func generatedUnicodeCFIsRoundTripAllOffsets() async throws {
+        let page = try await realEPUBJSPage(
+            book: TinyEPUB.data(chapterBody: "<p>😀A<em>cafe\u{301}</em> — punctuation.</p>"))
+        defer { page.controller.close() }
+        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        let result = try await page.evaluate(
+            """
+            (function () {
+              const view = window.realRendition.manager.views._views[0], doc = view.document
+              const nodes = [], walker = doc.createTreeWalker(doc.querySelector('p'), NodeFilter.SHOW_TEXT)
+              while (walker.nextNode()) nodes.push(walker.currentNode)
+              let points = 0, ranges = 0, failures = 0
+              for (let a = 0; a < nodes.length; a++) for (let i = 0; i <= nodes[a].length; i++) {
+                let range = doc.createRange()
+                range.setStart(nodes[a], i); range.collapse(true)
+                let back = view.contents.range(view.contents.cfiFromRange(range))
+                if (back.startContainer !== nodes[a] || back.startOffset !== i ||
+                  back.endContainer !== nodes[a] || back.endOffset !== i) failures++
+                points++
+                for (let b = a; b < nodes.length; b++) for (let j = (a === b ? i : 0); j <= nodes[b].length; j++) {
+                  range = doc.createRange()
+                  range.setStart(nodes[a], i); range.setEnd(nodes[b], j)
+                  back = view.contents.range(view.contents.cfiFromRange(range))
+                  if (back.startContainer !== nodes[a] || back.startOffset !== i ||
+                    back.endContainer !== nodes[b] || back.endOffset !== j) failures++
+                  ranges++
+                }
+              }
+              return { lengths: nodes.map(n => n.length), points, ranges, failures }
+            })()
+            """)
+        #expect(result == #"{"lengths":[3,5,15],"points":26,"ranges":351,"failures":0}"#)
     }
 
     @Test(.timeLimit(.minutes(1))) func rejectedViewBindingDisconnectsItsDocumentObserver() async throws {

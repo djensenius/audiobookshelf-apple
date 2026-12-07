@@ -75,9 +75,11 @@ attributes, plus specific base, canonical link and metadata forms. Before either
 inert parse, a bounded lexical check rejects all other tags and active
 attributes, including scripts, event handlers, template/declarative shadow,
 custom and customized built-ins, form controls, iframes, SVG, authored styles
-and resource-bearing markup. Only the empty reader theme is currently
-recognized. Unsupported content is rejected rather than partially accepted;
-ordinary reader rendering is unchanged.
+and resource-bearing markup. The empty theme and exact `ReaderTheme` settings
+for light, dark, black and sepia are recognized, along with their expected
+generated style nodes. This is not a CSSOM or visibility validation.
+Unsupported content is rejected rather than partially accepted; ordinary reader
+rendering is unchanged.
 
 ### Writer trust and remaining limits
 
