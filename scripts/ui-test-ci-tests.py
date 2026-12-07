@@ -430,6 +430,24 @@ done
 exit 66
 """)
         command.chmod(0o700)
+        descendant_command = binaries / "signal-descendant"
+        descendant_command.write_text(f"#!{sys.executable}\n" + r'''
+import os, select, signal, sys
+from pathlib import Path
+def received(signum, frame):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    marker = Path(os.environ["DESCENDANT_SIGNAL_FILE"])
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text("received")
+    temporary.replace(marker)
+    sys.exit(0)
+signal.signal(signal.SIGINT, received)
+signal.signal(signal.SIGTERM, received)
+Path(os.environ["DESCENDANT_READY_FILE"]).touch()
+select.select([int(os.environ["COMMAND_CONTROL_FD"])], [], [], 60)
+''')
+        descendant_command.chmod(0o700)
         signal_command = binaries / "signal-command"
         signal_command.write_text(f"#!{sys.executable}\n" + r'''
 import os, select, signal, subprocess
@@ -452,9 +470,12 @@ temporary.replace(pid)
 # stop on control EOF even if its command parent dies before reaping it.
 done = int(os.environ["FIXTURE_DONE_FD"])
 child = subprocess.Popen(
-    [os.environ["PYTHON"], "-c", "import select,sys; select.select([int(sys.argv[1])], [], [], 60)", str(control)],
+    ["signal-descendant"],
     pass_fds=(control, done),
 )
+while not Path(os.environ["DESCENDANT_READY_FILE"]).exists() and child.poll() is None:
+    if select.select([control], [], [], 0.01)[0]:
+        break
 descendant = Path(os.environ["DESCENDANT_PID_FILE"])
 temporary = descendant.with_suffix(".pid.tmp")
 temporary.write_text("")
@@ -467,12 +488,14 @@ while held and not Path(os.environ["PUBLICATION_RELEASE_FILE"]).exists() and not
 if not held or (not stopped and Path(os.environ["PUBLICATION_RELEASE_FILE"]).exists()):
     temporary.write_text(f"{child.pid}\n")
     temporary.replace(descendant)
-while not stopped and child.poll() is None:
+while child.poll() is None:
     if select.select([control], [], [], 0.01)[0]:
-        stopped = True
-if child.poll() is None:
-    child.terminate()
-child.wait(timeout=5)
+        break
+try:
+    child.wait(timeout=5)
+except subprocess.TimeoutExpired:
+    child.kill()
+    child.wait(timeout=5)
 ''')
         signal_command.chmod(0o700)
         sleeper = binaries / "sleep"
@@ -480,13 +503,22 @@ child.wait(timeout=5)
 import os, select, signal, sys
 from pathlib import Path
 pid = Path(os.environ["SLEEP_PID_FILE"])
+starts = os.environ.get("SAMPLER_STARTS_FILE")
+if starts:
+    with open(starts, "a") as out:
+        out.write("start\n")
+    # A broken EOF fixture must not make the real monitor loop without bound.
+    if len(Path(starts).read_text().splitlines()) >= 2:
+        sys.exit(1)
 temporary = pid.with_suffix(".pid.tmp")
 temporary.write_text(f"{os.getpid()}\n")
 temporary.replace(pid)
 if "SAMPLER_CONTROL_FD" not in os.environ:
     os.execv("/bin/sleep", ["/bin/sleep", *sys.argv[1:]])
 signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
-select.select([int(os.environ["SAMPLER_CONTROL_FD"])], [], [], 60)
+if select.select([int(os.environ["SAMPLER_CONTROL_FD"])], [], [], 60)[0]:
+    # The real monitor stops on a failed sleep; success would start another.
+    sys.exit(1)
 ''')
         sleeper.chmod(0o700)
         self.sleep_pid_file = self.root / "sleep.pid"
@@ -496,6 +528,8 @@ select.select([int(os.environ["SAMPLER_CONTROL_FD"])], [], [], 60)
                         DIAGNOSTICS_LOG=str(self.root / "collectors.log"), FAIL_COLLECTOR="memory_pressure",
                         SLEEP_PID_FILE=str(self.sleep_pid_file), COMMAND_PID_FILE=str(self.command_pid_file),
                         DESCENDANT_PID_FILE=str(self.descendant_pid_file),
+                        DESCENDANT_READY_FILE=str(self.root / "descendant-ready"),
+                        DESCENDANT_SIGNAL_FILE=str(self.root / "descendant-signal"),
                         PUBLICATION_HELD_FILE=str(self.root / "publication-held"),
                         PUBLICATION_RELEASE_FILE=str(self.root / "publication-release"),
                         SIGNAL_FILE=str(self.root / "signal"))
@@ -569,20 +603,30 @@ select.select([int(os.environ["SAMPLER_CONTROL_FD"])], [], [], 60)
 
     def test_cleanup_when_wrapper_exits_or_hangs_with_open_pipes(self):
         wrapper = self.root / "exiting-wrapper"
-        wrapper.write_text("""#!/bin/bash
+        source = (ROOT / "scripts/with-runner-diagnostics.sh").read_text()
+        source = source.replace(
+            "monitor_pid=$!\n", 'monitor_pid=$!\nprintf "%s\\n" "$monitor_pid" > "$MONITOR_PID_FILE.tmp"\n'
+            'mv "$MONITOR_PID_FILE.tmp" "$MONITOR_PID_FILE"\n', 1,
+        )
+        source = source.split('if wait "$command_pid"; then\n', 1)[0]
+        wrapper.write_text(source + """
+trap - EXIT
 trap '' TERM
-set -m
-sleep 60 &
-signal-command &
 while [[ ! -f "$STUB_EXIT_FILE" ]]; do /bin/sleep 0.01; done
 exit 0
 """)
         wrapper.chmod(0o700)
+        starts = self.root / "sampler-starts"
+        monitor = self.root / "monitor.pid"
+        self.env.update(SAMPLER_STARTS_FILE=str(starts), MONITOR_PID_FILE=str(monitor))
         for mode in ("exit", "hang"):
             with self.subTest(mode=mode):
+                starts.unlink(missing_ok=True)
+                monitor.unlink(missing_ok=True)
                 with self.assertRaisesRegex(AssertionError, f"controlled failure after wrapper {mode}"):
                     self.exercise_signal(signal.SIGTERM, 143, wrapper=wrapper, wrapper_mode=mode)
-                for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
+                self.assertEqual(starts.read_text().splitlines(), ["start"], "monitor restarted the sampler")
+                for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file, monitor):
                     pid = int(pid_file.read_text())
                     deadline = time.monotonic() + 5
                     while True:
@@ -593,6 +637,21 @@ exit 0
                         if time.monotonic() >= deadline:
                             self.fail(f"fixture process {pid} survived cleanup")
                         time.sleep(0.01)
+
+    def test_leader_only_signal_does_not_pass_descendant_assertion(self):
+        source = (ROOT / "scripts/with-runner-diagnostics.sh").read_text()
+        original = 'kill -s "$signal" -- "-$command_pid"'
+        self.assertIn(original, source)
+        wrapper = self.root / "leader-only-wrapper"
+        wrapper.write_text(source.replace(original, 'kill -s "$signal" -- "$command_pid"', 1))
+        wrapper.chmod(0o700)
+        with self.assertRaisesRegex(AssertionError, "descendant did not receive"):
+            self.exercise_signal(signal.SIGTERM, 143, wrapper=wrapper)
+        self.assertEqual((self.root / "signal").read_text(), "terminated")
+        self.assertFalse((self.root / "descendant-signal").exists())
+        for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 0)
 
     def test_cleanup_failure_reports_original_failure(self):
         cleanup = self.cleanup_signal_fixture
@@ -649,7 +708,8 @@ exit 0
         script = ROOT / "scripts/with-runner-diagnostics.sh"
         held = self.root / "publication-held"
         release = self.root / "publication-release"
-        for path in (self.root / "signal", self.command_pid_file, self.sleep_pid_file,
+        for path in (self.root / "signal", self.root / "descendant-ready", self.root / "descendant-signal",
+                     self.command_pid_file, self.sleep_pid_file,
                      self.descendant_pid_file, held, release, self.root / "stub-exit"):
             path.unlink(missing_ok=True)
         reads, self.fixture_controls = zip(*(os.pipe() for _ in range(2)))
@@ -658,7 +718,7 @@ exit 0
         env = dict(self.env, HOLD_PID_PUBLICATION="1" if hold_publication else "0",
                    BAD_COMMAND_PID="1" if bad_command_pid else "0",
                    COMMAND_CONTROL_FD=str(reads[0]), SAMPLER_CONTROL_FD=str(reads[1]),
-                   FIXTURE_DONE_FD=str(done_writer), PYTHON=sys.executable,
+                   FIXTURE_DONE_FD=str(done_writer),
                    STUB_EXIT_FILE=str(self.root / "stub-exit"))
         try:
             process = subprocess.Popen([str(wrapper or script), "signal-command"], env=env, stdout=subprocess.PIPE,
@@ -698,6 +758,12 @@ exit 0
                     process.wait(timeout=5)
                 self.fail(f"controlled failure after wrapper {wrapper_mode}")
             process.send_signal(interrupt)
+            deadline = time.monotonic() + 2
+            while not (self.root / "descendant-signal").exists():
+                if time.monotonic() >= deadline:
+                    self.fail("descendant did not receive the forwarded signal")
+                time.sleep(0.01)
+            self.assertEqual((self.root / "descendant-signal").read_text(), "received")
             stdout, stderr = process.communicate(timeout=5)
             self.assertEqual(process.returncode, status, stdout + stderr)
             self.assertEqual((self.root / "signal").read_text(), "terminated")
