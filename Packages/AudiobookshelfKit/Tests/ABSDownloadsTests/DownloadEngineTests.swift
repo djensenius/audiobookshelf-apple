@@ -414,15 +414,14 @@ import Testing
         #expect(harness.requests.count == 2)
     }
 
-    /// Posts a finished file for the part, as the delegate does once it has moved it, while
-    /// the part's transfer is still running.
+    /// Posts the part's running transfer as finished, as the delegate does once it has staged
+    /// its file, while the transfer itself still runs.
     private func postMovedFile(_ partID: UUID, harness: DownloadHarness, engine: DownloadEngine) async throws {
-        try FileManager.default.createDirectory(at: harness.fileURL("li_1"), withIntermediateDirectories: true)
-        try Data("audio-bytes".utf8).write(to: harness.fileURL("li_1/1.mp3"))
-        let session = try #require(harness.session).session
-        let task = session.downloadTask(with: URLRequest(url: URL(string: harness.base)!))
-        task.taskDescription = partID.uuidString
-        await engine.delegate.post(.completed(task, .moved(bytes: 11)))
+        let task = try #require(await harness.session?.session.allTasks.first { $0.partID == partID })
+        let file = harness.locations.stagedFile(partID: partID, attemptID: try #require(task.attemptID))
+        try FileManager.default.createDirectory(at: harness.locations.incomingRoot, withIntermediateDirectories: true)
+        try Data("audio-bytes".utf8).write(to: file)
+        await engine.delegate.post(.completed(task, .staged(bytes: 11, file: file)))
     }
 
     @Test(arguments: [true, false])

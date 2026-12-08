@@ -542,7 +542,10 @@ Model notes:
   or written by an earlier build, makes no item. A store made otherwise refuses to
   hand over. A download paused as its last part completed waits for the listener
   to resume it, and is then handed over without a request; a pause (a sign-out's
-  included) that comes after its last part completed leaves it to be handed over.
+  included) that comes after its last part completed leaves it to be handed over,
+  checked in the pause's own write (`DownloadStore.pauseUnlessComplete`), and a
+  network-policy restart skips it. `LocalItemStore`'s deletions of items and
+  episodes also require the shared executor.
   Activation hands over every complete record left. `DownloadStore` never writes
   `LocalLibraryItem` or `LocalFile`. Progress is linked after the hand-off, so
   every `DownloadManager.start()` repairs, without waiting for it, the progress
@@ -557,9 +560,21 @@ Model notes:
   `id` and its current `attemptID`, a new one for each launch (#835);
   `taskIdentifier` is only a lookup cache. A surviving task is adopted only if it
   carries the part's current attempt; any other, including an earlier build's
-  part-only task, is cancelled, and the session delegate moves a file only for a
-  task of the part's current attempt, so a stale transfer can't overwrite a newer
-  one. Requests authenticate with an `Authorization` header added when the task
+  part-only task, is cancelled. The session delegate never writes a part's
+  destination: it stages each checked file in `Application
+  Support/Transfers/Incoming/` as `<part id>.<attempt id>` (an earlier build's
+  task's as `<part id>.legacy-<uuid>`; a taken name gets a unique suffix, so a
+  staged file is never replaced). `DownloadStore.completePart(partID:attemptID:
+  finalBytes:now:publishing:)` publishes it in the part's completion write, only
+  while the part exists, hasn't completed and still records that attempt, on the
+  same executor as deletions and hand-offs, so a stale transfer can't overwrite a
+  newer one and a deleted or replaced download (#826) gets no file. Activation
+  publishes a running part's file staged under its current attempt, so ownership
+  (account, item and part through the part's record, and its current transfer) is
+  verified before staged bytes are used. Any other staged file (a stale, legacy,
+  rejected or deleted download's, or one whose publication failed) stays there and
+  is never deleted, not even by the janitor; its part downloads again. Offering
+  such files back to the listener, or reclaiming them, is #846. Requests authenticate with an `Authorization` header added when the task
   is created or resumed (never `?token=`), so only token-free paths are stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived
   original and current requests, including the `Authorization` header and custom

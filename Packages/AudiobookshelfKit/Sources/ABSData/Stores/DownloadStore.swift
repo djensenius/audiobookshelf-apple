@@ -441,16 +441,44 @@ import SwiftData
     public func completePart(partID: UUID, finalBytes: Int64, now: Date = .now) throws -> Bool {
         try commit {
             guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil else { return false }
-            part.state = DownloadPartState.completed.rawValue
-            part.bytesWritten = finalBytes
-            if part.expectedBytes <= 0 { part.expectedBytes = finalBytes }
-            part.taskIdentifier = nil
-            part.lastError = nil
-            part.lastErrorCode = nil
-            part.hasResumeData = false
-            part.record?.updatedAt = now
+            Self.markCompleted(part, finalBytes: finalBytes, now: now)
             return true
         }
+    }
+
+    /// ``completePart(partID:finalBytes:now:)`` for a file of transfer `attemptID`, which
+    /// `publishing` moves into place in the same transaction, before the save (#835): only
+    /// while the part, of a record a current build wrote, hasn't completed and `attemptID` is
+    /// still its current transfer (`DownloadPart.attemptID`). A stale or legacy transfer's file,
+    /// or one whose part was deleted or replaced meanwhile (by the shared executor's deletions
+    /// of `LocalItemStore`), is never published. Publishing again after a failed save must be
+    /// harmless. An error `publishing` throws rolls the write back and is rethrown.
+    ///
+    /// - Returns: `false`, without publishing, when it is refused.
+    @discardableResult
+    public func completePart(
+        partID: UUID, attemptID: UUID, finalBytes: Int64, now: Date = .now,
+        publishing: @Sendable () throws -> Void
+    ) throws -> Bool {
+        try commit {
+            guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil,
+                part.attemptID == attemptID, part.state != DownloadPartState.completed.rawValue
+            else { return false }
+            try publishing()
+            Self.markCompleted(part, finalBytes: finalBytes, now: now)
+            return true
+        }
+    }
+
+    private static func markCompleted(_ part: DownloadPart, finalBytes: Int64, now: Date) {
+        part.state = DownloadPartState.completed.rawValue
+        part.bytesWritten = finalBytes
+        if part.expectedBytes <= 0 { part.expectedBytes = finalBytes }
+        part.taskIdentifier = nil
+        part.lastError = nil
+        part.lastErrorCode = nil
+        part.hasResumeData = false
+        part.record?.updatedAt = now
     }
 
     /// Sets the whole download's state. Every transition is allowed: the engine drives it
@@ -478,6 +506,25 @@ import SwiftData
                 let current = model.stateValue, expecting.contains(current)
             else { return false }
             model.state = state.rawValue
+            model.updatedAt = now
+            return true
+        }
+    }
+
+    /// Pauses a record in one of `expecting`, unless every part has completed and it isn't
+    /// paused already: a record whose last part completed after the caller read it is left for
+    /// its hand-off, which a pause would strand (#835). Completeness is checked in the same
+    /// transaction as the write. Returns whether the record is now paused.
+    @discardableResult
+    public func pauseUnlessComplete(
+        recordID id: UUID, expecting: Set<DownloadState>, now: Date = .now
+    ) throws -> Bool {
+        try commit {
+            guard let model = try fetchRecord(id: id),
+                let current = model.stateValue, expecting.contains(current),
+                current == .paused || !DownloadRecordDTO(model).isComplete
+            else { return false }
+            model.state = DownloadState.paused.rawValue
             model.updatedAt = now
             return true
         }

@@ -294,7 +294,7 @@ import Testing
     }
 
     @Test func failedSaveIsRolledBackAndNotCommittedLater() async throws {
-        let (store, container) = try makeStore()
+        let (store, _, container) = try makeSharedStores()
         let item = try await store.upsertFromDownload(bookDownload(parts: bookParts), now: now)
 
         await store.failNextCommit(with: CocoaError(.fileWriteNoPermission))
@@ -340,7 +340,7 @@ import Testing
     }
 
     @Test func deleteItemCascadesToFilesOnly() async throws {
-        let (store, container) = try makeStore()
+        let (store, _, container) = try makeSharedStores()
         let item = try await store.upsertFromDownload(bookDownload(parts: bookParts), now: now)
         let context = ModelContext(container)
         let progress = Fixtures.progress()
@@ -421,7 +421,8 @@ import Testing
 
     /// Without the shared executor, a write another context saves between the hand-off's read
     /// and its save would be lost (reproduced before ``LocalItemStore/init(sharingWith:)``), so
-    /// a store made without it refuses to hand over, or to delete an episode with its downloads.
+    /// a store made without it refuses to hand over, or to delete an item or an episode with
+    /// their downloads.
     @Test func aStoreNotSharingTheDownloadsCannotHandOver() async throws {
         let (store, container) = try makeStore()
         let saved = try await DownloadStore(modelContainer: container).upsertRecord(bookDownload(parts: bookParts))
@@ -434,6 +435,10 @@ import Testing
         let item = try await store.upsertFromDownload(episodeDownload(.init(id: "ep_1", title: "Episode 1")), now: now)
         await #expect(throws: LocalItemStore.StoreError.downloadsNotShared) {
             try await store.deleteEpisode(itemID: item.id, episodeId: "ep_1")
+        }
+        await #expect(throws: LocalItemStore.StoreError.downloadsNotShared) { try await store.deleteItem(id: item.id) }
+        await #expect(throws: LocalItemStore.StoreError.downloadsNotShared) {
+            try await store.deleteItemDiscardingCompletions(id: item.id)
         }
         #expect(try await store.item(id: item.id)?.files.count == 1)
     }

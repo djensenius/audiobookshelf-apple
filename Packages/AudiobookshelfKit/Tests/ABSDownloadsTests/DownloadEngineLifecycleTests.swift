@@ -235,31 +235,134 @@ import Testing
         #expect(await engine.nextRecordComplete() != nil)
     }
 
-    /// A launch tells the delegate its attempt as soon as it saves it, so a task of the previous
-    /// attempt moves no file while the new task is prepared (#835).
-    @Test func aLaunchTellsTheDelegateItsAttemptBeforePreparingItsTask() async throws {
+    /// Stages `contents` as the file transfer `attemptID` of `partID` finished.
+    private func stage(_ contents: String, partID: UUID, attemptID: UUID, _ harness: DownloadHarness) throws -> URL {
+        let file = harness.locations.stagedFile(partID: partID, attemptID: attemptID)
+        try FileManager.default.createDirectory(at: harness.locations.incomingRoot, withIntermediateDirectories: true)
+        try Data(contents.utf8).write(to: file)
+        return file
+    }
+
+    private func contents(_ url: URL) -> String? {
+        (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// A task of the previous attempt that finishes while a launch prepares the next one
+    /// leaves its file staged: it never reaches the destination, which the new transfer's
+    /// file fills (#835).
+    @Test func aPreviousAttemptsFileFinishingDuringALaunchStaysStaged() async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
         let partID = UUID()
         let previous = UUID()
         try await harness.addRecord(parts: [partID], attemptID: previous)
-        let seen = Mutex<(target: UUID?, stored: UUID?)?>(nil)
-        let store = harness.store
+        let stale = try stage("stale-bytes", partID: partID, attemptID: previous, harness)
+        let posted = Mutex(false)
         harness.credentials.hook.withLock {
             $0 = { [harness] in
-                let target = harness.delegates.withLock { $0.first }?.target(for: partID)?.attemptID
-                let stored = try? await store.part(id: partID)?.attemptID
-                seen.withLock { if $0 == nil { $0 = (target, stored) } }
+                guard
+                    !posted.withLock({ posted in
+                        defer { posted = true }; return posted
+                    }),
+                    let delegate = harness.delegates.withLock({ $0.first }), let session = harness.session
+                else { return }
+                let task = session.session.downloadTask(with: URLRequest(url: URL(string: harness.base)!))
+                task.taskDescription = "\(partID.uuidString):\(previous.uuidString)"
+                delegate.post(.completed(task, .staged(bytes: 11, file: stale)))
             }
         }
         let engine = harness.makeEngine()
 
         #expect(await engine.activate())
         #expect(await engine.nextRecordComplete() != nil)
+        await engine.processPendingEvents()
 
-        let (target, stored) = try #require(seen.withLock { $0 })
-        #expect(stored != nil)
-        #expect(stored != previous)
-        #expect(target == stored)
+        #expect(posted.withLock { $0 })
+        #expect(contents(harness.fileURL("li_1/1.mp3")) == "audio-bytes")
+        #expect(contents(stale) == "stale-bytes")
+    }
+
+    /// The completion's write checks the attempt the store records, not the engine's copy: a
+    /// file whose part started another transfer meanwhile (here written as another process
+    /// would) is refused even though the engine still sees its own attempt, so it stays staged
+    /// (#835). This replaces the delegate's in-memory attempt check.
+    @Test func aFileIsNotPublishedOnceTheStoreRecordsAnotherAttempt() async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        let record = try await harness.addRecord(parts: [partID])
+        let engine = harness.makeEngine()
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        let attemptID = try #require(await harness.session?.session.allTasks.first?.attemptID)
+        #expect(
+            try await harness.store.beginRunning(partID: partID, expecting: [.running], attempt: .begin(UUID())))
+
+        gate.open()
+        await harness.waitForCompletions(1)
+        await engine.processPendingEvents()
+
+        #expect(!harness.fileExists("li_1/1.mp3"))
+        #expect(contents(harness.locations.stagedFile(partID: partID, attemptID: attemptID)) == "audio-bytes")
+        #expect(try await harness.store.part(id: partID)?.state == .running)
+        #expect(try await harness.localItems.allItems().isEmpty)
+        #expect(try await harness.store.record(id: record.id) != nil)
+    }
+
+    /// A download deleted while its transfer runs (#826): the finished file stays staged and
+    /// doesn't bring the media back.
+    @Test func aFileOfADeletedDownloadIsNotPublished() async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        let record = try await harness.addRecord(parts: [partID])
+        let engine = harness.makeEngine()
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        let attemptID = try #require(await harness.session?.session.allTasks.first?.attemptID)
+        #expect(try await harness.store.deleteRecord(record.id) != nil)
+
+        gate.open()
+        await harness.waitForCompletions(1)
+        await engine.processPendingEvents()
+
+        #expect(!harness.fileExists("li_1/1.mp3"))
+        #expect(contents(harness.locations.stagedFile(partID: partID, attemptID: attemptID)) == "audio-bytes")
+        #expect(try await harness.localItems.allItems().isEmpty)
+    }
+
+    /// The process ended after the current transfer staged its file but before its completion
+    /// was saved: the next activation publishes it, without a request (#835).
+    @Test func activationPublishesTheCurrentAttemptsStagedFile() async throws {
+        let harness = try await DownloadHarness { _ in .status(200, body: Data("again-bytes".utf8)) }
+        let partID = UUID()
+        let attemptID = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: attemptID)
+        let staged = try stage("audio-bytes", partID: partID, attemptID: attemptID, harness)
+        let engine = harness.makeEngine()
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+
+        #expect(harness.requests.isEmpty)
+        #expect(contents(harness.fileURL("li_1/1.mp3")) == "audio-bytes")
+        #expect(!FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)))
+    }
+
+    /// A staged file of another transfer of the part (here a stale one) isn't used: it stays,
+    /// and the part downloads again (#835).
+    @Test func activationKeepsAnotherAttemptsStagedFileAndDownloadsAgain() async throws {
+        let harness = try await DownloadHarness { _ in .status(200, body: Data("again-bytes".utf8)) }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: UUID())
+        let stale = try stage("stale-bytes", partID: partID, attemptID: UUID(), harness)
+        let engine = harness.makeEngine()
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+
+        #expect(harness.requests.count == 1)
+        #expect(contents(harness.fileURL("li_1/1.mp3")) == "again-bytes")
+        #expect(contents(stale) == "stale-bytes")
     }
 
     /// A current-attempt survivor isn't adopted while a launch of its part is recording a new
@@ -2819,9 +2922,9 @@ import Testing
         #expect(harness.credentials.calls.isEmpty)
     }
 
-    /// A survivor of a stopped download that finished after its transfer's start marker moved
-    /// its file into place. Its adoption is refused, so activation doesn't complete the part
-    /// from that file, although the part was running when the downloads were read.
+    /// A survivor of a stopped download that finished after its transfer's start marker staged
+    /// its file. Its adoption is refused, so activation doesn't complete the part from that file,
+    /// although the part was running when the downloads were read; the file stays staged.
     @Test(arguments: [DownloadState.paused, .failed])
     func stoppedSurvivorsFileDoesNotCompleteItsPart(state: DownloadState) async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
@@ -2846,7 +2949,9 @@ import Testing
         #expect(await engine.activate())
         await engine.waitForRestart()
 
-        #expect(harness.fileExists("li_1/1.mp3"))
+        #expect(!harness.fileExists("li_1/1.mp3"))
+        let staged = harness.locations.stagedFile(partID: partID, attemptID: DownloadHarness.survivingAttempt)
+        #expect(contents(staged) != nil)
         #expect(try await harness.store.record(id: record.id)?.state == state)
         let part = try #require(try await harness.store.part(id: partID))
         #expect(part.state == .queued)
@@ -3774,6 +3879,23 @@ import Testing
         let item = try await harness.localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1")
         #expect(item?.files.map(\.size) == [11])
         #expect(harness.requests.isEmpty)
+    }
+
+    /// The last part completes after the pause read its record but before it wrote `paused`:
+    /// the write checks completeness again, so the download isn't stranded paused (#835).
+    @Test func aPauseDoesNotStrandARecordThatCompletedAfterItsRead() async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let partID = UUID()
+        let record = try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        let engine = harness.makeEngine(readRecord: { store, id in
+            let read = try await store.record(id: id)
+            try await store.completePart(partID: partID, finalBytes: 11)
+            return read
+        })
+
+        #expect(try await engine.pause(recordID: record.id) == false)
+
+        #expect(try await harness.store.record(id: record.id)?.state == .downloading)
     }
 
     @Test func failedFinalisationIsRetriedOnActivate() async throws {

@@ -339,7 +339,8 @@ import SwiftData
 
     /// Deletes the item and, by cascade, its files. Returns what was deleted so the caller can
     /// remove the files from disk and detach progress (`LocalProgressStore`), or `nil` when it
-    /// doesn't exist.
+    /// doesn't exist. Throws ``StoreError/downloadsNotShared`` without the shared executor, as
+    /// ``deleteItemDiscardingCompletions(id:)`` does.
     @discardableResult
     public func deleteItem(id: UUID) throws -> LocalLibraryItemDTO? {
         try deleteItemDiscardingCompletions(id: id)?.item
@@ -352,8 +353,11 @@ import SwiftData
     /// by what they are, not by when they were created; the caller stops their transfers (see
     /// `DownloadManager.deleteLocalItem(id:)`). A download of other media (an episode the item
     /// doesn't hold) or a cover-only one stays, as does a download requested after this
-    /// transaction, since it is a new record.
+    /// transaction, since it is a new record. Without the shared executor a download saved by
+    /// another context between this read and its save would be lost, so a store made without
+    /// it throws ``StoreError/downloadsNotShared``.
     public func deleteItemDiscardingCompletions(id: UUID) throws -> ItemDeletion? {
+        guard sharesDownloads else { throw StoreError.downloadsNotShared }
         defer { notifyObservers() }
         return try commit {
             guard let item = try fetchItem(id: id) else { return nil }

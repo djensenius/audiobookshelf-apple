@@ -69,6 +69,23 @@ import Testing
         #expect(try await fixture.store.record(id: episode.id)?.state == .queued)
     }
 
+    /// A downloading record whose parts have all completed is waiting for its hand-off: the
+    /// restart leaves it downloading rather than pausing it, which would strand it (#835).
+    @Test func restartLeavesACompleteDownloadingRecordToItsHandOff() async throws {
+        let fixture = try await ManagerFixture()
+        let manager = fixture.makeManager()
+        let book = try await enqueue(LibraryItemFixtures.book(), fixture, manager)
+        try await fixture.store.setState(.downloading, forRecord: book.id)
+        for part in book.parts {
+            #expect(try await fixture.store.completePart(partID: part.id, finalBytes: 11))
+        }
+
+        try await manager.restartActiveTransfers()
+
+        #expect(await fixture.engine.calls.isEmpty)
+        #expect(try await fixture.store.record(id: book.id)?.state == .downloading)
+    }
+
     /// On a cold launch the engine has no session yet, so a pause can't stop a transfer that
     /// survived; the restart reattaches first, so the pause stops it and the resume starts anew.
     @Test func restartStopsATransferThatSurvivedARelaunch() async throws {

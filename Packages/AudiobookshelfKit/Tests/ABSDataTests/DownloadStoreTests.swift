@@ -632,6 +632,29 @@ import Testing
         #expect(try context.fetchCount(FetchDescriptor<LocalMediaProgress>()) == 1)
     }
 
+    /// A pause checks completeness in its own write, so a record whose last part completed
+    /// after the caller read it isn't paused (#835); one already paused stays so.
+    @Test func pauseUnlessCompleteLeavesACompleteRecordToItsHandOff() async throws {
+        let (store, _) = try makeStore()
+        let part = Self.part()
+        let created = try await store.upsertRecord(Self.record(key: key, parts: [part]), now: now).record
+        try await store.setState(.downloading, forRecord: created.id)
+        let expecting: Set<DownloadState> = [.queued, .downloading, .paused]
+        let later = now.addingTimeInterval(5)
+
+        #expect(try await store.pauseUnlessComplete(recordID: created.id, expecting: [.queued]) == false)
+        #expect(try await store.pauseUnlessComplete(recordID: created.id, expecting: expecting, now: later))
+        #expect(try await store.record(id: created.id)?.state == .paused)
+        #expect(try await store.record(id: created.id)?.updatedAt == later)
+        #expect(try await store.completePart(partID: part.id, finalBytes: 7))
+        #expect(try await store.pauseUnlessComplete(recordID: created.id, expecting: expecting))
+
+        try await store.setState(.downloading, forRecord: created.id)
+        #expect(try await store.pauseUnlessComplete(recordID: created.id, expecting: expecting) == false)
+        #expect(try await store.record(id: created.id)?.state == .downloading)
+        #expect(try await store.pauseUnlessComplete(recordID: UUID(), expecting: expecting) == false)
+    }
+
     @Test func deleteUnfinishedRecordKeepsACompleteOne() async throws {
         let (store, container) = try makeStore()
         let first = Self.part(state: .completed)

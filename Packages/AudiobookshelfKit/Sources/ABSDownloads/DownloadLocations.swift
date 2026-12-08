@@ -12,6 +12,15 @@ public struct DownloadLocations: Sendable {
     /// `Application Support/Transfers/`: one empty marker per part, written when its current
     /// transfer starts (see ``markTransferStart(partID:)``).
     let transfersRoot: URL
+    /// `Application Support/Transfers/Incoming/`: each checked file a transfer finished, staged
+    /// by the session delegate until its completion's write publishes it to its destination
+    /// (``DownloadStore`` `completePart(partID:attemptID:finalBytes:now:publishing:)`; #835).
+    /// A file is named `<part id>.<attempt id>` (see ``stagedFile(partID:attemptID:)``), with a
+    /// suffix when that name is taken, or `<part id>.legacy-<uuid>` for a task an earlier build
+    /// made. One that isn't published (a stale or legacy transfer's, or a part deleted or
+    /// replaced meanwhile) stays here: nothing deletes it, and its part downloads again.
+    /// Offering such files back to the listener is #846.
+    let incomingRoot: URL
     /// `Application Support/SurvivorsToStop/`: one empty marker per quiesced connection whose
     /// surviving transfers no session listing has cancelled yet (see
     /// ``markSurvivorsToStop(connectionID:)``).
@@ -23,6 +32,7 @@ public struct DownloadLocations: Sendable {
         downloadsRoot = root.appending(path: "Downloads", directoryHint: .isDirectory)
         resumeDataRoot = root.appending(path: "ResumeData", directoryHint: .isDirectory)
         transfersRoot = root.appending(path: "Transfers", directoryHint: .isDirectory)
+        incomingRoot = transfersRoot.appending(path: "Incoming", directoryHint: .isDirectory)
         survivorsToStopRoot = root.appending(path: "SurvivorsToStop", directoryHint: .isDirectory)
     }
 
@@ -99,6 +109,32 @@ public struct DownloadLocations: Sendable {
             Log.downloads.error(
                 "Couldn't set file protection on a download: \(Log.redact(String(describing: error)), privacy: .public)"
             )
+        }
+    }
+
+    /// Where a file finished by transfer `attemptID` of `partID` is staged
+    /// (``incomingRoot``) when the name was free.
+    func stagedFile(partID: UUID, attemptID: UUID) -> URL {
+        incomingRoot.appending(path: "\(partID.uuidString).\(attemptID.uuidString)", directoryHint: .notDirectory)
+    }
+
+    /// Moves a finished download into `directory` as `name`, or as `name` with a unique suffix
+    /// when that is taken: a staged file is never replaced. Synchronous, as
+    /// ``moveFile(at:to:)``; the file goes under a temporary name first, so a process that ends
+    /// meanwhile leaves no partial file under a staged name. Returns where it went.
+    static func stage(_ location: URL, in directory: URL, name: String) throws -> URL {
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let partial = directory.appending(path: ".partial-\(UUID().uuidString)", directoryHint: .notDirectory)
+        try moveFile(at: location, to: partial)
+        let staged = directory.appending(path: name, directoryHint: .notDirectory)
+        do {
+            try manager.moveItem(at: partial, to: staged)
+            return staged
+        } catch  where manager.fileExists(atPath: staged.path(percentEncoded: false)) {
+            let unique = directory.appending(path: "\(name)-\(UUID().uuidString)", directoryHint: .notDirectory)
+            try manager.moveItem(at: partial, to: unique)
+            return unique
         }
     }
 
