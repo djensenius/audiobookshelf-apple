@@ -200,6 +200,7 @@ jobs:
       # test:ui supplies the arguments, so the build matches the test step's; the wrapper logs
       # runner resources even if the build is cancelled.
       - name: Build iPad UI tests
+        timeout-minutes: 40
         env:
           ABS_UI_PLATFORM: ios
           ABS_UI_ACTION: build-for-testing
