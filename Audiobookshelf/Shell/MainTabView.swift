@@ -30,7 +30,7 @@ struct MainTabView<Root: View>: View {
             selection: Binding(
                 get: { router.selectedTab },
                 set: { tab in
-                    if tab == .search, router.selectedTab != .search {
+                    if router.selectionResetsSearch(tab) {
                         // Don't show Search's old detail popping during the switch.
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true

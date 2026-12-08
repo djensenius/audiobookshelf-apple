@@ -61,6 +61,21 @@ private func routerInBookLibrary() -> Router {
 
     // MARK: Selecting a tab
 
+    @Test func searchResetPredicateMatchesSelectionPolicy() {
+        let router = routerInBookLibrary()
+        for current in AppTab.allCases {
+            for destination in AppTab.allCases {
+                router.selectedTab = current
+                router[path: .search] = [.item(id: "li_1")]
+                let resets = destination == .search && current != .search
+                #expect(router.selectionResetsSearch(destination) == resets)
+                router.selectFromTabControl(destination)
+                #expect(router.selectedTab == destination)
+                #expect(router[path: .search] == (resets ? [] : [.item(id: "li_1")]))
+            }
+        }
+    }
+
     @Test func tabCommandSelectsItsTabKeepingPathsAndDismissingTheFullPlayer() {
         let router = routerInBookLibrary()
         router[path: .library] = [.item(id: "li_1")]
@@ -102,8 +117,10 @@ private func routerInBookLibrary() -> Router {
         #expect(router[path: .home] == [.item(id: "li_1")])
         #expect(router[path: .search] == [.item(id: "li_1")])
 
+        router.isFullPlayerPresented = true
         GoCommand.search.perform(in: router)
         #expect(router.selectedTab == .search)
+        #expect(!router.isFullPlayerPresented)
         #expect(router[path: .search].isEmpty)
         #expect(router[path: .home] == [.item(id: "li_1")])
     }

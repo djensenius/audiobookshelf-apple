@@ -11,6 +11,8 @@ import XCTest
             let app = signIn()
             let searchTab = app.descendants(matching: .any)["tab.search"].firstMatch
             let homeTab = app.descendants(matching: .any)["tab.home"].firstMatch
+            XCTAssertTrue(searchTab.waitForExistence(timeout: Self.fixtureTimeout), "Search tab didn't appear")
+            let searchLabel = searchTab.label
             searchTab.press()
             let search = app.descendants(matching: .any)["search.screen"].firstMatch
             XCTAssertTrue(search.waitForExistence(timeout: Self.fixtureTimeout))
@@ -18,7 +20,7 @@ import XCTest
             let field = app.searchFields.firstMatch
             if !field.isHittable {
                 let reveal = app.navigationBars.buttons.matching(
-                    NSPredicate(format: "label == %@", searchTab.label)
+                    NSPredicate(format: "label == %@", searchLabel)
                 ).firstMatch
                 XCTAssertTrue(reveal.waitForExistence(timeout: Self.fixtureTimeout), "Search field is unavailable")
                 reveal.press()

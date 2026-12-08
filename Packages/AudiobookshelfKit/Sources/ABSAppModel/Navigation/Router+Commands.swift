@@ -58,10 +58,15 @@ extension Router {
         selectFromTabControl(tab)
     }
 
+    /// Whether a user selection starts Search at its root.
+    public func selectionResetsSearch(_ tab: AppTab) -> Bool {
+        tab == .search && selectedTab != .search
+    }
+
     /// A selection made by the tab control or Go menu, not by restoration or deep links.
     /// Switching to Search starts at its root; other tabs retain their paths.
     public func selectFromTabControl(_ tab: AppTab) {
-        if tab == .search, selectedTab != .search { self[path: .search] = [] }
+        if selectionResetsSearch(tab) { self[path: .search] = [] }
         selectedTab = tab
     }
 
