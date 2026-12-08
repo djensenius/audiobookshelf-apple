@@ -274,7 +274,9 @@ private final class ReaderPage {
 }
 
 @MainActor
-@Suite struct EPUBWebHostTests {
+// Async main-actor tests can overlap while WebKit loads; serialize this suite to limit
+// concurrently running reader fixtures on the hosted runner.
+@Suite(.serialized) struct EPUBWebHostTests {
     private let webView = WKWebView()
 
     /// A handler serving the bundled reader files and `loadBook`'s books.
