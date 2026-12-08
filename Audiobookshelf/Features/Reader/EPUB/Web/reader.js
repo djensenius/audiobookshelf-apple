@@ -61,6 +61,8 @@
   // command, not the `displayerror` post), whether the reader's font is applied, and `closed`,
   // which rejects when the book is replaced so nothing awaiting it is stranded.
   /** @type {any} */ let session = null
+  // Only an explicit request for the next open records a bounded view-load candidate.
+  let armSourceBinding = false
 
   function newSession() {
     let close
@@ -273,7 +275,10 @@
 
   function closeBook() {
     // Settle what's awaiting the old book first: epub.js's destroy can leave its displays pending.
-    if (session) session.close()
+    if (session) {
+      clearViewBinding(session)
+      session.close()
+    }
     session = null
     if (book) {
       if (book.releaseBlobs) book.releaseBlobs()
@@ -757,6 +762,8 @@
   }
 
   async function open(command, context) {
+    const bindingRequested = armSourceBinding
+    armSourceBinding = false
     const url = String(command.url || '')
     if (url.indexOf(BOOK_URL_PREFIX) !== 0) throw new Error('Not a book URL')
     const opening = validSettings(command.settings)
@@ -863,6 +870,7 @@
       throw Object.assign(asError(opened.refusal || error), { phase: 'open' })
     }
     if (!isCurrent()) return
+    if (bindingRequested) installViewBinding(opened, shown, state)
     applySpread(shown)
 
     let target
@@ -1006,13 +1014,575 @@
     return error instanceof Error ? error : new Error(String(error))
   }
 
+  // This is a rejection-only historical observation, not text, visibility or authorization.
+  // One opt-in open may retain at most one bounded actual view-load payload and its DOM.
+  function releaseViewBindingData(binding) {
+    if (binding.frameObserver) binding.frameObserver.disconnect()
+    if (binding.documentObserver) binding.documentObserver.disconnect()
+    binding.documentObserver = null
+    if (binding.frame && binding.onload && binding.frame.onload === binding.onload) {
+      binding.frame.onload = binding.originalOnload
+    }
+    binding.payload = binding.expected = binding.baseline = binding.document = null
+    binding.onload = binding.originalOnload = null
+  }
+
+  function clearViewBinding(state) {
+    const binding = state && state.viewBinding
+    if (binding) {
+      releaseViewBindingData(binding)
+      if (binding.attachmentObserver) binding.attachmentObserver.disconnect()
+    }
+    if (state) state.viewBinding = null
+  }
+
+  function rejectViewBinding(binding, status) {
+    releaseViewBindingData(binding)
+    binding.status = status
+  }
+
+  function bindingTreeSize(root) {
+    if (!root || !root.ownerDocument) return null
+    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ALL)
+    let nodes = 0
+    let units = 0
+    const depths = new Map([[root, 0]])
+    for (let node = walker.currentNode; node; node = walker.nextNode()) {
+      if (++nodes > 4096) return null
+      if (node !== root) {
+        const depth = (depths.get(node.parentNode) || 0) + 1
+        if (depth > 128) return null
+        depths.set(node, depth)
+      }
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        units += node.localName.length
+        for (const attr of node.attributes) {
+          if (++nodes > 4096) return null
+          units += attr.name.length + attr.value.length
+          if (units > 65536) return null
+        }
+      } else if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) {
+        units += node.length
+      } else {
+        return null
+      }
+      if (units > 65536) return null
+    }
+    return { nodes: nodes, units: units }
+  }
+
+  // Refuse active elements and attributes *before* DOMParser sees the payload. Some inert
+  // documents can still load resources. XMLSerializer escapes literal '<' in text and attributes;
+  // this deliberately narrow syntax accepts only its simple XHTML serialization.
+  function bindingSafeTags(payload) {
+    const simple = new Set(['head', 'title', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'p', 'span', 'em', 'strong', 'b', 'i', 'br'])
+    let tags = 0
+    for (let at = payload.indexOf('<'); at !== -1; at = payload.indexOf('<', at)) {
+      if (++tags > 8192) return 'limitExceeded'
+      let end = at + 1
+      let quote = ''
+      for (; end < payload.length; end++) {
+        const char = payload.charAt(end)
+        if (quote) {
+          if (char === quote) quote = ''
+        } else if (char === '"' || char === "'") quote = char
+        else if (char === '>') break
+      }
+      if (end === payload.length || quote) return false
+      const tag = payload.slice(at, end + 1)
+      const match = /^<(\/?)([a-z][a-z0-9]*)(?=[\s/>])/.exec(tag)
+      if (!match) return false
+      const closing = Boolean(match[1])
+      const name = match[2]
+      if (closing) {
+        if (!(simple.has(name) || name === 'html') || !new RegExp('^</' + name + '\\s*>$').test(tag)) return false
+      } else if (simple.has(name)) {
+        if (!new RegExp('^<' + name + '\\s*/?>$').test(tag)) return false
+      } else if (name === 'html') {
+        if (!/^<html xmlns="http:\/\/www\.w3\.org\/1999\/xhtml"\s*>$/.test(tag)) return false
+      } else if (name === 'base') {
+        if (!/^<base href="[^"<>]*"\s*\/>$/.test(tag)) return false
+      } else if (name === 'link') {
+        if (!/^<link rel="canonical" href="[^"<>]*"\s*\/>$/.test(tag)) return false
+      } else if (name === 'meta') {
+        if (!/^<meta name="[^"<>]*" content="[^"<>]*"\s*\/>$/.test(tag)) return false
+      } else return false
+      at = end + 1
+    }
+    return true
+  }
+
+  // Parse only bounded XML with no declarations before making an inert HTML document. In
+  // particular, no template, custom element, built-in control, active resource, inline handler,
+  // SVG, script, style or shadow-root attribute is accepted. Do not fetch a section here.
+  function bindingPayload(payload) {
+    if (typeof payload !== 'string' || payload.length > 65536) return { status: 'limitExceeded' }
+    if (payload.indexOf('<!') !== -1 || payload.indexOf('<?') !== -1) return { status: 'unsupported' }
+    const safeTags = bindingSafeTags(payload)
+    if (safeTags === 'limitExceeded') return { status: 'limitExceeded' }
+    if (!safeTags) return { status: 'unsupported' }
+    const xml = new DOMParser().parseFromString(payload, 'application/xhtml+xml')
+    const root = xml.documentElement
+    const size = bindingTreeSize(root)
+    if (!size) return { status: 'limitExceeded' }
+    const names = new Set(['html', 'head', 'title', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'p', 'span', 'em', 'strong', 'b', 'i', 'br', 'base', 'link', 'meta'])
+    const walker = xml.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+    for (let node = walker.currentNode; node; node = walker.nextNode()) {
+      const name = node.localName
+      if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !names.has(name)) {
+        return { status: 'unsupported' }
+      }
+      for (const attr of node.attributes) {
+        const allowed = name === 'html' ? attr.name === 'xmlns'
+          : name === 'base' ? attr.name === 'href'
+          : name === 'link' ? ['rel', 'href'].includes(attr.name)
+          : name === 'meta' ? ['name', 'content'].includes(attr.name) : false
+        if (!allowed) return { status: 'unsupported' }
+      }
+      if (name === 'link' && node.getAttribute('rel') !== 'canonical') return { status: 'unsupported' }
+      if (name === 'meta' && node.getAttribute('name') === 'viewport') return { status: 'unsupported' }
+    }
+    const parsed = new DOMParser().parseFromString(payload, 'text/html')
+    if (!parsed.body || !parsed.head || !bindingTreeSize(parsed.documentElement)) return { status: 'unsupported' }
+    return { status: 'candidate', document: parsed, size: size }
+  }
+
+  function bindingDetached(binding, records) {
+    if (!binding.frame.isConnected) return true
+    return records.some(function (record) {
+      return Array.from(record.removedNodes).some(function (node) {
+        return node === binding.frame || node === binding.view.element ||
+          (node.contains && node.contains(binding.frame))
+      })
+    })
+  }
+
+  function bindingAssociated(state, opened, shown, binding) {
+    const view = binding && binding.view
+    const frame = binding && binding.frame
+    return Boolean(
+      session === state && book === opened && rendition === shown && state.viewBinding === binding &&
+      shown.manager && shown.manager.createView === binding.createView &&
+      view && view.load === binding.load && view.destroy === binding.destroy && view.iframe === frame &&
+      view.section === binding.section && opened.spine && opened.spine.get(binding.section.index) === binding.section &&
+      frame && frame.isConnected && frame.getAttribute('sandbox') === 'allow-same-origin' &&
+      view.settings.method === 'srcdoc' && view.document && view.document.URL === 'about:srcdoc' &&
+      frame.contentDocument === view.document && view.contents && view.contents.document === view.document &&
+      binding.frameObserver && binding.frameObserver.takeRecords().length === 0 && binding.attachmentObserver &&
+      !bindingDetached(binding, binding.attachmentObserver.takeRecords())
+    )
+  }
+
+  function bindingCurrent(state, opened, shown, binding) {
+    return bindingAssociated(state, opened, shown, binding) && binding.frame.srcdoc === binding.payload &&
+      binding.document && binding.view.document === binding.document && binding.frame.onload === binding.onload
+  }
+
+  // Recognize only the values generated by ReaderTheme; this does not validate the live CSSOM.
+  function bindingReaderTheme() {
+    const themes = {
+      light: ['#000', 'rgb(255, 255, 255)'], dark: ['#fff', 'rgb(35 35 35)'],
+      black: ['#fff', 'rgb(0 0 0)'], sepia: ['#5b4636', 'rgb(244, 236, 216)']
+    }
+    const theme = Object.prototype.hasOwnProperty.call(themes, settings.theme) && themes[settings.theme]
+    const rules = settings.themeRules
+    const spacing = settings.lineSpacing
+    const stroke = settings.textStroke
+    if (!theme || !Number.isInteger(spacing) || spacing < 100 || spacing > 300 || spacing % 5 ||
+      !Number.isInteger(stroke) || stroke < 0 || stroke > 300 || stroke % 5 ||
+      Object.keys(rules).length !== 2 || !rules['*'] || !rules.a ||
+      Object.keys(rules['*']).length !== 4 || Object.keys(rules.a).length !== 1) return false
+    return rules['*'].color === theme[0] + '!important' &&
+      rules['*']['background-color'] === theme[1] + '!important' &&
+      rules['*']['line-height'] === spacing + '%!important' &&
+      rules['*']['-webkit-text-stroke'] === stroke / 100 + 'px ' + theme[0] + '!important' &&
+      rules.a.color === theme[0] + '!important'
+  }
+
+  // These are rejection checks only. They neither prove that text is visible nor authorize capture.
+  function bindingCSSOM(doc) {
+    try {
+      const themed = Object.keys(settings.themeRules).length !== 0
+      if (themed && !bindingReaderTheme()) return 'unsupported'
+      if (!doc.adoptedStyleSheets || doc.adoptedStyleSheets.length !== 0) return 'unsupported'
+      const sheets = doc.styleSheets
+      if (sheets.length > 2) return 'limitExceeded'
+      if (sheets.length !== (themed ? 2 : 1)) return 'unsupported'
+      const layout = doc.getElementById('epubjs-inserted-css-')
+      const theme = doc.getElementById('epubjs-inserted-css-abs')
+      if (!layout || !layout.sheet || (themed && (!theme || !theme.sheet))) return 'unsupported'
+      const expected = doc.createElement('span').style
+      const link = doc.createElement('span').style
+      if (themed) {
+        for (const key of ['color', 'background-color', 'line-height', '-webkit-text-stroke']) {
+          expected.setProperty(key, settings.themeRules['*'][key].slice(0, -10), 'important')
+        }
+        link.setProperty('color', settings.themeRules.a.color.slice(0, -10), 'important')
+      }
+      let foundLayout = false, foundTheme = false, total = 0
+      for (let i = 0; i < sheets.length; i++) {
+        const sheet = sheets[i]
+        if (sheet.disabled || sheet.href || sheet.media.mediaText !== '') return 'unsupported'
+        const rules = sheet.cssRules
+        if ((total += rules.length) > 16) return 'limitExceeded'
+        if (rules.length !== 2) return 'unsupported'
+        const isLayout = sheet === layout.sheet && !foundLayout
+        const isTheme = themed && sheet === theme.sheet && !foundTheme
+        if (!isLayout && !isTheme) return 'unsupported'
+        if (isLayout) foundLayout = true
+        if (isTheme) foundTheme = true
+        const seen = new Set()
+        for (let j = 0; j < rules.length; j++) {
+          const rule = rules[j]
+          if (rule.type !== 1 || !rule.style || rule.style.length > 12) return 'unsupported'
+          const selector = rule.selectorText
+          if (seen.has(selector)) return 'unsupported'
+          seen.add(selector)
+          if (isTheme) {
+            const wanted = selector === '*' ? expected : selector === 'a' ? link : null
+            if (!wanted || wanted.length !== rule.style.length) return 'unsupported'
+            for (let k = 0; k < wanted.length; k++) {
+              const property = wanted.item(k)
+              if (rule.style.getPropertyValue(property) !== wanted.getPropertyValue(property) ||
+                rule.style.getPropertyPriority(property) !== wanted.getPropertyPriority(property)) return 'unsupported'
+            }
+          } else {
+            const count = selector === 'img' ? 5 : selector === 'svg' ? 3 : 0
+            if (!count || rule.style.length !== count ||
+              rule.style.getPropertyValue('break-inside') !== 'avoid' ||
+              rule.style.getPropertyPriority('break-inside') !== '') return 'unsupported'
+            if (selector === 'img' && (rule.style.getPropertyValue('object-fit') !== 'contain' ||
+              rule.style.getPropertyPriority('object-fit') !== '' ||
+              rule.style.getPropertyValue('box-sizing') !== 'border-box' ||
+              rule.style.getPropertyPriority('box-sizing') !== '')) return 'unsupported'
+            for (const property of ['max-width', 'max-height']) {
+              const value = rule.style.getPropertyValue(property)
+              if (value.length > 32 || !/^(?:\d+|\d*\.\d+)px$/.test(value) ||
+                !(parseFloat(value) > 0) || parseFloat(value) > 100000 ||
+                rule.style.getPropertyPriority(property) !== 'important') return 'unsupported'
+            }
+          }
+        }
+      }
+      return foundLayout && (foundTheme === themed) ? 'unverified' : 'unsupported'
+    } catch (error) {
+      return 'unsupported'
+    }
+  }
+
+  function bindingComputedStyles(doc, frame, limit) {
+    try {
+      if (!doc.fonts || doc.fonts.status !== 'loaded' ||
+        !(frame.clientWidth > 0 && frame.clientHeight > 0 &&
+          doc.documentElement.clientWidth > 0 && doc.documentElement.clientHeight > 0)) return 'unsupported'
+      const display = {
+        html: 'block', body: 'block', p: 'block', h1: 'block', h2: 'block', h3: 'block',
+        h4: 'block', h5: 'block', h6: 'block', span: 'inline', em: 'inline',
+        strong: 'inline', b: 'inline', i: 'inline', br: 'inline'
+      }
+      let visited = 0
+      function allowed(element) {
+        if (++visited > limit) return false
+        const style = doc.defaultView.getComputedStyle(element)
+        const prop = function (name) { return style.getPropertyValue(name) }
+        const font = prop('font-size')
+        if (prop('display') !== display[element.localName] || prop('visibility') !== 'visible' ||
+          prop('opacity') !== '1' || prop('content-visibility') !== 'visible' ||
+          prop('clip') !== 'auto' || prop('clip-path') !== 'none' ||
+          prop('mask-image') !== 'none' || prop('-webkit-mask-image') !== 'none' ||
+          prop('filter') !== 'none' || prop('backdrop-filter') !== 'none' ||
+          prop('transform') !== 'none' || prop('rotate') !== 'none' ||
+          prop('translate') !== 'none' || prop('scale') !== 'none' ||
+          prop('perspective') !== 'none' || prop('animation-name') !== 'none' ||
+          prop('animation-duration') !== '0s' ||
+          prop('transition-duration') !== '0s' || prop('position') !== 'static' ||
+          font.length > 32 || !/^(?:\d+|\d*\.\d+)px$/.test(font) || !(parseFloat(font) > 0) ||
+          parseFloat(font) > 4096 || !prop('font-family')) return false
+        // epub.js's root body uses auto/hidden for columns; this says nothing about off-page text.
+        if (element === doc.body) {
+          const width = prop('column-width')
+          if (prop('overflow-x') !== 'auto' || prop('overflow-y') !== 'hidden' ||
+            width.length > 32 || !/^(?:\d+|\d*\.\d+)px$/.test(width) || !(parseFloat(width) > 0)) return false
+        } else if (prop('overflow-x') !== 'visible' || prop('overflow-y') !== 'visible') return false
+        return true
+      }
+      if (!allowed(doc.documentElement)) return 'unsupported'
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT)
+      for (let node = walker.currentNode; node; node = walker.nextNode()) {
+        if (!allowed(node)) return visited > limit ? 'limitExceeded' : 'unsupported'
+      }
+      return 'unverified'
+    } catch (error) {
+      return 'unsupported'
+    }
+  }
+
+  // Reader/epub.js may add pagination and theme markup after the frame loads. Before taking a
+  // bounded baseline, require the authored body and head to remain exact and allow only the
+  // generated viewport and style nodes in the narrow empty or reader-theme configurations.
+  function bindingRendered(state, opened, shown, section, view) {
+    const binding = state.viewBinding
+    if (!binding || binding.view !== view || binding.section !== section || binding.status !== 'candidate') return
+    if (!bindingCurrent(state, opened, shown, binding)) return clearViewBinding(state)
+    const readerTheme = Object.keys(settings.themeRules).length !== 0
+    if (readerTheme && !bindingReaderTheme()) { rejectViewBinding(binding, 'unsupported'); return }
+    const doc = binding.document
+    const expected = binding.expected
+    const liveSize = bindingTreeSize(doc.documentElement)
+    if (!liveSize) { rejectViewBinding(binding, 'limitExceeded'); return }
+    if (!doc.body || !expected.body || doc.body.childNodes.length !== expected.body.childNodes.length) {
+      rejectViewBinding(binding, 'unsupported'); return
+    }
+    for (let i = 0; i < doc.body.childNodes.length; i++) {
+      if (!doc.body.childNodes[i].isEqualNode(expected.body.childNodes[i])) {
+        rejectViewBinding(binding, 'unsupported'); return
+      }
+    }
+    if (!doc.head || !expected.head ||
+      doc.head.childNodes.length !== expected.head.childNodes.length + (readerTheme ? 3 : 2)) {
+      rejectViewBinding(binding, 'unsupported'); return
+    }
+    for (let i = 0; i < expected.head.childNodes.length; i++) {
+      if (!doc.head.childNodes[i].isEqualNode(expected.head.childNodes[i])) {
+        rejectViewBinding(binding, 'unsupported'); return
+      }
+    }
+    const viewport = doc.head.childNodes[expected.head.childNodes.length]
+    const style = viewport && viewport.nextSibling
+    const theme = style && style.nextSibling
+    if (!viewport || viewport.localName !== 'meta' || viewport.getAttribute('name') !== 'viewport' ||
+      viewport.attributes.length !== 2 || !viewport.hasAttribute('content') ||
+      !style || style.localName !== 'style' || style.getAttribute('id') !== 'epubjs-inserted-css-' ||
+      style.attributes.length !== 1 || style.childNodes.length !== 0 ||
+      (readerTheme && (!theme || theme.localName !== 'style' ||
+        theme.getAttribute('id') !== 'epubjs-inserted-css-abs' ||
+        theme.attributes.length !== 1 || theme.childNodes.length !== 0)) ||
+      doc.body.getAttribute('class') !== 'abs' ||
+      Array.from(doc.body.attributes).some(function (attr) { return !['class', 'style'].includes(attr.name) })) {
+      rejectViewBinding(binding, 'unsupported'); return
+    }
+    binding.baseline = doc.documentElement.cloneNode(true)
+    binding.expected = null
+    binding.documentObserver.takeRecords()
+    binding.status = 'unverified'
+    binding.sealed = true
+  }
+
+  // Intercept the *view's* resolved argument, not Section.output or a serialization hook. The
+  // wrapper is installed only for an armed open and does not change the writer or sandbox.
+  function installViewBinding(opened, shown, state) {
+    const manager = shown.manager
+    if (!manager || typeof manager.createView !== 'function' || !manager.View || !manager.View.prototype) return
+    const create = manager.createView
+    const knownLoad = manager.View.prototype.load
+    const knownDestroy = manager.View.prototype.destroy
+    if (typeof knownLoad !== 'function' || typeof knownDestroy !== 'function') return
+    function createView() {
+      const view = create.apply(this, arguments)
+      if (!view || view.load !== knownLoad || view.destroy !== knownDestroy) return view
+      function destroy() {
+        if (state.viewBinding && state.viewBinding.view === view) clearViewBinding(state)
+        return knownDestroy.apply(this, arguments)
+      }
+      function load(payload) {
+        clearViewBinding(state)
+        const frame = view.iframe
+        let input
+        try { input = bindingPayload(payload) } catch (error) { input = { status: 'unsupported' } }
+        const binding = state.viewBinding = {
+          view: view, frame: frame, section: view.section, createView: createView, load: load,
+          destroy: destroy, status: input.status
+        }
+        if (!frame || view.settings.method !== 'srcdoc' || frame.getAttribute('sandbox') !== 'allow-same-origin') {
+          clearViewBinding(state)
+          return knownLoad.apply(this, arguments)
+        }
+        if (input.status !== 'candidate') {
+          let result
+          try { result = knownLoad.apply(this, arguments) } catch (error) {
+            clearViewBinding(state)
+            throw error
+          }
+          binding.frameObserver = new MutationObserver(function () {
+            if (state.viewBinding === binding) clearViewBinding(state)
+          })
+          binding.frameObserver.observe(frame, { attributes: true, attributeFilter: ['src', 'srcdoc', 'sandbox'] })
+          binding.attachmentObserver = new MutationObserver(function (records) {
+            if (state.viewBinding === binding && bindingDetached(binding, records)) clearViewBinding(state)
+          })
+          binding.attachmentObserver.observe(document.getElementById('viewer'), { childList: true, subtree: true })
+          arguments[0] = null
+          payload = null
+          return result
+        }
+        binding.payload = payload
+        binding.expected = input.document
+        input.document = null
+        binding.sourceSize = input.size
+        binding.frameObserver = new MutationObserver(function () {
+          if (state.viewBinding === binding) clearViewBinding(state)
+        })
+        binding.frameObserver.observe(frame, { attributes: true, attributeFilter: ['src', 'srcdoc', 'sandbox'] })
+        let result
+        try { result = knownLoad.apply(this, arguments) } catch (error) {
+          clearViewBinding(state)
+          throw error
+        }
+        binding.frameObserver.takeRecords() // the writer's own srcdoc assignment
+        const onload = frame.onload
+        if (typeof onload !== 'function' || frame.srcdoc !== payload) {
+          clearViewBinding(state)
+          return result
+        }
+        binding.originalOnload = onload
+        binding.attachmentObserver = new MutationObserver(function (records) {
+          if (state.viewBinding === binding && bindingDetached(binding, records)) clearViewBinding(state)
+        })
+        binding.attachmentObserver.observe(document.getElementById('viewer'), { childList: true, subtree: true })
+        binding.onload = function (event) {
+          if (state.viewBinding === binding) {
+            const doc = frame.contentDocument
+            const size = doc && bindingTreeSize(doc.documentElement)
+            if (binding.document || !size || !frame.isConnected || doc.URL !== 'about:srcdoc' ||
+              frame.getAttribute('sandbox') !== 'allow-same-origin' ||
+              frame.srcdoc !== binding.payload || binding.frameObserver.takeRecords().length ||
+              !doc.documentElement.isEqualNode(binding.expected.documentElement)) {
+              clearViewBinding(state)
+            } else {
+              binding.document = doc
+              binding.documentObserver = new MutationObserver(function () {
+                if (state.viewBinding === binding && binding.sealed &&
+                  (!bindingTreeSize(doc.documentElement) || !doc.documentElement.isEqualNode(binding.baseline))) {
+                  clearViewBinding(state)
+                }
+              })
+              binding.documentObserver.observe(doc, { subtree: true, childList: true, attributes: true, characterData: true })
+            }
+          }
+          return onload.call(this, event)
+        }
+        frame.onload = binding.onload
+        arguments[0] = null
+        payload = null
+        return result
+      }
+      view.load = load
+      view.destroy = destroy
+      return view
+    }
+    manager.createView = createView
+    shown.on('rendered', function (section, view) {
+      try { bindingRendered(state, opened, shown, section, view) } catch (error) { clearViewBinding(state) }
+    })
+  }
+
+  function inspectViewBinding(limits) {
+    if (!limits || !Number.isSafeInteger(limits.nodes) || limits.nodes < 1 || limits.nodes > 4096 ||
+      !Number.isSafeInteger(limits.units) || limits.units < 1 || limits.units > 65536) return 'invalidLimits'
+    if (!book || !rendition || !session || displaying || session.pendingDisplays) return 'unavailable'
+    const views = rendition.manager && rendition.manager.views && rendition.manager.views._views
+    if (!Array.isArray(views) || views.length === 0) return 'unavailable'
+    if (views.length !== 1) return 'ambiguous'
+    const binding = session.viewBinding
+    if (!binding || binding.view !== views[0]) return 'unavailable'
+    if (!bindingAssociated(session, book, rendition, binding) || !binding.view.displayed) {
+      clearViewBinding(session)
+      return 'unavailable'
+    }
+    if (binding.status !== 'unverified') return binding.status === 'candidate' ? 'unavailable' : binding.status
+    if (!bindingCurrent(session, book, rendition, binding)) {
+      clearViewBinding(session)
+      return 'unavailable'
+    }
+    binding.documentObserver.takeRecords()
+    const liveSize = bindingTreeSize(binding.document.documentElement)
+    if (!liveSize || liveSize.nodes > limits.nodes || liveSize.units > limits.units ||
+      binding.sourceSize.nodes > limits.nodes || binding.sourceSize.units > limits.units ||
+      binding.payload.length > limits.units) return 'limitExceeded'
+    if (!binding.document.documentElement.isEqualNode(binding.baseline)) {
+      clearViewBinding(session)
+      return 'unavailable'
+    }
+    const css = bindingCSSOM(binding.document)
+    if (css !== 'unverified') return css
+    const computed = bindingComputedStyles(binding.document, binding.frame, limits.nodes)
+    if (computed !== 'unverified') return computed
+    return 'unverified'
+  }
+
   function requireRendition() {
     if (!rendition) throw new Error('No book is open')
     return rendition
   }
 
+  // Rejection-only source inspection. This is not a source-to-frame binding: epub.js can unload
+  // and reload a Section independently of its displayed view. Even "unverified" rejects use of
+  // the source as rendered text. No text, DOM reference, CFI or authorization leaves this call.
+  // The caller must not cache the result as authority across *any* reader or account change.
+  function inspectSource(limits) {
+    if (
+      !limits || typeof limits !== 'object' ||
+      !Number.isSafeInteger(limits.nodes) || limits.nodes < 1 || limits.nodes > 4096 ||
+      !Number.isSafeInteger(limits.units) || limits.units < 1 || limits.units > 65536
+    ) return 'invalidLimits'
+    if (!book || !rendition || !session || displaying || session.pendingDisplays) return 'unavailable'
+    const views = rendition.manager && rendition.manager.views && rendition.manager.views._views
+    if (!Array.isArray(views) || views.length === 0) return 'unavailable'
+    if (views.length !== 1) return 'ambiguous'
+    const view = views[0]
+    const frame = view && view.iframe
+    const section = view && view.section
+    const source = section && section.document
+    if (
+      !frame || !frame.isConnected || !view.displayed || !view.document ||
+      !view.contents || view.contents.document !== view.document || frame.contentDocument !== view.document ||
+      !frame.sandbox || frame.getAttribute('sandbox') !== 'allow-same-origin' ||
+      !source || section.contents !== source.documentElement ||
+      !book.spine || book.spine.get(section.index) !== section
+    ) return 'unavailable'
+
+    // Whitelist only simple markup. epub.js injects base/canonical/identifier nodes before this
+    // call; accepting them here is NOT a trust decision, since an author can supply them too.
+    // Attributes on body content, stylesheets, processing instructions and unknown nodes fail.
+    const elements = new Set(['html', 'head', 'title', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'p', 'span', 'em', 'strong', 'b', 'i', 'br', 'base', 'link', 'meta'])
+    let nodes = 0
+    let units = 0
+    const charge = function (amount) {
+      units += amount
+      return units <= limits.units
+    }
+    const walker = source.createTreeWalker(source, NodeFilter.SHOW_ALL)
+    for (let node = walker.currentNode; node; node = walker.nextNode()) {
+      if (++nodes > limits.nodes) return 'limitExceeded'
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const name = node.localName
+        if (!charge(name.length)) return 'limitExceeded'
+        if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !elements.has(name)) return 'unsupported'
+        let rel
+        for (const attr of node.attributes) {
+          if (++nodes > limits.nodes || !charge(attr.name.length + attr.value.length)) return 'limitExceeded'
+          if (attr.name === 'style' || attr.name === 'hidden') return 'unsupported'
+          if (!['html', 'base', 'link', 'meta'].includes(name)) return 'unsupported'
+          if (attr.name === 'rel') rel = attr.value
+        }
+        if (name === 'link' && rel !== 'canonical') return 'unsupported'
+      } else if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) {
+        if (!charge(node.length)) return 'limitExceeded'
+      } else if (node.nodeType !== Node.DOCUMENT_NODE && node.nodeType !== Node.DOCUMENT_TYPE_NODE) {
+        return 'unsupported'
+      }
+    }
+    return 'unverified'
+  }
+
   async function run(command, context) {
     switch (command.type) {
+      case 'armSourceBinding':
+        armSourceBinding = true
+        return
       case 'open':
         return open(command, context)
       case 'display':
@@ -1043,6 +1613,10 @@
         throw failure
       }
     },
+    /** Reports only rejections or an unverified candidate; never authorizes or returns book text. */
+    inspectSource: inspectSource,
+    /** Rejection-only view-load observation for an explicitly armed open; never returns text. */
+    inspectViewBinding: inspectViewBinding,
     /** A touch or click on the reader began (before WebKit acts on it). */
     touchBegan: function () {
       selectedAtTouch = hasSelection()
