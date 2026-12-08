@@ -208,7 +208,7 @@ esac
 """
 
 [tasks."test:ui:runner"]
-description = "Fake-CLI regressions for CI's UI-test retry (scripts/ui-test-ci.sh) and test:ui's arguments (no Xcode or simulator)"
+description = "Fake-CLI regressions for CI's UI-test retry (scripts/ui-test-ci.sh), test:ui's arguments and ci.yml's test:app failure report (scripts/test-app-failures.py) (no Xcode or simulator)"
 run = "python3 scripts/ui-test-ci-tests.py"
 
 [tasks."privacy:check"]
