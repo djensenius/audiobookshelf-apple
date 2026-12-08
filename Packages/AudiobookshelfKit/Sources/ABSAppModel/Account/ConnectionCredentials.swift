@@ -106,6 +106,9 @@ struct CredentialVault: Sendable {
     }
 }
 
+/// Marker for fake Keychain implementations used by isolated authority tests.
+protocol TranscriptAuthorityTestKeychain: KeychainStoring {}
+
 /// The ``TokenProvider`` for one connection's ``APIClient``, backed by the Keychain.
 ///
 /// ``AccountManager`` keeps one instance per connection for the life of the process, so the
@@ -129,6 +132,7 @@ actor ConnectionCredentials: TokenProvider {
     private let queue = DispatchSerialQueue(label: "org.davidjensenius.Audiobookshelf.credentials")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private let vault: CredentialVault
+    private let transcriptWriterAuthority: TranscriptWriterRegistry.Registration
     /// Runs after a rejected refresh token ended the session, before ``APIClient`` throws
     /// `sessionExpired`, with the ``generation`` that ended it, and whether the Keychain delete
     /// failed, which leaves the rejected tokens stored.
@@ -165,8 +169,24 @@ actor ConnectionCredentials: TokenProvider {
     ) {
         self.connectionID = connectionID
         self.vault = vault
+        self.transcriptWriterAuthority = TranscriptWriterRegistry.shared.register(connectionID)
         self.onExpire = onExpire
     }
+
+    /// Only for fake-Keychain tests; actors sharing a fake vault must share this registry.
+    init(
+        connectionID: UUID, testingKeychain: any TranscriptAuthorityTestKeychain,
+        testingTranscriptRegistry: TranscriptWriterRegistry,
+        onExpire: @escaping @MainActor @Sendable (UUID, Int, Bool) async -> Void
+    ) {
+        self.connectionID = connectionID
+        self.vault = CredentialVault(keychain: testingKeychain)
+        self.transcriptWriterAuthority = testingTranscriptRegistry.register(connectionID)
+        self.onExpire = onExpire
+    }
+
+    /// Test hook: production-created credentials must use the process-wide registry.
+    func usesSharedTranscriptRegistry() -> Bool { transcriptWriterAuthority.usesSharedRegistry }
 
     /// The stored session and custom headers, read from the Keychain the first time. Retries a
     /// pending write.
@@ -183,6 +203,14 @@ actor ConnectionCredentials: TokenProvider {
     func loadIdentifiedSession() throws(KeychainError) -> (session: StoredSession?, sessionInstanceID: UUID?) {
         let loaded = try load()
         return (loaded.session, persistedSessionInstanceID)
+    }
+
+    /// Fail closed if the identity could not be read or its migration could not be persisted.
+    func transcriptWriterCapability() -> TranscriptWriterRegistry.Capability? {
+        guard let identified = try? loadIdentifiedSession(), identified.session != nil,
+            identified.sessionInstanceID != nil
+        else { return nil }
+        return transcriptWriterAuthority.capability()
     }
 
     /// The stored session, as ``load()`` returns it, its ``generation``, for a delete with
@@ -207,8 +235,11 @@ actor ConnectionCredentials: TokenProvider {
     ) throws(KeychainError) -> (generation: Int, replaced: StoredSession?) {
         let replaced = try? load().session
         let identity = UUID()
+        transcriptWriterAuthority.beginMutation()
+        defer { transcriptWriterAuthority.endMutation() }
         try vault.setCredentials(
             session: new, customHeaders: headers, sessionInstanceID: identity, for: connectionID)
+        transcriptWriterAuthority.didSignIn()
         session = new
         sessionInitialTokens = new.tokens
         sessionInstanceID = identity
@@ -248,7 +279,11 @@ actor ConnectionCredentials: TokenProvider {
     /// nothing in memory or in the Keychain, if the delete fails.
     func removeAll() throws(KeychainError) -> (session: StoredSession?, customHeaders: [String: String]) {
         let loaded = (try? load()) ?? (session, customHeaders)
+        transcriptWriterAuthority.beginMutation()
+        defer { transcriptWriterAuthority.endMutation() }
         try vault.removeAll(for: connectionID)
+        transcriptWriterAuthority.retire()
+        transcriptWriterAuthority.didWrite()
         session = nil
         sessionInitialTokens = nil
         sessionInstanceID = nil
@@ -390,6 +425,7 @@ actor ConnectionCredentials: TokenProvider {
 
     @discardableResult
     private func clearSession() -> KeychainError? {
+        transcriptWriterAuthority.retire()
         session = nil
         sessionInitialTokens = nil
         sessionInstanceID = nil
@@ -398,7 +434,9 @@ actor ConnectionCredentials: TokenProvider {
         generation += 1
         sessionOperation = 0
         needsWrite = true
-        return writeIfNeeded()
+        let error = writeIfNeeded()
+        if error != nil { transcriptWriterAuthority.failedClear() }
+        return error
     }
 
     private func readIfNeeded() throws(KeychainError) {
@@ -425,6 +463,7 @@ actor ConnectionCredentials: TokenProvider {
             try readIfNeeded()
             try vault.setCredentials(
                 session: session, customHeaders: customHeaders, sessionInstanceID: sessionInstanceID, for: connectionID)
+            transcriptWriterAuthority.didWrite()
             persistedSessionInstanceID = sessionInstanceID
             needsWrite = false
             return nil

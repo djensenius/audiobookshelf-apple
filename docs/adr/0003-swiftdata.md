@@ -567,15 +567,18 @@ Model notes:
   staged file is never replaced). `DownloadStore.completePart(partID:attemptID:
   finalBytes:now:publishing:)` publishes it in the part's completion write, only
   while the part exists, hasn't completed and still records that attempt, on the
-  same executor as deletions and hand-offs, so a stale transfer can't overwrite a
-  newer one and a deleted or replaced download (#826) gets no file. Activation
+  same executor as deletions, hand-offs and a launch's new attempt
+  (`DownloadStore.startPart`), so a stale transfer can't overwrite a newer one, even
+  one whose file was checked before the new attempt was saved, and a deleted or
+  replaced download (#826) gets no file. The delegate keeps no attempt of its own. Activation
   publishes a running part's file staged under its current attempt, so ownership
   (account, item and part through the part's record, and its current transfer) is
   verified before staged bytes are used. Any other staged file (a stale, legacy,
   rejected or deleted download's, or one whose publication failed) stays there and
   is never deleted, not even by the janitor; its part downloads again. Offering
-  such files back to the listener, or reclaiming them, is #846. Requests authenticate with an `Authorization` header added when the task
-  is created or resumed (never `?token=`), so only token-free paths are stored.
+  such files back to the listener, or reclaiming them, is #846. Requests
+  authenticate with an `Authorization` header added when the task is created or
+  resumed (never `?token=`), so only token-free paths are stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived
   original and current requests, including the `Authorization` header and custom
   headers such as `CF-Access-Client-Secret`, so storing it in the shared store
@@ -784,7 +787,8 @@ Model notes:
   store (also when finishing an interrupted move): the fresh store refers to none
   of the downloaded files, so while it exists (or can't be checked) the orphan
   sweep from #73 (P4-02) and the download engine's resume-data sweep both skip
-  entirely, keeping every file. The listener is to decide whether to keep or
+  entirely, keeping every file; the engine's skipped sweep stays pending, so its
+  next activation sweeps once the marker is gone. The listener is to decide whether to keep or
   delete them (#835; the prompt is #846). `DataStack.resolveDownloadsDecision()`
   removes it. The server still holds synced progress.
 
