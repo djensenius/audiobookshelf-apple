@@ -108,8 +108,8 @@ public struct AuthorCountUpdate: Sendable, Hashable, Decodable {
     }
 }
 
-/// An RSS feed was opened or closed. The server sends both to every user, with the feed as
-/// `Feed.toOldJSONMinified`.
+/// An RSS feed was opened or closed. Servers can restrict delivery by library access.
+/// The feed is `Feed.toOldJSONMinified`.
 public enum RssFeedChange: Sendable, Hashable {
     case opened(RssFeed)
     case closed(RssFeed)
