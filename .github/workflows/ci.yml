@@ -117,5 +117,25 @@ jobs:
       - name: Check privacy manifests against built app binaries
         run: mise run privacy:check .build/DerivedData/Build/Products/Debug-iphonesimulator/Audiobookshelf.app
 
+      # The result bundle goes to a fixed path, so a failure can be reported below (#856). Local
+      # runs of test:app still use derived data's Logs/Test.
       - name: Test app on macOS
-        run: mise run test:app
+        id: test-app
+        run: |
+          rm -rf .build/test-app
+          mise run test:app -- -resultBundlePath .build/test-app/Tests.xcresult
+
+      # The job log shows only that a test failed, not its issues: print them to the log and the
+      # step summary, and keep the result bundle (if at most 100 MB) and its tests' JSON.
+      - name: Report the failed app tests
+        if: failure() && steps.test-app.outcome == 'failure'
+        run: python3 scripts/test-app-failures.py .build/test-app/Tests.xcresult .build/test-app-results
+
+      - name: Upload the app test results
+        if: failure() && steps.test-app.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-app-attempt-${{ github.run_attempt }}
+          path: .build/test-app-results/
+          retention-days: 7
+          if-no-files-found: ignore
