@@ -219,7 +219,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("    needs: gate\n", job)
                 self.assertIn("    if: needs.gate.outputs.run == 'true'\n", job)
                 self.assertIn("    runs-on: xcode-27\n", job)
-                self.assertIn("    timeout-minutes: 115\n", job)
+                self.assertIn("    timeout-minutes: {}\n".format(115 if name == "iphone" else 85), job)
                 self.assertNotIn("continue-on-error:", job)
                 self.assertIn("scripts/with-runner-diagnostics.sh scripts/ui-test-ci.sh", job)
                 self.assertIn("if: always() && env.IOS_SIMULATOR_ID != ''", job)
@@ -234,22 +234,11 @@ class WorkflowTests(unittest.TestCase):
         build = self.step(ipad, "Build iPad UI tests")
         self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB", ipad)
         self.assertLess(ipad.index("Build iPad UI tests"), ipad.index("UI tests on the iPad simulator (regular width)"))
-        with tempfile.TemporaryDirectory(prefix="ui-ipad-build.") as directory:
-            root = Path(directory)
-            tool = root / "xcodebuild"
-            tool.write_text(f"#!{sys.executable}\n" + FAKE_XCODEBUILD)
-            tool.chmod(0o700)
-            env = dict(os.environ, CASE_ROOT=str(root), PATH=str(root) + os.pathsep + os.environ["PATH"],
-                       IOS_SIMULATOR_ID="IPAD-UDID")
-            result = subprocess.run(["/bin/bash", "-e", "-c", self.script(build)], env=env,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(json.loads((root / "xcodebuild.jsonl").read_text()), [
-                "build-for-testing", "-project", "Audiobookshelf.xcodeproj", "-scheme", "Audiobookshelf",
-                "-destination", "platform=iOS Simulator,id=IPAD-UDID",
-                "-derivedDataPath", ".build/DerivedData", "-only-testing:AudiobookshelfUITests",
-                "CODE_SIGNING_ALLOWED=NO",
-            ])
+        # The build goes through test:ui (checked in TestUITaskTests), so no argument list is duplicated.
+        self.assertIn("          ABS_UI_PLATFORM: ios\n", build)
+        self.assertIn("          ABS_UI_ACTION: build-for-testing\n", build)
+        self.assertIn("        run: scripts/with-runner-diagnostics.sh mise run test:ui\n", build)
+        self.assertNotIn("xcodebuild", build)
         step = self.step(ipad, "UI tests on the iPad simulator (regular width)")
         self.assertIn("timeout-minutes: 35", step)
         self.assertIn("ABS_UI_ACTION: test-without-building", step)
@@ -700,7 +689,20 @@ class TestUITaskTests(unittest.TestCase):
         self.env["ABS_UI_ACTION"] = "build"
         calls, result = self.run_task(expected=1)
         self.assertEqual(calls, [])
-        self.assertIn("ABS_UI_ACTION must be test or test-without-building", result.stderr)
+        self.assertIn("ABS_UI_ACTION must be test, test-without-building or build-for-testing", result.stderr)
+
+    def test_abs_ui_action_builds_for_testing_with_the_test_arguments(self):
+        """CI's iPad job builds with this, then tests without building with the same arguments."""
+        self.env["IOS_SIMULATOR_ID"] = "IPAD-UDID"
+        self.env["ABS_UI_ACTION"] = "build-for-testing"
+        built, _ = self.run_task()
+        self.env["ABS_UI_ACTION"] = "test-without-building"
+        tested, _ = self.run_task()
+        self.assertEqual(built, [["build-for-testing", "-project", "Audiobookshelf.xcodeproj", "-scheme",
+                                  "Audiobookshelf", "-derivedDataPath", ".build/DerivedData",
+                                  "-only-testing:AudiobookshelfUITests",
+                                  "-destination", "platform=iOS Simulator,id=IPAD-UDID", "CODE_SIGNING_ALLOWED=NO"]])
+        self.assertEqual(built[0][1:], tested[0][1:])
 
 
 if __name__ == "__main__":

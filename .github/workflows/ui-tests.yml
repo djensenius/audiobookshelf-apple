@@ -100,9 +100,10 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
-      # The runner's instances share one CoreSimulator device set, so the job makes its own iPhone
-      # Duo (simctl picks the newest runtime for it) and deletes it below. Not abs-ci-<run>-*:
-      # ci.yml's build-and-test deletes its own run's, and the name keeps the two apart.
+      # Each device job runs on its own runner. The job makes its own iPhone Duo (simctl picks the
+      # newest runtime for it) rather than relying on one the image provides, and deletes it below.
+      # Not abs-ci-<run>-*: ci.yml's build-and-test deletes its own run's, and the name keeps the
+      # two apart.
       # Boot it before the tests: the first launch on a cold simulator can outlast XCTest's launch
       # timeout. The UDID is saved first, so the cleanup step deletes it even if the boot fails.
       - name: Create an iPhone Duo simulator
@@ -164,7 +165,10 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: xcode-27
-    timeout-minutes: 115
+    # About 10 minutes of setup and cleanup, up to 40 for the cold build (the bound ci.yml allows
+    # a cold build-for-testing under load, BUILD_TIMEOUT in scripts/test-kit-ios.py) and the test
+    # step's own 35 (#710).
+    timeout-minutes: 85
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       MISE_TASK_RUN_AUTO_INSTALL: "false"
@@ -193,11 +197,13 @@ jobs:
 
       # Build on this runner rather than transferring derived data from the iPhone job. The
       # existing 35-minute test-step limit still applies to testing, not to the new cold build.
+      # test:ui supplies the arguments, so the build matches the test step's; the wrapper logs
+      # runner resources even if the build is cancelled.
       - name: Build iPad UI tests
-        run: |
-          xcodebuild build-for-testing -project Audiobookshelf.xcodeproj -scheme Audiobookshelf \
-            -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
-            -derivedDataPath .build/DerivedData -only-testing:AudiobookshelfUITests CODE_SIGNING_ALLOWED=NO
+        env:
+          ABS_UI_PLATFORM: ios
+          ABS_UI_ACTION: build-for-testing
+        run: scripts/with-runner-diagnostics.sh mise run test:ui
 
       # The Duo is compact, so it cannot cover the sidebar fallback (#693), or the iPad's
       # portrait toolbar (#705). Keep both selected tests and the existing retry policy.

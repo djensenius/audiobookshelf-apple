@@ -61,8 +61,9 @@ launch can time out), runs `scripts/ui-test-ci.sh` (below) on it with `ABS_UI_PL
 and `IOS_SIMULATOR_ID`, and always deletes it.
 
 The iPad job creates a regular-width iPad simulator (`abs-ui-ipad-<run>-<attempt>`, an iPad Pro
-13-inch (M5), also always deleted), builds for testing on its own runner, then runs the same
-script with `ABS_UI_ACTION=test-without-building` for two tests:
+13-inch (M5), also always deleted), builds for testing on its own runner (`mise run test:ui`
+with `ABS_UI_ACTION=build-for-testing`, wrapped in `scripts/with-runner-diagnostics.sh`), then
+runs the same script with `ABS_UI_ACTION=test-without-building` for two tests:
 `MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the Duo is compact, so it never
 reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes; and
 `PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext` (below), which the Duo
@@ -108,7 +109,9 @@ skipped or is an expected failure isn't. Anything else (a build error, a crash o
 an `xcodebuild` stopped by a signal, tests without a result, more than three failures, results
 the script can't read) fails the step with the first run's exit status, without another run.
 
-Each device job retains the 115-minute whole-job limit. A flaky test costs its retry in the
+The iPhone job retains the 115-minute whole-job limit. The iPad job allows 85: about 10 for
+setup and cleanup, up to 40 for its cold build (the bound CI's *Lint, build, and test* allows a
+cold build-for-testing under load) and its test step's 35. A flaky test costs its retry in the
 runner; a hang adds 10 minutes and about 3 more to restart the runner, list the tests and run it
 again. A job that runs out of time fails or is cancelled rather than passing.
 
