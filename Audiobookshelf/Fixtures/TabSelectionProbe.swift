@@ -53,7 +53,8 @@
                     }
                     .padding(4)
                     .background(.regularMaterial)
-                    // Keep the controls clear of the Duo's status area and the home indicator.
+                    // Bottom-aligned to avoid the Duo's status area; the padding clears the home indicator.
+                    // It covers the compact tab bar, so probe tests switch tabs with these controls.
                     .padding(.bottom, 36)
                 }
         }
