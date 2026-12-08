@@ -1178,6 +1178,51 @@ class AppTestFailureTests(unittest.TestCase):
         self.assertIn(f"\n… and {100 - shown} more failed tests; see tests.json in the artifact.\n", markdown)
         self.assertEqual(self.summary.read_text().count("## App test failures"), 2)
 
+    def test_oversized_tests_json_is_replaced_by_valid_truncated_json(self):
+        self.module.MAX_JSON_BYTES = 6000
+        self.module.MAX_BUNDLE_BYTES = 10  # So the artifact has only the JSON and failures.md.
+        many = [case(f"test{index}()", "Failed", [{"nodeType": "Failure Message", "name": "z" * 1000}])
+                for index in range(20)]
+        tree = self.unit_tests(suite("Tests", *many))
+        markdown = self.run_report(tree)
+        written = (self.out / "tests.json").read_text()
+        self.assertLessEqual(len(written.encode()), self.module.MAX_JSON_BYTES)
+        data = json.loads(written)
+        self.assertIs(data["truncated"], True)
+        self.assertEqual(data["originalBytes"], len(json.dumps(tree).encode()))
+        kept = data["failedTests"]
+        self.assertGreater(len(kept), 0)
+        self.assertLess(len(kept), 20)
+        self.assertEqual(data["omitted"], 20 - len(kept))
+        self.assertEqual(kept[0], {"test": "AudiobookshelfTests/Tests/test0()", "issues": ["z" * 1000],
+                                   "omittedIssues": 0})
+        self.assertIn(f"tests.json (0 MB) is over 0 MB, so the artifact's copy is truncated: it keeps "
+                      f"{len(kept)} of its 20 failedTests.\n", markdown)
+        self.assertIn("truncated", (self.out / "failures.md").read_text())
+        self.assertFalse((self.out / "Tests.xcresult").exists())
+        # The whole artifact is bounded: the JSON budget, the build JSON (small here) and the report.
+        total = sum(path.stat().st_size for path in self.out.rglob("*") if path.is_file())
+        self.assertLessEqual(total, 2 * self.module.MAX_JSON_BYTES + self.module.MAX_REPORT + 1024)
+
+    def test_oversized_unreadable_or_build_json_is_replaced_by_valid_truncated_json(self):
+        self.module.MAX_JSON_BYTES = 1400
+        self.run_report("x" * 1500)
+        data = json.loads((self.out / "tests.json").read_text())
+        self.assertEqual(data, {"truncated": True, "originalBytes": 1500, "unreadable": True})
+        self.out = self.root / "results-2"
+        build = {"errors": [{"issueType": "Error", "message": f"error {index} " + "e" * 100}
+                            for index in range(10)]}
+        markdown = self.run_report(self.unit_tests(), build)
+        self.assertIn("No test failed; the build reported 10 errors.\n", markdown)
+        data = json.loads((self.out / "build-results.json").read_text())
+        self.assertIs(data["truncated"], True)
+        self.assertEqual(data["originalBytes"], len(json.dumps(build).encode()))
+        self.assertEqual(data["errors"], build["errors"][:len(data["errors"])])
+        self.assertGreater(len(data["errors"]), 0)
+        self.assertLessEqual(len((self.out / "build-results.json").read_bytes()), self.module.MAX_JSON_BYTES)
+        self.assertEqual(data["omitted"], 10 - len(data["errors"]))
+        self.assertIn("build-results.json (0 MB) is over 0 MB, so the artifact's copy is truncated", markdown)
+
     def test_a_bundle_over_the_limit_isnt_uploaded_but_its_tests_are(self):
         self.module.MAX_BUNDLE_BYTES = 10
         markdown = self.run_report(self.swift_testing_failure())

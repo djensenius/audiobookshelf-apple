@@ -10,9 +10,11 @@ and $GITHUB_STEP_SUMMARY. If no test failed, the build's errors (`xcresulttool g
 build-results`, into OUT/build-results.json) are reported instead. The report is capped at
 MAX_ISSUES issues per test and MAX_REPORT characters, well under the summary's 1 MiB; the JSON
 has the rest. The log copy is wrapped in ::stop-commands:: so failure text can't run workflow
-commands. BUNDLE moves into OUT only if it's at most MAX_BUNDLE_BYTES, so the uploaded artifact
-stays bounded. It exits 0 even if it can't read BUNDLE (it warns instead), because the step
-that ran the tests has already failed. A job that times out runs no report.
+commands. BUNDLE moves into OUT only if it's at most MAX_BUNDLE_BYTES, and a JSON file over
+MAX_JSON_BYTES is replaced by a valid, truncated one (`"truncated": true`, with the failed tests
+or build errors that fit), so the uploaded artifact stays bounded. It exits 0 even if it can't
+read BUNDLE (it warns instead), because the step that ran the tests has already failed. A job
+that times out runs no report.
 """
 
 import json
@@ -25,7 +27,10 @@ import subprocess
 import sys
 
 
-MAX_BUNDLE_BYTES = 100 * 1024 * 1024
+MIB = 1024 * 1024
+# The artifact holds at most the bundle, tests.json, build-results.json and failures.md.
+MAX_BUNDLE_BYTES = 100 * MIB
+MAX_JSON_BYTES = 10 * MIB
 MAX_ISSUES = 5
 MAX_MESSAGE = 4000
 MAX_REPORT = 64 * 1024
@@ -151,34 +156,69 @@ def report_to(text):
             out.write(text)
 
 
-def report_tests(bundle, out):
+def write_json(path, raw, key, entries, notes):
+    """Writes `raw` to `path`, or, if it's over MAX_JSON_BYTES, a valid JSON object marked
+    "truncated" with as many of `entries` (None if `raw` couldn't be read) as fit, and a note."""
+    original = len(raw.encode())
+    if original <= MAX_JSON_BYTES:
+        path.write_text(raw)
+        return
+    kept, used = [], 1024
+    for entry in entries or []:
+        entry_bytes = len(json.dumps(entry).encode()) + 2
+        if used + entry_bytes > MAX_JSON_BYTES:
+            break
+        kept.append(entry)
+        used += entry_bytes
+    data = {"truncated": True, "originalBytes": original}
+    if entries is None:
+        data["unreadable"] = True
+        kept_text = "none of its content, as it couldn't be read"
+    else:
+        data[key] = kept
+        data["omitted"] = len(entries) - len(kept)
+        kept_text = f"{len(kept)} of its {len(entries)} {key}"
+    path.write_text(json.dumps(data))
+    notes.append(f"\n{path.name} ({original // MIB} MB) is over {MAX_JSON_BYTES // MIB} MB, so the "
+                 f"artifact's copy is truncated: it keeps {kept_text}.\n")
+
+
+def report_tests(bundle, out, notes):
     """(whether `bundle`'s tests could be read, the report of its failed tests or None)."""
     result = xcresulttool("test-results", "tests", "--path", str(bundle), "--compact")
     if result.returncode != 0:
         warn(f"xcresulttool couldn't read {bundle}'s tests: {result.stderr.strip()}")
         return False, None
-    (out / "tests.json").write_text(result.stdout)
+    found = None
     try:
         found = failures(json.loads(result.stdout))
     except (ValueError, AttributeError, TypeError) as error:
         warn(f"Couldn't read {bundle}'s tests: {error}")
+    entries = None if found is None else [
+        {"test": identifier, "issues": [truncated(issue) for issue in issues[:MAX_ISSUES]],
+         "omittedIssues": max(0, len(issues) - MAX_ISSUES)}
+        for identifier, issues in found]
+    write_json(out / "tests.json", result.stdout, "failedTests", entries, notes)
+    if found is None:
         return False, None
     return True, markdown(found) if found else None
 
 
-def report_build(bundle, out):
+def report_build(bundle, out, notes):
     """The report for `bundle`'s build errors, or None if it records none or can't be read."""
     result = xcresulttool("build-results", "--path", str(bundle), "--compact")
     if result.returncode != 0:
         warn(f"xcresulttool couldn't read {bundle}'s build results: {result.stderr.strip()}")
         return None
-    (out / "build-results.json").write_text(result.stdout)
+    errors = None
     try:
         errors = json.loads(result.stdout).get("errors") or []
-        return build_errors(errors) if errors else None
+        entries = [{**error, "message": truncated(str(error.get("message", "")))} for error in errors]
     except (ValueError, AttributeError, TypeError) as error:
         warn(f"Couldn't read {bundle}'s build results: {error}")
-        return None
+        entries = None
+    write_json(out / "build-results.json", result.stdout, "errors", entries, notes)
+    return build_errors(errors) if errors and entries is not None else None
 
 
 def main(args):
@@ -191,8 +231,9 @@ def main(args):
         report_to(f"{TITLE}\n\nNo result bundle at {code(str(bundle))}: test:app stopped before xcodebuild "
                   "ran; see its log.\n")
         return 0
-    read, text = report_tests(bundle, out)
-    text = text or report_build(bundle, out)
+    notes = []
+    read, text = report_tests(bundle, out, notes)
+    text = text or report_build(bundle, out, notes)
     if text is None:
         text = markdown([]) if read else (f"{TITLE}\n\nCouldn't read the tests in {code(str(bundle))}; "
                                           "see the step's log.\n")
@@ -200,8 +241,9 @@ def main(args):
     if bytes_ <= MAX_BUNDLE_BYTES:
         shutil.move(str(bundle), str(out / bundle.name))
     else:
-        text += (f"\nThe result bundle ({bytes_ // (1024 * 1024)} MB) is over "
-                 f"{MAX_BUNDLE_BYTES // (1024 * 1024)} MB, so only its JSON is uploaded.\n")
+        notes.append(f"\nThe result bundle ({bytes_ // MIB} MB) is over {MAX_BUNDLE_BYTES // MIB} MB, so "
+                     "only its JSON is uploaded.\n")
+    text += "".join(notes)
     (out / "failures.md").write_text(text)
     report_to(text)
     return 0
