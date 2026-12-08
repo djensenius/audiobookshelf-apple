@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import select
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -428,20 +430,96 @@ done
 exit 66
 """)
         command.chmod(0o700)
+        descendant_command = binaries / "signal-descendant"
+        descendant_command.write_text(f"#!{sys.executable}\n" + r'''
+import os, select, signal, sys
+from pathlib import Path
+def received(signum, frame):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    marker = Path(os.environ["DESCENDANT_SIGNAL_FILE"])
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text("received")
+    temporary.replace(marker)
+    sys.exit(0)
+signal.signal(signal.SIGINT, received)
+signal.signal(signal.SIGTERM, received)
+Path(os.environ["DESCENDANT_READY_FILE"]).touch()
+select.select([int(os.environ["COMMAND_CONTROL_FD"])], [], [], 60)
+''')
+        descendant_command.chmod(0o700)
         signal_command = binaries / "signal-command"
-        signal_command.write_text("""#!/usr/bin/env bash
-trap 'printf terminated > "$SIGNAL_FILE"; exit 42' INT TERM
-printf '%s\\n' "$$" > "$COMMAND_PID_FILE"
-/bin/sleep 60 &
-printf '%s\\n' "$!" > "$DESCENDANT_PID_FILE"
-wait "$!"
-""")
+        signal_command.write_text(f"#!{sys.executable}\n" + r'''
+import os, select, signal, subprocess
+from pathlib import Path
+
+stopped = False
+def stop(signum, frame):
+    global stopped
+    stopped = True
+    Path(os.environ["SIGNAL_FILE"]).write_text("terminated")
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+control = int(os.environ["COMMAND_CONTROL_FD"])
+pid = Path(os.environ["COMMAND_PID_FILE"])
+pid.with_suffix(".pid.actual").write_text(str(os.getpid()))
+temporary = pid.with_suffix(".pid.tmp")
+temporary.write_text("invalid\n" if os.environ["BAD_COMMAND_PID"] == "1" else f"{os.getpid()}\n")
+temporary.replace(pid)
+# The descendant also holds the independent control and ownership pipes. It can
+# stop on control EOF even if its command parent dies before reaping it.
+done = int(os.environ["FIXTURE_DONE_FD"])
+child = subprocess.Popen(
+    ["signal-descendant"],
+    pass_fds=(control, done),
+)
+while not Path(os.environ["DESCENDANT_READY_FILE"]).exists() and child.poll() is None:
+    if select.select([control], [], [], 0.01)[0]:
+        break
+descendant = Path(os.environ["DESCENDANT_PID_FILE"])
+temporary = descendant.with_suffix(".pid.tmp")
+temporary.write_text("")
+held = os.environ["HOLD_PID_PUBLICATION"] == "1"
+if held:
+    Path(os.environ["PUBLICATION_HELD_FILE"]).touch()
+while held and not Path(os.environ["PUBLICATION_RELEASE_FILE"]).exists() and not stopped:
+    if select.select([control], [], [], 0.01)[0]:
+        stopped = True
+if not held or (not stopped and Path(os.environ["PUBLICATION_RELEASE_FILE"]).exists()):
+    temporary.write_text(f"{child.pid}\n")
+    temporary.replace(descendant)
+while child.poll() is None:
+    if select.select([control], [], [], 0.01)[0]:
+        break
+try:
+    child.wait(timeout=5)
+except subprocess.TimeoutExpired:
+    child.kill()
+    child.wait(timeout=5)
+''')
         signal_command.chmod(0o700)
         sleeper = binaries / "sleep"
-        sleeper.write_text("""#!/usr/bin/env bash
-printf '%s\\n' "$$" > "$SLEEP_PID_FILE"
-exec /bin/sleep "$@"
-""")
+        sleeper.write_text(f"#!{sys.executable}\n" + r'''
+import os, select, signal, sys
+from pathlib import Path
+pid = Path(os.environ["SLEEP_PID_FILE"])
+starts = os.environ.get("SAMPLER_STARTS_FILE")
+if starts:
+    with open(starts, "a") as out:
+        out.write("start\n")
+    # A broken EOF fixture must not make the real monitor loop without bound.
+    if len(Path(starts).read_text().splitlines()) >= 2:
+        sys.exit(1)
+temporary = pid.with_suffix(".pid.tmp")
+temporary.write_text(f"{os.getpid()}\n")
+temporary.replace(pid)
+if "SAMPLER_CONTROL_FD" not in os.environ:
+    os.execv("/bin/sleep", ["/bin/sleep", *sys.argv[1:]])
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
+if select.select([int(os.environ["SAMPLER_CONTROL_FD"])], [], [], 60)[0]:
+    # The real monitor stops on a failed sleep; success would start another.
+    sys.exit(1)
+''')
         sleeper.chmod(0o700)
         self.sleep_pid_file = self.root / "sleep.pid"
         self.command_pid_file = self.root / "command.pid"
@@ -450,6 +528,10 @@ exec /bin/sleep "$@"
                         DIAGNOSTICS_LOG=str(self.root / "collectors.log"), FAIL_COLLECTOR="memory_pressure",
                         SLEEP_PID_FILE=str(self.sleep_pid_file), COMMAND_PID_FILE=str(self.command_pid_file),
                         DESCENDANT_PID_FILE=str(self.descendant_pid_file),
+                        DESCENDANT_READY_FILE=str(self.root / "descendant-ready"),
+                        DESCENDANT_SIGNAL_FILE=str(self.root / "descendant-signal"),
+                        PUBLICATION_HELD_FILE=str(self.root / "publication-held"),
+                        PUBLICATION_RELEASE_FILE=str(self.root / "publication-release"),
                         SIGNAL_FILE=str(self.root / "signal"))
 
     def test_a_failed_collector_doesnt_replace_the_wrapped_command_status(self):
@@ -458,11 +540,26 @@ exec /bin/sleep "$@"
             with self.subTest(status=status):
                 (self.root / "collectors.log").unlink(missing_ok=True)
                 self.sleep_pid_file.unlink(missing_ok=True)
+                read_fd, write_fd = os.pipe()
+                done_fd, done_writer = os.pipe()
+                self.fixture_controls = [write_fd]
                 try:
-                    result = subprocess.run([str(script), "test-command"], env=dict(self.env, COMMAND_STATUS=str(status)),
-                                            capture_output=True, text=True, timeout=5)
-                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                    self.assertIn("memory_pressure exited with status 7", result.stdout)
+                    process = subprocess.Popen(
+                        [str(script), "test-command"],
+                        env=dict(self.env, COMMAND_STATUS=str(status), SAMPLER_CONTROL_FD=str(read_fd)),
+                        pass_fds=(read_fd, done_writer), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                except BaseException:
+                    self.stop_fixture_controls()
+                    os.close(done_fd)
+                    raise
+                finally:
+                    os.close(read_fd)
+                    os.close(done_writer)
+                try:
+                    stdout, stderr = process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, status, stdout + stderr)
+                    self.assertIn("memory_pressure exited with status 7", stdout)
                     collectors = (self.root / "collectors.log").read_text().splitlines()
                     self.assertIn("vm_stat", collectors)
                     self.assertIn("df", collectors)
@@ -470,61 +567,218 @@ exec /bin/sleep "$@"
                     with self.assertRaises(ProcessLookupError):
                         os.kill(sleeper_pid, 0)
                 finally:
-                    if self.sleep_pid_file.exists():
-                        try:
-                            sleeper_pid = int(self.sleep_pid_file.read_text())
-                            os.kill(sleeper_pid, 0)
-                        except ProcessLookupError:
-                            pass
-                        else:
-                            os.kill(sleeper_pid, 15)
+                    original = sys.exc_info()[1]
+                    try:
+                        self.cleanup_signal_fixture(process, self.root / "publication-release", done_fd)
+                    except BaseException as cleanup_error:
+                        if original is not None:
+                            raise cleanup_error from original
+                        raise
 
     def test_signals_are_forwarded_to_the_command_and_the_monitor_is_reaped(self):
-        script = ROOT / "scripts/with-runner-diagnostics.sh"
         for interrupt, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
             with self.subTest(signal=interrupt):
-                (self.root / "signal").unlink(missing_ok=True)
-                self.command_pid_file.unlink(missing_ok=True)
-                self.sleep_pid_file.unlink(missing_ok=True)
-                self.descendant_pid_file.unlink(missing_ok=True)
-                process = subprocess.Popen([str(script), "signal-command"], env=self.env, stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, text=True)
-                try:
+                self.exercise_signal(interrupt, status)
+
+    def test_incomplete_pid_is_not_published(self):
+        self.exercise_signal(signal.SIGTERM, 143, hold_publication=True)
+
+    def test_cleanup_when_publication_does_not_finish(self):
+        with self.assertRaisesRegex(AssertionError, "controlled failure"):
+            self.exercise_signal(signal.SIGTERM, 143, hold_publication=True, fail_while_held=True)
+        command_pid = int(self.command_pid_file.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(command_pid, 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(self.sleep_pid_file.read_text()), 0)
+
+    def test_cleanup_after_invalid_pid(self):
+        with self.assertRaises(ValueError):
+            self.exercise_signal(signal.SIGTERM, 143, bad_command_pid=True)
+        command_pid = int(self.command_pid_file.with_suffix(".pid.actual").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(command_pid, 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(self.sleep_pid_file.read_text()), 0)
+
+    def test_cleanup_when_wrapper_exits_or_hangs_with_open_pipes(self):
+        wrapper = self.root / "exiting-wrapper"
+        source = (ROOT / "scripts/with-runner-diagnostics.sh").read_text()
+        source = source.replace(
+            "monitor_pid=$!\n", 'monitor_pid=$!\nprintf "%s\\n" "$monitor_pid" > "$MONITOR_PID_FILE.tmp"\n'
+            'mv "$MONITOR_PID_FILE.tmp" "$MONITOR_PID_FILE"\n', 1,
+        )
+        source = source.split('if wait "$command_pid"; then\n', 1)[0]
+        wrapper.write_text(source + """
+trap - EXIT
+trap '' TERM
+while [[ ! -f "$STUB_EXIT_FILE" ]]; do /bin/sleep 0.01; done
+exit 0
+""")
+        wrapper.chmod(0o700)
+        starts = self.root / "sampler-starts"
+        monitor = self.root / "monitor.pid"
+        self.env.update(SAMPLER_STARTS_FILE=str(starts), MONITOR_PID_FILE=str(monitor))
+        for mode in ("exit", "hang"):
+            with self.subTest(mode=mode):
+                starts.unlink(missing_ok=True)
+                monitor.unlink(missing_ok=True)
+                with self.assertRaisesRegex(AssertionError, f"controlled failure after wrapper {mode}"):
+                    self.exercise_signal(signal.SIGTERM, 143, wrapper=wrapper, wrapper_mode=mode)
+                self.assertEqual(starts.read_text().splitlines(), ["start"], "monitor restarted the sampler")
+                for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file, monitor):
+                    pid = int(pid_file.read_text())
                     deadline = time.monotonic() + 5
-                    while not (self.command_pid_file.exists() and self.sleep_pid_file.exists()
-                               and self.descendant_pid_file.exists()):
-                        if process.poll() is not None or time.monotonic() >= deadline:
-                            self.fail("command or sampler did not start")
-                        time.sleep(0.01)
-                    command_pid = int(self.command_pid_file.read_text())
-                    self.assertEqual(os.getpgid(command_pid), command_pid)
-                    descendant_pid = int(self.descendant_pid_file.read_text())
-                    self.assertEqual(os.getpgid(descendant_pid), command_pid)
-                    process.send_signal(interrupt)
-                    stdout, stderr = process.communicate(timeout=5)
-                    self.assertEqual(process.returncode, status, stdout + stderr)
-                    self.assertEqual((self.root / "signal").read_text(), "terminated")
-                    for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
-                        pid = int(pid_file.read_text())
-                        with self.assertRaises(ProcessLookupError):
-                            os.kill(pid, 0)
-                finally:
-                    for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
-                        if pid_file.exists():
-                            pid = int(pid_file.read_text())
-                            try:
-                                os.kill(pid, 0)
-                            except ProcessLookupError:
-                                pass
-                            else:
-                                os.kill(pid, signal.SIGTERM)
-                    if process.poll() is None:
-                        process.send_signal(signal.SIGTERM)
+                    while True:
                         try:
-                            process.communicate(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.communicate()
+                            os.kill(pid, 0)
+                        except ProcessLookupError:
+                            break
+                        if time.monotonic() >= deadline:
+                            self.fail(f"fixture process {pid} survived cleanup")
+                        time.sleep(0.01)
+
+    def test_leader_only_signal_does_not_pass_descendant_assertion(self):
+        source = (ROOT / "scripts/with-runner-diagnostics.sh").read_text()
+        original = 'kill -s "$signal" -- "-$command_pid"'
+        self.assertIn(original, source)
+        wrapper = self.root / "leader-only-wrapper"
+        wrapper.write_text(source.replace(original, 'kill -s "$signal" -- "$command_pid"', 1))
+        wrapper.chmod(0o700)
+        with self.assertRaisesRegex(AssertionError, "descendant did not receive"):
+            self.exercise_signal(signal.SIGTERM, 143, wrapper=wrapper)
+        self.assertEqual((self.root / "signal").read_text(), "terminated")
+        self.assertFalse((self.root / "descendant-signal").exists())
+        for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 0)
+
+    def test_cleanup_failure_reports_original_failure(self):
+        cleanup = self.cleanup_signal_fixture
+
+        def fail_after_cleanup(*args):
+            cleanup(*args)
+            raise RuntimeError("controlled cleanup failure")
+
+        with mock.patch.object(self, "cleanup_signal_fixture", side_effect=fail_after_cleanup):
+            with self.assertRaisesRegex(RuntimeError, "controlled cleanup failure") as error:
+                self.exercise_signal(signal.SIGTERM, 143, hold_publication=True, fail_while_held=True)
+        self.assertIsInstance(error.exception.__cause__, AssertionError)
+        self.assertIn("controlled failure", str(error.exception.__cause__))
+
+    def stop_fixture_controls(self):
+        for fd in self.fixture_controls:
+            os.close(fd)
+        self.fixture_controls = []
+
+    def cleanup_signal_fixture(self, process, release, done_fd):
+        # Closing these test-owned pipes broadcasts EOF even if a fixture's parent has
+        # died. The ownership pipe stays open until every fixture has exited; no PID
+        # read from a file is ever used to signal a process.
+        try:
+            release.touch()
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+            try:
+                process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.stop_fixture_controls()
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)
+            self.stop_fixture_controls()
+            if not select.select([done_fd], [], [], 5)[0] or os.read(done_fd, 1) != b"":
+                raise TimeoutError("fixture processes did not close their ownership pipe")
+        finally:
+            try:
+                self.stop_fixture_controls()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+            finally:
+                os.close(done_fd)
+                for stream in (process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+
+    def exercise_signal(
+        self, interrupt, status, *, hold_publication=False, fail_while_held=False, bad_command_pid=False,
+        wrapper=None, wrapper_mode=None
+    ):
+        script = ROOT / "scripts/with-runner-diagnostics.sh"
+        held = self.root / "publication-held"
+        release = self.root / "publication-release"
+        for path in (self.root / "signal", self.root / "descendant-ready", self.root / "descendant-signal",
+                     self.command_pid_file, self.sleep_pid_file,
+                     self.descendant_pid_file, held, release, self.root / "stub-exit"):
+            path.unlink(missing_ok=True)
+        reads, self.fixture_controls = zip(*(os.pipe() for _ in range(2)))
+        self.fixture_controls = list(self.fixture_controls)
+        done_fd, done_writer = os.pipe()
+        env = dict(self.env, HOLD_PID_PUBLICATION="1" if hold_publication else "0",
+                   BAD_COMMAND_PID="1" if bad_command_pid else "0",
+                   COMMAND_CONTROL_FD=str(reads[0]), SAMPLER_CONTROL_FD=str(reads[1]),
+                   FIXTURE_DONE_FD=str(done_writer),
+                   STUB_EXIT_FILE=str(self.root / "stub-exit"))
+        try:
+            process = subprocess.Popen([str(wrapper or script), "signal-command"], env=env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True, pass_fds=(*reads, done_writer))
+        except BaseException:
+            self.stop_fixture_controls()
+            os.close(done_fd)
+            raise
+        finally:
+            for fd in reads:
+                os.close(fd)
+            os.close(done_writer)
+        try:
+            deadline = time.monotonic() + 5
+            if hold_publication:
+                while not (held.exists() and self.command_pid_file.exists() and self.sleep_pid_file.exists()):
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        self.fail("command or sampler did not start")
+                    time.sleep(0.01)
+                self.assertEqual(self.descendant_pid_file.with_suffix(".pid.tmp").read_text(), "")
+                self.assertFalse(self.descendant_pid_file.exists())
+                if fail_while_held:
+                    self.fail("controlled failure")
+                release.touch()
+            while not (self.command_pid_file.exists() and self.sleep_pid_file.exists()
+                       and self.descendant_pid_file.exists()):
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    self.fail("command or sampler did not start")
+                time.sleep(0.01)
+            command_pid = int(self.command_pid_file.read_text())
+            self.assertEqual(os.getpgid(command_pid), command_pid)
+            descendant_pid = int(self.descendant_pid_file.read_text())
+            self.assertEqual(os.getpgid(descendant_pid), command_pid)
+            if wrapper_mode:
+                if wrapper_mode == "exit":
+                    (self.root / "stub-exit").touch()
+                    process.wait(timeout=5)
+                self.fail(f"controlled failure after wrapper {wrapper_mode}")
+            process.send_signal(interrupt)
+            deadline = time.monotonic() + 2
+            while not (self.root / "descendant-signal").exists():
+                if time.monotonic() >= deadline:
+                    self.fail("descendant did not receive the forwarded signal")
+                time.sleep(0.01)
+            self.assertEqual((self.root / "descendant-signal").read_text(), "received")
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, status, stdout + stderr)
+            self.assertEqual((self.root / "signal").read_text(), "terminated")
+            for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
+                pid = int(pid_file.read_text())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+        finally:
+            original = sys.exc_info()[1]
+            try:
+                self.cleanup_signal_fixture(process, release, done_fd)
+            except BaseException as cleanup_error:
+                if original is not None:
+                    raise cleanup_error from original
+                raise
 
 
 class TestUITaskTests(unittest.TestCase):
