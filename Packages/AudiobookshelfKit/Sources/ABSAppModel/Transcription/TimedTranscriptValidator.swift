@@ -202,6 +202,7 @@ struct TranscriptValidationState {
         }
         let end = range.end
         // A rounded operand or derived endpoint cannot prove exact ordering; fail closed.
+        // `end` is start + duration, so rounding in either operand marks it as rounded too.
         guard end.isNumeric, end.epoch == 0, !end.hasBeenRounded else {
             throw TranscriptValidationError.invalidTimestamp
         }

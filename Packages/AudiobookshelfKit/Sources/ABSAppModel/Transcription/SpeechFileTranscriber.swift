@@ -59,7 +59,9 @@ public enum SpeechAssetStatus: Sendable, Equatable {
 /// The caller must independently guard publication against session/account changes.
 /// A final run ending just past the file is normalized to its end within 31.25 microseconds,
 /// a conservative ceiling informed by observation, not a guarantee of Speech's timing grid.
-/// Exact input frames and integral, representable rate are required; original ordering is validated.
+/// The end of file comes from the container-reported frame count, which some compressed
+/// formats only estimate; an integral, representable rate is required, and original ordering
+/// is validated.
 ///
 /// File size and decoded duration/frame count are preflight metadata bounds, not a guarantee
 /// about malformed files or Speech's internal allocation, buffering, or runtime. The adapter
