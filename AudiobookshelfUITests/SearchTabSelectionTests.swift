@@ -74,7 +74,11 @@ import XCTest
             app.buttons["tabProbe.restore"].press()
             assertSearchDetail(in: app, after: "Restoration")
             app.buttons["tabProbe.home"].press()
-            if app.windows.firstMatch.horizontalSizeClass == .compact {
+            let sizeClass = app.windows.firstMatch.horizontalSizeClass
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                XCTAssertEqual(sizeClass, .regular, "The iPad repair test requires a regular-width window")
+            }
+            if sizeClass == .compact {
                 app.buttons["tabProbe.normalize"].press()
             } else {
                 app.buttons["tabProbe.series"].press()

@@ -262,6 +262,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("-only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchNavigationTests", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testRegularToCompactRepair", step)
         upload = self.step(ipad, "Upload the iPad UI test results")
         self.assertIn("if: failure() && steps.ipad-ui-tests.outcome == 'failure'", upload)
         self.assertIn("name: ui-tests-ipad-attempt-${{ github.run_attempt }}", upload)
