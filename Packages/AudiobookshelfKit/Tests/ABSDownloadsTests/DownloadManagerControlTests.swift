@@ -1,6 +1,7 @@
 import ABSCore
 import Foundation
 import SwiftData
+import Synchronization
 import Testing
 
 @testable import ABSData
@@ -410,6 +411,50 @@ import Testing
         #expect(try await manager.cancel(recordID: record.id) == false)
     }
 
+    /// The last part completed while the cancel had the record paused, so its hand-off was
+    /// refused. The cancel can't delete a complete record, so it resumes it, and the engine
+    /// hands it over (#835).
+    @Test func aCancelFinalisesARecordThatCompletedWhileItWasPaused() async throws {
+        let fixture = try await ManagerFixture()
+        let manager = fixture.makeManager()
+        let record = try await enqueue(LibraryItemFixtures.book(), fixture, manager)
+        try await fixture.store.setState(.downloading, forRecord: record.id)
+        let refused = Mutex<LocalItemStore.HandOff?>(nil)
+        await fixture.engine.onStop { [store = fixture.store, localItems = fixture.localItems] partIDs in
+            for partID in partIDs { _ = try? await store.completePart(partID: partID, finalBytes: 1) }
+            let handOff = try? await localItems.handOff(recordID: record.id)
+            refused.withLock { $0 = handOff }
+        }
+
+        #expect(try await manager.cancel(recordID: record.id) == false)
+
+        #expect(refused.withLock { $0 } == .notReady)
+        #expect(try await fixture.store.record(id: record.id) == nil)
+        #expect(
+            try await fixture.localItems.item(
+                serverConnectionID: record.key.serverConnectionID,
+                libraryItemId: record.key.libraryItemId) != nil)
+    }
+
+    /// A record the listener paused stays paused when its cancel finds it complete: it waits for
+    /// their resume (#835).
+    @Test func aCancelKeepsAPausedCompleteRecordPaused() async throws {
+        let fixture = try await ManagerFixture()
+        let manager = fixture.makeManager()
+        let record = try await enqueue(LibraryItemFixtures.book(), fixture, manager)
+        try await fixture.store.setState(.paused, forRecord: record.id)
+        for part in record.parts { try await fixture.store.completePart(partID: part.id, finalBytes: 1) }
+
+        #expect(try await manager.cancel(recordID: record.id) == false)
+
+        #expect(try await fixture.store.record(id: record.id)?.state == .paused)
+        #expect(
+            try await fixture.localItems.item(
+                serverConnectionID: record.key.serverConnectionID,
+                libraryItemId: record.key.libraryItemId) == nil)
+        #expect(!(await fixture.engine.calls.contains(.resume(record.id))))
+    }
+
     /// The server renamed a file in case only. On a case-insensitive volume the replacement's
     /// `chapter.mp3` is the stored `Chapter.mp3`, so cancelling the replacement keeps it (on a
     /// case-sensitive one, the replacement's own file is kept too, for the sweep).
@@ -436,8 +481,8 @@ import Testing
         #expect(exists(renamed, fixture))
     }
 
-    /// Every part completed before the cancel: the engine is finalising the record, so it's
-    /// kept, and the download completes.
+    /// Every part completed before the cancel: the engine is finalising the record, so it isn't
+    /// deleted; the cancel resumes it, which hands it over (#835), and the download completes.
     @Test func cancelLeavesARecordTheEngineIsFinalising() async throws {
         let fixture = try await ManagerFixture()
         let manager = fixture.makeManager()
@@ -449,10 +494,9 @@ import Testing
         let events = await manager.events()
 
         #expect(try await manager.cancel(recordID: record.id) == false)
-        // Its state is put back, and reported.
-        let kept = try #require(try await fixture.store.record(id: record.id))
-        #expect(kept.state == record.state)
-        #expect(await events.next { _ in true } == .recordChanged(kept))
+        #expect(await fixture.engine.calls.contains(.resume(record.id)))
+        #expect(try await fixture.store.record(id: record.id) == nil)
+        // The engine's own finalise finds it handed over.
         try await fixture.engine.finishSettling()
 
         let next = await events.next {

@@ -157,6 +157,13 @@ actor FakeDownloadEngine: DownloadEngineControlling {
         resumed.append(recordID)
         if finaliseBeforeResume { try await store.deleteRecord(recordID) }
         let queued = try await store.setState(.queued, forRecord: recordID)
+        // Like the engine's, which hands a complete record over rather than starting it.
+        if queued, let record = try await store.record(id: recordID), record.isComplete {
+            if case .completed(let item, _) = try await localItems.handOff(recordID: recordID) {
+                updateContinuation.yield(.recordComplete(recordID: recordID, itemID: item.id))
+            }
+            return true
+        }
         // Like the engine's start, which creates the session first.
         _ = await ensureSession()
         return queued

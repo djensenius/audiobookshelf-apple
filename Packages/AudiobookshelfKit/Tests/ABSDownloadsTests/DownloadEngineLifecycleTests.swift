@@ -249,7 +249,9 @@ import Testing
 
     /// A task of the previous attempt that finishes while a launch prepares the next one
     /// leaves its file staged: it never reaches the destination, which the new transfer's
-    /// file fills (#835).
+    /// file fills (#835). The launch has recorded its attempt by then, so the engine refuses the
+    /// stale task when it reads the part's attempt to adopt it; the completion's own write
+    /// check is `DownloadStoreTests.onlyThePartsCurrentAttemptPublishes`.
     @Test func aPreviousAttemptsFileFinishingDuringALaunchStaysStaged() async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
         let partID = UUID()

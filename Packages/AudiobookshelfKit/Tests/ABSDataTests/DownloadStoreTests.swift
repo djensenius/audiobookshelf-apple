@@ -1,6 +1,7 @@
 import ABSCore
 import Foundation
 import SwiftData
+import Synchronization
 import Testing
 
 @testable import ABSData
@@ -320,6 +321,41 @@ import Testing
         #expect(try await store.part(id: unstarted.id)?.state == .queued)
         #expect(try await store.beginRunning(partID: part.id, expecting: [.running], attempt: .adopt(current)))
         #expect(try await store.part(id: part.id)?.attemptID == current)
+    }
+
+    /// A finished file is published only by its part's current attempt, checked in the same
+    /// write as the completion (#835, the race found on #859). Once attempt B is recorded,
+    /// attempt A's publication is refused without running; once A has published, B can't start.
+    @Test func onlyThePartsCurrentAttemptPublishes() async throws {
+        let (store, _) = try makeStore()
+        let replaced = Self.part()
+        let finished = Self.part(trackIndex: 2, filename: "b.mp3")
+        try await store.upsertRecord(Self.record(key: key, parts: [replaced, finished]), now: now)
+        let (a, b) = (UUID(), UUID())
+        let published = Mutex<[UUID]>([])
+        for part in [replaced, finished] {
+            try #require(try await store.beginRunning(partID: part.id, expecting: [.queued], attempt: .begin(a)))
+        }
+
+        try #require(try await store.beginRunning(partID: replaced.id, expecting: [.running], attempt: .begin(b)))
+        #expect(
+            try await store.completePart(partID: replaced.id, attemptID: a, finalBytes: 7) {
+                published.withLock { $0.append(a) }
+            } == false)
+        #expect(try await store.part(id: replaced.id)?.state == .running)
+        #expect(
+            try await store.completePart(partID: replaced.id, attemptID: b, finalBytes: 7) {
+                published.withLock { $0.append(b) }
+            })
+
+        #expect(
+            try await store.completePart(partID: finished.id, attemptID: a, finalBytes: 7) {
+                published.withLock { $0.append(a) }
+            })
+        #expect(
+            try await store.beginRunning(partID: finished.id, expecting: [.running, .queued], attempt: .begin(b))
+                == false)
+        #expect(published.withLock { $0 } == [b, a])
     }
 
     /// A record an earlier build wrote refuses transfer writes and, reset, downloads again from
