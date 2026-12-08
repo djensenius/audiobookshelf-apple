@@ -151,6 +151,10 @@ struct FixtureServerTests {
         #expect(page.total == 2)
         #expect(page.limit == 0)
         #expect(page.page == 1)
+        let endpoint = LibraryEndpoints.items(libraryID: SampleLibrary.libraryID, query: query)
+        let reply = FixtureServer.reply(method: "GET", path: endpoint.path, query: endpoint.query)
+        let raw = try #require(JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
+        #expect(raw["limit"] as? Int == 0)
     }
 
     @Test func authorBooksSortByTitleBeforePaging() async throws {
