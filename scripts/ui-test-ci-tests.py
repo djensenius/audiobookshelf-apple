@@ -174,6 +174,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertIsNotNone(match)
         return textwrap.dedent(match.group(1))
 
+    def step_timeout(self, step):
+        """The step's own timeout-minutes (not a nested key's), however its YAML is spaced."""
+        lines = [line for line in step.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        indent = len(lines[0]) - len(lines[0].lstrip())
+        values = [re.fullmatch(r"timeout-minutes:\s*(\d+)\s*(?:#.*)?", line[indent:].rstrip())
+                  for line in lines if len(line) - len(line.lstrip()) == indent]
+        values = [int(match.group(1)) for match in values if match]
+        self.assertEqual(len(values), 1, step)
+        return values[0]
+
+    def test_ipad_cold_build_step_is_bounded_to_40_minutes(self):
+        # 40 minutes matches ci.yml's cold build-for-testing bound and fits the iPad job's 85 (#710).
+        self.assertEqual(self.step_timeout(self.step(self.job("ipad"), "Build iPad UI tests")), 40)
+
     def test_gate_preserves_opt_in_and_nightly_decisions(self):
         self.assertIn("types: [opened, synchronize, reopened, labeled]", self.workflow)
         self.assertIn('cron: "0 7 * * *"', self.workflow)
