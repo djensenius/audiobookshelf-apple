@@ -1690,8 +1690,9 @@ private final class ReaderPage {
             ),
             (
                 "inaccessible",
-                "Object.defineProperty(s, 'cssRules', { configurable: true, get() { throw Error('blocked') } })",
-                "delete s.cssRules", .unsupported
+                // Pin the sheet wrapper so garbage collection cannot drop the override (#855).
+                "d.defaultView.pinnedSheet = s; Object.defineProperty(s, 'cssRules', { configurable: true, get() { throw Error('blocked') } })",
+                "delete s.cssRules; delete d.defaultView.pinnedSheet", .unsupported
             ),
             (
                 "adopted", "d.adoptedStyleSheets = [new d.defaultView.CSSStyleSheet()]",
@@ -1771,15 +1772,30 @@ private final class ReaderPage {
                 "(function (w) { w.getComputedStyle = w.savedComputedStyle; return 1 })(\(ReaderPage.section).defaultView)"
             )
         }
+        // Pin the FontFaceSet wrapper: WebKit does not keep it alive, so garbage collection
+        // would otherwise drop the override before inspection and report the real `loaded`. The
+        // pin must stay until after the inspection and the status check below. The burst of
+        // short-lived allocations (about 10 ms) triggers a collection, so a missing pin fails
+        // deterministically here instead of intermittently on slow CI runners (#855).
         _ = try await page.evaluate(
-            "(function (d) { Object.defineProperty(d.fonts, 'status', { configurable: true, value: 'loading' }); return 1 })(\(ReaderPage.section))"
+            """
+            (function (d) {
+              d.defaultView.pinnedFonts = d.fonts
+              Object.defineProperty(d.fonts, 'status', { configurable: true, value: 'loading' })
+              let count = 0
+              for (let i = 0; i < 1000000; i++) count += [i, { i }].length
+              return count
+            })(\(ReaderPage.section))
+            """)
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported, "fonts loading")
+        #expect(try await page.evaluate("\(ReaderPage.section).fonts.status") == #""loading""#, "fonts override kept")
+        _ = try await page.evaluate(
+            "(function (d) { delete d.fonts.status; delete d.defaultView.pinnedFonts; return 1 })(\(ReaderPage.section))"
         )
-        #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported)
-        _ = try await page.evaluate("(delete \(ReaderPage.section).fonts.status, 1)")
         _ = try await page.evaluate(
             "(Object.defineProperty(window.realRendition.manager.views._views[0].iframe, 'clientWidth', { configurable: true, value: 0 }), 1)"
         )
-        #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported)
+        #expect(try await page.controller.inspectCurrentViewBinding() == .unsupported, "zero width")
     }
 
     @Test(.timeLimit(.minutes(1))) func viewBindingDoesNotProveProgrammaticAnimationIsAbsent() async throws {
