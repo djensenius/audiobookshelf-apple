@@ -405,6 +405,46 @@ private enum SupersetSchemaV2: VersionedSchema {
         try recovered.resolveDownloadsDecision()  // Already resolved: nothing to do.
     }
 
+    /// If the downloads can't be marked, nothing moves: the store stays in place, with no copy.
+    @Test func failedMarkerWriteKeepsTheStoreInPlace() throws {
+        struct MarkFailed: Error {}
+        let directory = Fixtures.temporaryDirectory()
+        defer { try? fileManager.removeItem(at: directory) }
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appending(path: "Audiobookshelf.store")
+        let store = Data(repeating: 0x5A, count: 64)
+        try store.write(to: url)
+
+        #expect(throws: MarkFailed.self) {
+            try DataStack.moveStoreAside(at: url, now: Date(timeIntervalSince1970: 3)) { _ in throw MarkFailed() }
+        }
+        #expect(try Data(contentsOf: url) == store)
+        #expect(!exists(directory.appending(path: "Broken")))
+        #expect(!exists(DataStack.downloadsDecisionMarker(for: url)))
+    }
+
+    /// The marker exists before the move begins: when it is written, the store is still in place
+    /// and no copy has been started.
+    @Test func markerIsWrittenBeforeTheMoveBegins() throws {
+        let directory = Fixtures.temporaryDirectory()
+        defer { try? fileManager.removeItem(at: directory) }
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appending(path: "Audiobookshelf.store")
+        try Data(repeating: 0x5A, count: 64).write(to: url)
+
+        var marked = false
+        try DataStack.moveStoreAside(at: url, now: Date(timeIntervalSince1970: 3)) { storeURL in
+            #expect(exists(storeURL))
+            #expect(!exists(directory.appending(path: "Broken")))
+            try DataStack.markDownloadsAwaitingDecision(for: storeURL)
+            marked = true
+        }
+        #expect(marked)
+        #expect(exists(DataStack.downloadsDecisionMarker(for: url)))
+        #expect(!exists(url))
+        #expect(brokenCopies(in: directory).count == 1)
+    }
+
     /// A move interrupted before it marked the downloads marks them when it is finished.
     @Test func finishingAnInterruptedMoveMarksDownloadsAwaitingDecision() throws {
         let directory = Fixtures.temporaryDirectory()
@@ -628,7 +668,7 @@ private enum SupersetSchemaV2: VersionedSchema {
 
     /// A marker that can't be checked (no permission, I/O, locked) might hide a split store, so
     /// nothing is opened or moved.
-    @Test func inaccessibleMarkerPreventsOpeningAndPruning() throws {
+    @Test func inaccessibleMarkerPreventsOpeningAndMoving() throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? fileManager.removeItem(at: directory) }
         let older = directory.appending(path: "Broken/Audiobookshelf.store/1-OLDER")

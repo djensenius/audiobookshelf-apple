@@ -209,6 +209,9 @@ public struct DataStack: Sendable {
         case nil: return false
         case false?: return true
         case true?:
+            // A readable SQLite header shows the file was read, so `unknownDataStoreSchema` is the
+            // store's own metadata matching no planned schema, not a transient read failure. If
+            // that ever misfires, the store is only moved aside under `Broken/`, never deleted.
             return error == .unknownDataStoreSchema || isConfirmedIncompatibility(underlyingError(of: error))
         }
     }
@@ -290,9 +293,13 @@ public struct DataStack: Sendable {
     /// marker is written first and removed last, and the main store moves first, so a crash never
     /// leaves a stale WAL beside a missing or new store. The downloads are marked as awaiting the
     /// listener's decision first (``downloadsAwaitDecision()``).
-    static func moveStoreAside(at url: URL, now: Date) throws {
-        // Before anything moves, so no crash can leave a fresh store without it.
-        try markDownloadsAwaitingDecision(for: url)
+    /// - Parameter markDecision: Writes the marker; tests inject a failure or check the order.
+    static func moveStoreAside(
+        at url: URL, now: Date, markDecision: (URL) throws -> Void = markDownloadsAwaitingDecision
+    ) throws {
+        // Before anything moves, so no crash can leave a fresh store without it; if it fails,
+        // nothing moves and the store stays in place.
+        try markDecision(url)
         let brokenRoot = brokenRoot(for: url)
         let destination = brokenRoot.appending(
             path: "\(Int(now.timeIntervalSince1970))-\(UUID().uuidString)",
@@ -313,7 +320,7 @@ public struct DataStack: Sendable {
         }
     }
 
-    private static func markDownloadsAwaitingDecision(for url: URL) throws {
+    static func markDownloadsAwaitingDecision(for url: URL) throws {
         let marker = downloadsDecisionMarker(for: url)
         guard try !itemExists(at: marker) else { return }
         try Data().write(to: marker, options: .atomic)

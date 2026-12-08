@@ -47,12 +47,50 @@ private enum ShippedHashes {
         "LocalLibraryItem": "+xTkQVZumbq3s/5OOzXDsrPVouT6YA1jiehgRXH0+wo=",
     ]) { $1 }
 
-    static let cases: [(any VersionedSchema.Type, [String: String])] = [
-        (SchemaV1Initial.self, early), (SchemaV1UploadFailures.self, uploadFailures),
-        (SchemaV1SignedOut.self, signedOut), (SchemaV1SessionCloses.self, sessionCloses),
-        (SchemaV1ErrorCodes.self, errorCodes), (SchemaV1CloseLookups.self, closeLookups),
-        (SchemaV1.self, libraryIDs),
-    ]
+    /// Each planned schema, the schema its build shipped (version 1.0.0), and its hashes.
+    static let cases:
+        [(planned: any VersionedSchema.Type, shipped: any VersionedSchema.Type, hashes: [String: String])] =
+            [
+                (SchemaV1Initial.self, ShippedSchemas.Initial.self, early),
+                (SchemaV1UploadFailures.self, ShippedSchemas.UploadFailures.self, uploadFailures),
+                (SchemaV1SignedOut.self, ShippedSchemas.SignedOut.self, signedOut),
+                (SchemaV1SessionCloses.self, ShippedSchemas.SessionCloses.self, sessionCloses),
+                (SchemaV1ErrorCodes.self, ShippedSchemas.ErrorCodes.self, errorCodes),
+                (SchemaV1CloseLookups.self, ShippedSchemas.CloseLookups.self, closeLookups),
+                (SchemaV1.self, SchemaV1.self, libraryIDs),
+            ]
+}
+
+/// Every build that shipped a shape of `SchemaV1` called it version 1.0.0, so its stores record
+/// that identifier. These test-only schemas write each historical shape with it, as those builds
+/// did; the plan's 0.x versions must still open them.
+private enum ShippedSchemas {
+    static let version = Schema.Version(1, 0, 0)
+
+    enum Initial: VersionedSchema {
+        static var versionIdentifier: Schema.Version { version }
+        static var models: [any PersistentModel.Type] { SchemaV1Initial.models }
+    }
+    enum UploadFailures: VersionedSchema {
+        static var versionIdentifier: Schema.Version { version }
+        static var models: [any PersistentModel.Type] { SchemaV1UploadFailures.models }
+    }
+    enum SignedOut: VersionedSchema {
+        static var versionIdentifier: Schema.Version { version }
+        static var models: [any PersistentModel.Type] { SchemaV1SignedOut.models }
+    }
+    enum SessionCloses: VersionedSchema {
+        static var versionIdentifier: Schema.Version { version }
+        static var models: [any PersistentModel.Type] { SchemaV1SessionCloses.models }
+    }
+    enum ErrorCodes: VersionedSchema {
+        static var versionIdentifier: Schema.Version { version }
+        static var models: [any PersistentModel.Type] { SchemaV1ErrorCodes.models }
+    }
+    enum CloseLookups: VersionedSchema {
+        static var versionIdentifier: Schema.Version { version }
+        static var models: [any PersistentModel.Type] { SchemaV1CloseLookups.models }
+    }
 }
 
 /// The production plan with its last stage (to `SchemaV1`) failing, as a process ending inside
@@ -175,9 +213,10 @@ extension SchemaV1History.PendingLocalSession {
 /// Every store `SchemaV1` wrote on main opens through ``ABSMigrationPlan`` (#835), which
 /// otherwise fails with Core Data 134504 once the plan has a stage.
 @Suite struct HistoricalSchemaTests {
-    private func makeStore(_ version: any VersionedSchema.Type, at url: URL, _ seed: (ModelContext) -> Void) throws {
+    /// Writes a store with the schema a build shipped (`ShippedHashes.cases[index].shipped`).
+    private func makeStore(_ index: Int, at url: URL, _ seed: (ModelContext) -> Void) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let schema = Schema(versionedSchema: version)
+        let schema = Schema(versionedSchema: ShippedHashes.cases[index].shipped)
         // As each build wrote it: a plan with no stages never changed a matching store.
         let container = try ModelContainer(
             for: schema, configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)])
@@ -192,32 +231,32 @@ extension SchemaV1History.PendingLocalSession {
 
     @Test(arguments: 0..<ShippedHashes.cases.count)
     func eachHistoricalSchemaMatchesTheStoreItsBuildWrote(index: Int) throws {
-        let (version, expected) = ShippedHashes.cases[index]
+        let expected = ShippedHashes.cases[index].hashes
         let directory = Fixtures.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
-        try makeStore(version, at: url) { _ in }
+        try makeStore(index, at: url) { _ in }
         let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
             ofType: NSSQLiteStoreType, at: url, options: [NSReadOnlyPersistentStoreOption: true])
         let hashes = try #require(metadata[NSStoreModelVersionHashesKey] as? [String: Data])
         #expect(hashes.mapValues { $0.base64EncodedString() } == expected)
+        #expect((metadata[NSStoreModelVersionIdentifiersKey] as? [String]) == ["1.0.0"])
     }
 
     @Test func thePlanChainsEveryHistoricalSchemaToV1() {
         let planned: [Schema.Version] = ABSMigrationPlan.schemas.map { $0.versionIdentifier }
-        let expected: [Schema.Version] = ShippedHashes.cases.map { $0.0.versionIdentifier }
+        let expected: [Schema.Version] = ShippedHashes.cases.map { $0.planned.versionIdentifier }
         #expect(planned == expected)
         #expect(ABSMigrationPlan.stages.count == ShippedHashes.cases.count - 1)
     }
 
     @Test(arguments: 0..<ShippedHashes.cases.count)
     func eachHistoricalStoreOpensInPlace(index: Int) async throws {
-        let version = ShippedHashes.cases[index].0
         let directory = Fixtures.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
         let event = UUID()
-        try makeStore(version, at: url) {
+        try makeStore(index, at: url) {
             $0.insert(
                 SchemaV1.PlaybackHistoryEvent(
                     id: event, serverConnectionID: Fixtures.connectionID, mediaKey: Fixtures.mediaKey("li_1"),
@@ -241,7 +280,7 @@ extension SchemaV1History.PendingLocalSession {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
         let key = MediaKey(serverConnectionID: Fixtures.connectionID, libraryItemId: "li_2")
-        try makeStore(SchemaV1Initial.self, at: url) { context in
+        try makeStore(0, at: url) { context in
             context.insert(SchemaV1History.ServerConnectionRecord(id: Fixtures.connectionID))
             let item = SchemaV1History.LocalLibraryItem(libraryItemId: "li_1")
             context.insert(item)
@@ -287,7 +326,7 @@ extension SchemaV1History.PendingLocalSession {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
         let key = MediaKey(serverConnectionID: Fixtures.connectionID, libraryItemId: "li_2")
-        try makeStore(SchemaV1Initial.self, at: url) { context in
+        try makeStore(0, at: url) { context in
             let record = SchemaV1History.DownloadRecord(key: key, state: .downloading)
             context.insert(record)
             record.parts = [SchemaV1History.DownloadPart(destinationRelativePath: "li_2/part1.mp3")]
