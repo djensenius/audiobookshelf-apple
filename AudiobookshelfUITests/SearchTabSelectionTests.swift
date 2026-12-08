@@ -7,8 +7,8 @@ import XCTest
         }
 
         @MainActor
-        func testSearchResultBackAndRetainedDetailOnTabSwitch() {
-            let app = signIn(launchArguments: ["-ABSTabSearchFixture"])
+        func testSearchResultBackAndReturnToRootOnTabSwitch() {
+            let app = signIn()
             let searchTab = app.buttons["tab.search"].firstMatch
             let homeTab = app.buttons["tab.home"].firstMatch
             searchTab.press()
