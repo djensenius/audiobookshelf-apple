@@ -180,13 +180,24 @@ a 404, logged to the `api` category as `Fixture server: no fixture for <method> 
 `?<query>` after the path when the request has one), so a
 missing fixture shows up in Console or the test's log.
 
-Routes match on the path, except the items list: with a series filter
+Routes match on the path, except search and the items list: with a series filter
 (`filter=series.<id>`, the ID Base64-encoded and percent-encoded as `LibraryFilter.encode` sends it)
 it answers with `fixture-items-series-<id>.json`, the series' books in sequence order with the
-`series` context a real server adds, and any other query, including the Library's *No series*
-filter (`LibraryFilter.noSeries`), gets the whole page. So opening *Barsoom*
+`series` context a real server adds. Other queries, except the searchable authors' filters
+described below, get the whole page; this includes the Library's *No series* filter
+(`LibraryFilter.noSeries`). So opening *Barsoom*
 from the Series grid or Home's *Recent Series* shelf shows *A Princess of Mars*, *The Gods of Mars*
 and *The Warlord of Mars*; any other series, or a filter that doesn't decode, is a 404.
+
+The book-library search route uses a deliberately small corpus: the expanded *Pride and Prejudice*
+item, Home's newest authors, the fixture narrator and genre. It matches case-insensitive substrings,
+trims the query and applies `limit` per group (zero uses the default). Other library items and
+series are not searchable in this fixture. Missing or empty `q` returns 400. Each searchable author
+has an author-detail response and an author-filtered items page, derived from the fixture items;
+those pages sort case-insensitively by literal title before paging when title sort is requested,
+and a zero `limit` returns every matching book, as a real server does.
+Other sorts retain fixture order, and other author filters retain the items list's usual whole-page
+response.
 
 ### Fixture covers
 
