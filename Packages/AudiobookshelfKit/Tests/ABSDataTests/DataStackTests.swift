@@ -100,9 +100,11 @@ private enum SupersetSchemaV2: VersionedSchema {
     // MARK: - Locations
 
     @Test func migrationPlanStartsAtV1() {
-        #expect(ABSMigrationPlan.schemas.count == 1)
-        #expect(ABSMigrationPlan.schemas.first == SchemaV1.self)
-        #expect(ABSMigrationPlan.stages.isEmpty)
+        // `SchemaV1`'s earlier shapes on main come first (see `HistoricalSchemaTests`).
+        #expect(ABSMigrationPlan.schemas.count == 7)
+        #expect(ABSMigrationPlan.schemas.first == SchemaV1Initial.self)
+        #expect(ABSMigrationPlan.schemas.last == SchemaV1.self)
+        #expect(ABSMigrationPlan.stages.count == 6)
         #expect(SchemaV1.versionIdentifier == Schema.Version(1, 0, 0))
         #expect(SchemaV1.models.count == 9)
     }
@@ -284,42 +286,140 @@ private enum SupersetSchemaV2: VersionedSchema {
 
     // MARK: - Recovery
 
-    @Test func storeFromUnrelatedSchemaIsMovedAsideAndRecreated() throws {
+    /// The one copy moved aside under `Broken/`, checked to hold the store that was there.
+    private func movedAsideStore(in directory: URL, schema: Schema) throws -> ModelContext {
+        let copies = brokenCopies(in: directory)
+        #expect(copies.count == 1)
+        let copy = try #require(copies.first)
+        #expect(copy.lastPathComponent.hasPrefix("1900000000-"))
+        #expect(!exists(copy.appending(path: DataStack.incompleteMarker)))
+        let url = copy.appending(path: "Audiobookshelf.store")
+        return ModelContext(
+            try ModelContainer(
+                for: schema, configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)]))
+    }
+
+    /// A store matching no schema in the plan (`unknownDataStoreSchema`) is moved aside intact and a
+    /// fresh store opens, so the app can re-sync from the server.
+    @Test func storeFromUnrelatedSchemaIsMovedAsideAndKept() throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? fileManager.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
         let schema = Schema(versionedSchema: UnrelatedSchema.self)
+        let id = UUID()
         try writeStore(schema: schema, at: url) {
-            $0.insert(UnrelatedSchema.ServerConnectionRecord(id: UUID(), nickname: "other"))
+            $0.insert(UnrelatedSchema.ServerConnectionRecord(id: id, nickname: "other"))
         }
 
         let context = ModelContext(try openURL(url).container)
         #expect(try context.fetchCount(FetchDescriptor<ServerConnectionRecord>()) == 0)
         context.insert(Fixtures.connection())
         try context.save()
-        #expect(brokenCopies(in: directory).count == 1)
+
+        let moved = try movedAsideStore(in: directory, schema: schema)
+        #expect(try moved.fetch(FetchDescriptor<UnrelatedSchema.ServerConnectionRecord>()).map(\.id) == [id])
     }
 
-    /// Pins how SwiftData treats a downgrade from a version that only added an optional attribute:
-    /// no `backwardMigration` error; Core Data's inferred migration opens the store, drops the new
-    /// column and keeps every row, so no recovery happens.
-    @Test func downgradeFromAdditiveSchemaKeepsRows() throws {
+    /// A downgrade from a version that only added an optional attribute matches no schema in the
+    /// staged plan either: the newer store is kept aside with its rows, and a fresh store opens.
+    @Test func downgradeFromAdditiveSchemaIsMovedAsideAndKept() throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? fileManager.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
         let id = UUID()
-        try writeStore(schema: Schema(versionedSchema: SupersetSchemaV2.self), at: url) {
+        let schema = Schema(versionedSchema: SupersetSchemaV2.self)
+        try writeStore(schema: schema, at: url) {
             $0.insert(SupersetSchemaV2.ServerConnectionRecord(id: id))
             $0.insert(Fixtures.progress())
         }
 
         let context = ModelContext(try openURL(url).container)
-        #expect(try context.fetch(FetchDescriptor<ServerConnectionRecord>()).map(\.id) == [id])
-        #expect(try context.fetchCount(FetchDescriptor<LocalMediaProgress>()) == 1)
-        #expect(brokenCopies(in: directory).isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<ServerConnectionRecord>()) == 0)
+        #expect(try context.fetchCount(FetchDescriptor<LocalMediaProgress>()) == 0)
+
+        let moved = try movedAsideStore(in: directory, schema: schema)
+        #expect(try moved.fetch(FetchDescriptor<SupersetSchemaV2.ServerConnectionRecord>()).map(\.id) == [id])
+        #expect(try moved.fetchCount(FetchDescriptor<LocalMediaProgress>()) == 1)
     }
 
-    @Test func corruptStoreAndSideFilesAreMovedAsideKeepingNewestCopy() throws {
+    /// Each move gets its own `<epoch>-<uuid>` directory, so a second move in the same second
+    /// never collides with the first, and both stores are kept.
+    @Test func repeatedMovesKeepEveryStore() throws {
+        let directory = Fixtures.temporaryDirectory()
+        defer { try? fileManager.removeItem(at: directory) }
+        let url = directory.appending(path: "Audiobookshelf.store")
+        let schema = Schema(versionedSchema: UnrelatedSchema.self)
+        var ids: [UUID] = []
+        for _ in 0..<2 {
+            let id = UUID()
+            ids.append(id)
+            try writeStore(schema: schema, at: url) {
+                $0.insert(UnrelatedSchema.ServerConnectionRecord(id: id, nickname: "other"))
+            }
+            _ = try openURL(url)
+            // Replace the fresh store with another unrelated one.
+            for suffix in ["", "-wal", "-shm"] {
+                try? fileManager.removeItem(at: directory.appending(path: "Audiobookshelf.store\(suffix)"))
+            }
+        }
+
+        let copies = brokenCopies(in: directory)
+        #expect(copies.count == 2)
+        #expect(Set(copies.map(\.lastPathComponent)).count == 2)
+        var kept: [UUID] = []
+        for copy in copies {
+            let container = try ModelContainer(
+                for: schema,
+                configurations: [
+                    ModelConfiguration(
+                        schema: schema, url: copy.appending(path: "Audiobookshelf.store"), cloudKitDatabase: .none)
+                ])
+            kept += try ModelContext(container).fetch(FetchDescriptor<UnrelatedSchema.ServerConnectionRecord>())
+                .map(\.id)
+        }
+        #expect(Set(kept) == Set(ids))
+    }
+
+    /// A move aside marks the downloads as awaiting the listener's decision, before anything moves,
+    /// and the mark survives reopening until the decision is recorded.
+    @Test func movingAsideMarksDownloadsAwaitingDecision() throws {
+        let directory = Fixtures.temporaryDirectory()
+        defer { try? fileManager.removeItem(at: directory) }
+        let url = directory.appending(path: "Audiobookshelf.store")
+        let fresh = try openURL(url)
+        #expect(try !fresh.downloadsAwaitDecision())
+        #expect(try !DataStack(location: .inMemory).downloadsAwaitDecision())
+
+        let other = directory.appending(path: "Other.store")
+        try writeStore(schema: Schema(versionedSchema: UnrelatedSchema.self), at: other) {
+            $0.insert(UnrelatedSchema.ServerConnectionRecord(id: UUID(), nickname: "other"))
+        }
+        let recovered = try openURL(other)
+        #expect(try recovered.downloadsAwaitDecision())
+        #expect(exists(DataStack.downloadsDecisionMarker(for: other)))
+        #expect(try openURL(other).downloadsAwaitDecision())
+        #expect(try !fresh.downloadsAwaitDecision())  // Each store has its own mark.
+
+        try recovered.resolveDownloadsDecision()
+        #expect(try !openURL(other).downloadsAwaitDecision())
+        try recovered.resolveDownloadsDecision()  // Already resolved: nothing to do.
+    }
+
+    /// A move interrupted before it marked the downloads marks them when it is finished.
+    @Test func finishingAnInterruptedMoveMarksDownloadsAwaitingDecision() throws {
+        let directory = Fixtures.temporaryDirectory()
+        defer { try? fileManager.removeItem(at: directory) }
+        let url = directory.appending(path: "Audiobookshelf.store")
+        let copy = directory.appending(path: "Broken/Audiobookshelf.store/5-CRASHED")
+        try fileManager.createDirectory(at: copy, withIntermediateDirectories: true)
+        try Data().write(to: copy.appending(path: DataStack.incompleteMarker))
+        try Data(repeating: 0x5A, count: 64).write(to: url)
+
+        #expect(try openURL(url).downloadsAwaitDecision())
+        #expect(exists(copy.appending(path: "Audiobookshelf.store")))
+    }
+
+    @Test func corruptStoreAndSideFilesAreMovedAsideKeepingEveryCopy() throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? fileManager.removeItem(at: directory) }
         let older = directory.appending(path: "Broken/Audiobookshelf.store/1-OLDER")
@@ -335,13 +435,12 @@ private enum SupersetSchemaV2: VersionedSchema {
         try context.save()
 
         let copies = brokenCopies(in: directory)
-        #expect(copies.count == 1)
-        let copy = try #require(copies.first)
-        #expect(copy.lastPathComponent.hasPrefix("1900000000-"))
+        #expect(copies.count == 2)
+        let copy = try #require(copies.first { $0.lastPathComponent.hasPrefix("1900000000-") })
         for suffix in ["", "-wal", "-shm"] {
             #expect(try Data(contentsOf: copy.appending(path: "Audiobookshelf.store\(suffix)")) == garbage)
         }
-        #expect(!exists(older))
+        #expect(exists(older))  // A moved store is never deleted.
     }
 
     @Test func readOnlyStackNeverRecovers() throws {
@@ -423,10 +522,10 @@ private enum SupersetSchemaV2: VersionedSchema {
         #expect(!DataStack.isConfirmedIncompatibility(cocoa(134_110, [NSUnderlyingErrorKey: cocoa(259)])))
         #expect(!DataStack.isConfirmedIncompatibility(nil))
 
-        #expect(DataStack.isConfirmedIncompatibility(cocoa(134_110, [NSUnderlyingErrorKey: cocoa(134_110)])))
+        #expect(!DataStack.isConfirmedIncompatibility(cocoa(134_110, [NSUnderlyingErrorKey: cocoa(134_110)])))
         #expect(DataStack.isConfirmedIncompatibility(cocoa(134_100)))
         #expect(
-            DataStack.isConfirmedIncompatibility(
+            !DataStack.isConfirmedIncompatibility(
                 cocoa(134_110, [NSDetailedErrorsKey: [cocoa(134_130), cocoa(134_140)]])))
         #expect(DataStack.isConfirmedIncompatibility(cocoa(259, [NSSQLiteErrorDomain: 26])))
         #expect(
@@ -445,7 +544,7 @@ private enum SupersetSchemaV2: VersionedSchema {
         let full = NSError(domain: NSCocoaErrorDomain, code: 134_110, userInfo: [NSSQLiteErrorDomain: 13])
         let limit = DataStack.maxInspectedErrors
 
-        #expect(DataStack.isConfirmedIncompatibility(chain(count: limit, innermost: migration)))
+        #expect(!DataStack.isConfirmedIncompatibility(chain(count: limit, innermost: migration)))
         #expect(!DataStack.isConfirmedIncompatibility(chain(count: limit, innermost: full)))
         #expect(!DataStack.isConfirmedIncompatibility(chain(count: limit + 1, innermost: full)))
         #expect(!DataStack.isConfirmedIncompatibility(chain(count: limit + 1, innermost: migration)))
@@ -490,7 +589,7 @@ private enum SupersetSchemaV2: VersionedSchema {
         for name in names {
             #expect(exists(copy.appending(path: name)))
         }
-        #expect(!exists(older))  // Retention applies after a resumed move too.
+        #expect(exists(older))  // A resumed move deletes nothing either.
     }
 
     /// An unreadable `Broken/` might hide an interrupted move, so the store isn't opened.
@@ -509,7 +608,7 @@ private enum SupersetSchemaV2: VersionedSchema {
         #expect(!exists(url))
     }
 
-    @Test func pruningIsSkippedWhileAnyCopyIsIncomplete() throws {
+    @Test func movingAsideKeepsIncompleteAndEarlierCopies() throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? fileManager.removeItem(at: directory) }
         let marked = directory.appending(path: "Broken/Audiobookshelf.store/1-MARKED")
@@ -528,7 +627,7 @@ private enum SupersetSchemaV2: VersionedSchema {
     }
 
     /// A marker that can't be checked (no permission, I/O, locked) might hide a split store, so
-    /// nothing is opened, moved or pruned.
+    /// nothing is opened or moved.
     @Test func inaccessibleMarkerPreventsOpeningAndPruning() throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? fileManager.removeItem(at: directory) }

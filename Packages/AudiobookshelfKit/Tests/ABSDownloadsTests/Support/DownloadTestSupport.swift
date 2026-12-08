@@ -344,6 +344,7 @@ final class DownloadHarness: Sendable {
         preflight: any DownloadRedirectPreflighting = StubPreflight(),
         hasForegroundSession: Bool = false,
         sweepsOrphanedResumeData: Bool = true,
+        downloadsAwaitDecision: @escaping @Sendable () throws -> Bool = { false },
         prepare: @escaping @Sendable (StubDownloadSession) -> Void = { _ in },
         prepareForeground: @escaping @Sendable (StubDownloadSession) -> Void = { _ in }
     ) -> DownloadEngine {
@@ -354,7 +355,8 @@ final class DownloadHarness: Sendable {
         }
         return DownloadEngine(
             store: store, localItems: localItems, credentials: credentials, vault: vault,
-            sweepsOrphanedResumeData: sweepsOrphanedResumeData, locations: locations,
+            sweepsOrphanedResumeData: sweepsOrphanedResumeData, downloadsAwaitDecision: downloadsAwaitDecision,
+            locations: locations,
             retryPolicy: retryPolicy, networkAccess: { NetworkAccess(policy: .always) }, clock: clock ?? self.clock,
             now: { .now }, random: { 0.5 }, makeSession: factory,
             makeForegroundSession: hasForegroundSession

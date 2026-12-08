@@ -158,6 +158,9 @@ public actor DownloadEngine {
     /// Only a store in the App Group lists every download; a fallback store would make the
     /// shared resume data look unreferenced.
     private let sweepsOrphanedResumeData: Bool
+    /// Whether the store was reset and the downloads of the one moved aside await the
+    /// listener's decision (`DataStack.downloadsAwaitDecision()`); a throw counts as yes.
+    private let downloadsAwaitDecision: @Sendable () throws -> Bool
     private let locations: DownloadLocations
     private let retryPolicy: RetryPolicy
     private let networkAccess: @Sendable () async -> NetworkAccess
@@ -353,12 +356,16 @@ public actor DownloadEngine {
     ///   - preflight: checks each request's redirects before its background task is made.
     ///   - sweepsOrphanedResumeData: whether activation deletes resume data no record
     ///     references; pass `true` only when `store` is the App Group store.
+    ///   - downloadsAwaitDecision: `DataStack.downloadsAwaitDecision()`: while it is `true` or
+    ///     throws, the store was reset and the resume data may belong to the store moved aside,
+    ///     so none is swept.
     public init(
         store: DownloadStore,
         localItems: LocalItemStore,
         credentials: any DownloadCredentialProviding,
         vault: ResumeDataVault,
         sweepsOrphanedResumeData: Bool = false,
+        downloadsAwaitDecision: @escaping @Sendable () throws -> Bool = { false },
         locations: DownloadLocations,
         retryPolicy: RetryPolicy = .default,
         networkAccess: @escaping @Sendable () async -> NetworkAccess,
@@ -371,7 +378,8 @@ public actor DownloadEngine {
     ) {
         self.init(
             store: store, localItems: localItems, credentials: credentials, vault: vault,
-            sweepsOrphanedResumeData: sweepsOrphanedResumeData, locations: locations,
+            sweepsOrphanedResumeData: sweepsOrphanedResumeData, downloadsAwaitDecision: downloadsAwaitDecision,
+            locations: locations,
             retryPolicy: retryPolicy, networkAccess: networkAccess, clock: clock, now: now, random: random,
             makeSession: makeSession, makeForegroundSession: makeForegroundSession, registry: .shared,
             readRecords: { try await $0.allRecords() },
@@ -385,6 +393,7 @@ public actor DownloadEngine {
         credentials: any DownloadCredentialProviding,
         vault: ResumeDataVault,
         sweepsOrphanedResumeData: Bool = false,
+        downloadsAwaitDecision: @escaping @Sendable () throws -> Bool = { false },
         locations: DownloadLocations,
         retryPolicy: RetryPolicy,
         networkAccess: @escaping @Sendable () async -> NetworkAccess,
@@ -417,6 +426,7 @@ public actor DownloadEngine {
         self.credentials = credentials
         self.vault = vault
         self.sweepsOrphanedResumeData = sweepsOrphanedResumeData
+        self.downloadsAwaitDecision = downloadsAwaitDecision
         self.locations = locations
         self.retryPolicy = retryPolicy
         self.networkAccess = networkAccess
@@ -1270,6 +1280,10 @@ public actor DownloadEngine {
     /// while a retry read the records, are kept.
     private func sweepResumeData(records: [DownloadRecordDTO]) {
         guard sweepsOrphanedResumeData else { return }
+        guard (try? downloadsAwaitDecision()) == false else {
+            isResumeDataSweepPending = false
+            return
+        }
         let kept = Set(records.flatMap(\.parts).map(\.id)).union(stopping.keys).union(sealedDuringSweep ?? [])
         isResumeDataSweepPending = !vault.deleteBlobs(except: kept)
     }

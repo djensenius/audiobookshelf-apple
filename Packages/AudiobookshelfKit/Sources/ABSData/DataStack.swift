@@ -34,6 +34,8 @@ public struct DataStack: Sendable {
     /// Where the store was opened: `location`, or `.url` in the app container when the process has
     /// no App Group entitlement (for example the ad hoc signed macOS test host).
     public let resolvedLocation: Location
+    /// The on-disk store file, or `nil` in memory.
+    let storeURL: URL?
 
     /// The schema of the current version.
     public static var schema: Schema { Schema(versionedSchema: CurrentSchema.self) }
@@ -58,6 +60,7 @@ public struct DataStack: Sendable {
     ///   - groupContainerURL: The App Group container, or `nil` when it can't be resolved.
     ///   - fallbackDirectory: Where the store goes when the process isn't entitled.
     ///   - onFallback: Called when the App Group store is replaced by the fallback store.
+    ///   - makeContainer: Opens a container; tests inject a failing migration.
     init(
         location: Location,
         allowsSave: Bool,
@@ -65,7 +68,8 @@ public struct DataStack: Sendable {
         groupContainerURL: () -> URL?,
         fallbackDirectory: URL,
         now: Date = .now,
-        onFallback: () -> Void = {}
+        onFallback: () -> Void = {},
+        makeContainer: (Schema, ModelConfiguration) throws -> ModelContainer = Self.makeContainer
     ) throws {
         let schema = Self.schema
         switch location {
@@ -78,11 +82,14 @@ public struct DataStack: Sendable {
                 groupContainer: .none,
                 cloudKitDatabase: .none
             )
-            container = try Self.makeContainer(schema: schema, configuration: configuration)
+            container = try makeContainer(schema, configuration)
             resolvedLocation = .inMemory
+            storeURL = nil
         case .url(let url):
-            container = try Self.openOnDisk(at: url, schema: schema, allowsSave: allowsSave, now: now)
+            container = try Self.openOnDisk(
+                at: url, schema: schema, allowsSave: allowsSave, now: now, makeContainer: makeContainer)
             resolvedLocation = .url(url)
+            storeURL = url
         case .appGroup:
             if isAppGroupEntitled() {
                 guard let groupURL = groupContainerURL() else {
@@ -93,8 +100,10 @@ public struct DataStack: Sendable {
                 // locked, full or briefly unreadable would otherwise be split in two, and the
                 // orphan sweep could delete downloads the private store doesn't know about.
                 let url = groupURL.appending(path: "Library/Application Support/\(Self.storeName).store")
-                container = try Self.openOnDisk(at: url, schema: schema, allowsSave: allowsSave, now: now)
+                container = try Self.openOnDisk(
+                    at: url, schema: schema, allowsSave: allowsSave, now: now, makeContainer: makeContainer)
                 resolvedLocation = .appGroup
+                storeURL = url
             } else {
                 guard allowsSave else {
                     Self.logger.error("App Group container unavailable; a read-only store can't fall back")
@@ -103,10 +112,36 @@ public struct DataStack: Sendable {
                 Self.logger.fault("App Group container unavailable (missing entitlement); using the app container")
                 onFallback()
                 let url = fallbackDirectory.appending(path: "\(Self.storeName).store")
-                container = try Self.openOnDisk(at: url, schema: schema, allowsSave: allowsSave, now: now)
+                container = try Self.openOnDisk(
+                    at: url, schema: schema, allowsSave: allowsSave, now: now, makeContainer: makeContainer)
                 resolvedLocation = .url(url)
+                storeURL = url
             }
         }
+    }
+
+    /// Whether the downloads on disk await the listener's decision to keep or delete them.
+    ///
+    /// Set when a store is moved aside (see ``moveStoreAside(at:now:)``): the fresh store refers to
+    /// none of the downloaded files, so the unreferenced-download sweep must leave them alone until
+    /// the listener decides. It stays set across launches until ``resolveDownloadsDecision()``.
+    /// Throws if the marker can't be checked; callers treat that as set.
+    public func downloadsAwaitDecision() throws -> Bool {
+        guard let storeURL else { return false }
+        return try Self.itemExists(at: Self.downloadsDecisionMarker(for: storeURL))
+    }
+
+    /// Records the listener's decision about the downloads kept by a move aside: the sweep may run
+    /// again. Call it only after acting on the decision.
+    public func resolveDownloadsDecision() throws {
+        guard let storeURL, try downloadsAwaitDecision() else { return }
+        try FileManager.default.removeItem(at: Self.downloadsDecisionMarker(for: storeURL))
+    }
+
+    /// `<store file>.downloads-pending`, next to the store. It isn't one of the store's files, so a
+    /// move aside leaves it in place.
+    static func downloadsDecisionMarker(for url: URL) -> URL {
+        url.deletingLastPathComponent().appending(path: "\(url.lastPathComponent).downloads-pending")
     }
 
     private static let logger = Logger(subsystem: "org.davidjensenius.Audiobookshelf", category: "persistence")
@@ -130,11 +165,14 @@ public struct DataStack: Sendable {
         }
     }
 
-    private static func makeContainer(schema: Schema, configuration: ModelConfiguration) throws -> ModelContainer {
+    private static func makeContainer(_ schema: Schema, _ configuration: ModelConfiguration) throws -> ModelContainer {
         try ModelContainer(for: schema, migrationPlan: ABSMigrationPlan.self, configurations: [configuration])
     }
 
-    private static func openOnDisk(at url: URL, schema: Schema, allowsSave: Bool, now: Date) throws -> ModelContainer {
+    private static func openOnDisk(
+        at url: URL, schema: Schema, allowsSave: Bool, now: Date,
+        makeContainer: (Schema, ModelConfiguration) throws -> ModelContainer
+    ) throws -> ModelContainer {
         if allowsSave {
             prepareDirectory(url.deletingLastPathComponent())
             try finishInterruptedMoves(for: url)
@@ -147,24 +185,31 @@ public struct DataStack: Sendable {
             cloudKitDatabase: .none
         )
         do {
-            return try makeContainer(schema: schema, configuration: configuration)
+            return try makeContainer(schema, configuration)
         } catch let error as SwiftDataError {
             guard allowsSave, isIncompatible(error, storeURL: url) else { throw error }
-            // A corrupt or unmigratable store: start empty. The server still holds synced progress,
-            // and the orphan sweep removes downloads that are no longer referenced.
+            // A corrupt store, or one matching no schema in the plan (a downgrade or an unrelated
+            // file): keep it under `Broken/` and start empty, then re-sync from the server. The
+            // downloads on disk are kept until the listener decides (`downloadsAwaitDecision()`).
             logger.fault("Store is incompatible (\(Log.redacted(error), privacy: .public)); moving it aside")
             try moveStoreAside(at: url, now: now)
-            return try makeContainer(schema: schema, configuration: configuration)
+            return try makeContainer(schema, configuration)
         }
     }
 
     /// Resets only on confirmed corruption or a confirmed, non-transient incompatibility; anything
     /// unsure is transient, so the error is rethrown and the store left alone.
+    ///
+    /// `unknownDataStoreSchema` means SwiftData read the store's metadata and no schema in the
+    /// plan matches it: a store from a newer build or another model. Every shipped shape is in
+    /// the plan (`SchemaV1History`), so a store from this app's history never gets here. A failed
+    /// migration stage reports a different error (134110) and is rethrown, keeping the store.
     private static func isIncompatible(_ error: SwiftDataError, storeURL: URL) -> Bool {
         switch sqliteHeaderMatches(at: storeURL) {
         case nil: return false
         case false?: return true
-        case true?: return isConfirmedIncompatibility(underlyingError(of: error))
+        case true?:
+            return error == .unknownDataStoreSchema || isConfirmedIncompatibility(underlyingError(of: error))
         }
     }
 
@@ -186,9 +231,9 @@ public struct DataStack: Sendable {
         Mirror(reflecting: error).children.lazy.compactMap { $0.value as? any Error }.first.map { $0 as NSError }
     }
 
-    /// Core Data incompatibility codes: 134100 incompatible version hash, 134110 migration
-    /// failed, 134130 missing source model, 134140 missing mapping model.
-    private static let incompatibilityCodes: Set<Int> = [134_100, 134_110, 134_130, 134_140]
+    /// A generic migration failure (134110) can hide a transient write failure, so it is never
+    /// sufficient to reset a store. Other confirmed incompatible models remain recoverable.
+    private static let incompatibilityCodes: Set<Int> = [134_100, 134_130, 134_140]
     /// `SQLITE_CORRUPT`, `SQLITE_NOTADB`.
     private static let corruptSQLiteCodes: Set<Int> = [11, 26]
 
@@ -229,7 +274,7 @@ public struct DataStack: Sendable {
     static let incompleteMarker = "INCOMPLETE"
 
     /// `Broken/<store file name>/`: each store's archives live in their own directory, so resuming
-    /// and pruning never touch another store's, whatever its marker says.
+    /// never touches another store's, whatever its marker says.
     static func brokenRoot(for url: URL) -> URL {
         url.deletingLastPathComponent().appending(path: "Broken/\(url.lastPathComponent)", directoryHint: .isDirectory)
     }
@@ -240,11 +285,14 @@ public struct DataStack: Sendable {
         return [name, "\(name)-wal", "\(name)-shm"]
     }
 
-    /// Moves the store and its SQLite side files into `Broken/<store>/<epoch>-<uuid>/` next to it, then
-    /// deletes older broken copies so at most one is kept. The move is journaled: an `INCOMPLETE`
+    /// Moves the store and its SQLite side files into `Broken/<store>/<epoch>-<uuid>/` next to it.
+    /// Every copy is kept: a moved store is never deleted. The move is journaled: an `INCOMPLETE`
     /// marker is written first and removed last, and the main store moves first, so a crash never
-    /// leaves a stale WAL beside a missing or new store.
+    /// leaves a stale WAL beside a missing or new store. The downloads are marked as awaiting the
+    /// listener's decision first (``downloadsAwaitDecision()``).
     static func moveStoreAside(at url: URL, now: Date) throws {
+        // Before anything moves, so no crash can leave a fresh store without it.
+        try markDownloadsAwaitingDecision(for: url)
         let brokenRoot = brokenRoot(for: url)
         let destination = brokenRoot.appending(
             path: "\(Int(now.timeIntervalSince1970))-\(UUID().uuidString)",
@@ -254,31 +302,21 @@ public struct DataStack: Sendable {
         let names = storeFileNames(url).joined(separator: "\n")
         try Data(names.utf8).write(to: destination.appending(path: incompleteMarker), options: .atomic)
         try finishMove(into: destination, storeURL: url)
-        pruneBrokenCopies(in: brokenRoot, keeping: destination.lastPathComponent)
     }
 
-    /// Deletes completed copies except `keeping` (default: the newest by epoch). Best effort, and
-    /// skipped entirely when any copy is incomplete or its state can't be read.
-    private static func pruneBrokenCopies(in root: URL, keeping: String? = nil) {
-        guard let copies = try? brokenCopies(in: root), let states = try? copies.map(isIncomplete),
-            !states.contains(true)
-        else { return }
-        let epoch = { (copy: URL) in Int(copy.lastPathComponent.prefix { $0.isNumber }) ?? 0 }
-        let kept = keeping ?? copies.max { epoch($0) < epoch($1) }?.lastPathComponent
-        for copy in copies where copy.lastPathComponent != kept {
-            try? FileManager.default.removeItem(at: copy)
-        }
-    }
-
-    /// Completes a move-aside interrupted by a crash or an error, before the store is opened, then
-    /// applies the retention policy. Throws, opening nothing, if `Broken/` or a marker can't be read.
+    /// Completes a move-aside interrupted by a crash or an error, before the store is opened.
+    /// Throws, opening nothing, if `Broken/` or a marker can't be read.
     static func finishInterruptedMoves(for url: URL) throws {
-        let brokenRoot = brokenRoot(for: url)
-        let incomplete = try brokenCopies(in: brokenRoot).filter(isIncomplete)
-        for copy in incomplete {
+        for copy in try brokenCopies(in: brokenRoot(for: url)).filter(isIncomplete) {
+            try markDownloadsAwaitingDecision(for: url)
             try finishMove(into: copy, storeURL: url)
         }
-        if !incomplete.isEmpty { pruneBrokenCopies(in: brokenRoot) }
+    }
+
+    private static func markDownloadsAwaitingDecision(for url: URL) throws {
+        let marker = downloadsDecisionMarker(for: url)
+        guard try !itemExists(at: marker) else { return }
+        try Data().write(to: marker, options: .atomic)
     }
 
     private static func isIncomplete(_ copy: URL) throws -> Bool {

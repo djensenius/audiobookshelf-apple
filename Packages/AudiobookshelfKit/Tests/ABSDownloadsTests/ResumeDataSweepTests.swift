@@ -78,6 +78,25 @@ import Testing
             })
     }
 
+    /// After a store reset (`DataStack.downloadsAwaitDecision()`), the blobs belong to the store
+    /// that was moved aside, so the fresh store's empty list doesn't sweep them; nor does a
+    /// marker that can't be read (#835).
+    @Test(arguments: [false, true])
+    func aStoreResetKeepsEveryBlob(markerUnreadable: Bool) async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let orphan = UUID()
+        try harness.vault.seal(Data("resume".utf8), partID: orphan, credentialTag: Data("tag".utf8))
+        let engine = harness.makeEngine(downloadsAwaitDecision: {
+            if markerUnreadable { throw TestError() }
+            return true
+        })
+
+        #expect(await engine.activate())
+
+        #expect(
+            FileManager.default.fileExists(atPath: harness.vault.fileURL(partID: orphan).path(percentEncoded: false)))
+    }
+
     /// The session outlives a failed sweep, so the same engine's next activation sweeps again.
     @Test func aFailedSweepIsRetriedOnTheNextActivation() async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
