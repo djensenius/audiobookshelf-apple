@@ -5,7 +5,8 @@ import SwiftData
 /// The only writer of `DownloadRecord` and `DownloadPart` (ADR 0003).
 ///
 /// It never writes `LocalLibraryItem` or `LocalFile`: when a download completes, the engine
-/// calls `LocalItemStore.upsertFromDownload(_:)` and then ``deleteRecord(_:)``.
+/// hands it over with `LocalItemStore.handOff(recordID:now:)`, which makes the item and deletes
+/// the record in one transaction, on this store's executor (#835).
 @ModelActor public actor DownloadStore: StoreActor {
     public enum StoreError: Error, Equatable {
         /// The record's server connection doesn't exist (it was removed).
@@ -179,9 +180,8 @@ import SwiftData
         try fetchRecords(FetchDescriptor(predicate: #Predicate { $0.serverConnectionID == serverConnectionID }))
     }
 
-    /// Records whose parts have all completed. At launch these are finalised again
-    /// (`LocalItemStore.upsertFromDownload(_:)`, then ``deleteRecord(_:)``) to repair a crash
-    /// between the two steps.
+    /// Records whose parts have all completed. At launch these are handed over
+    /// (`LocalItemStore.handOff(recordID:now:)`), as their completion would have been.
     public func completedRecords() throws -> [DownloadRecordDTO] {
         let completed = DownloadPartState.completed.rawValue
         return try fetchRecords(
@@ -485,8 +485,8 @@ import SwiftData
 
     /// Deletes the record and, by cascade, its parts, in one write, unless every part has
     /// completed. Parts only ever become `.completed`, so once this deletes a record nothing can
-    /// read it as complete, and one the engine already read as complete (to finalise it into a
-    /// local item, then ``deleteRecord(_:)``) is left for it to finish.
+    /// read it as complete, and one the engine already read as complete (to hand it over to a
+    /// local item) is left for it to finish.
     public func deleteUnfinishedRecord(_ id: UUID) throws -> UnfinishedRecordDeletion {
         try commit {
             guard let model = try fetchRecord(id: id) else { return .notFound }

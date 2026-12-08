@@ -531,22 +531,34 @@ Model notes:
   `LocalProgressStore.pruneSynced()` deletes rows with `needsServerSync == false`
   and `localLibraryItemID == nil`.
 - **Downloads:** a finished download becomes a `LocalLibraryItem` with its
-  `LocalFile`s, and then its `DownloadRecord` is deleted. The download engine
-  (#72, P4-01) reads the completed record from `DownloadStore`, calls
-  `LocalItemStore.upsertFromDownload(_:)` (an idempotent upsert on
-  `[serverConnectionID, libraryItemId]`) and then calls
-  `DownloadStore.deleteRecord(_:)`. `DownloadStore` never writes
-  `LocalLibraryItem` or `LocalFile`. A crash between the two steps is repaired at
-  launch by running the same sequence for records whose parts are all
-  `completed`, except a record an earlier build wrote (see `SchemaV2` below). Each
-  `URLSessionTask.taskDescription` is `<part id>:<attempt id>`, the part's `id`
-  and its current `attemptID`, a new one for each launch (#835); `taskIdentifier`
-  is only a lookup cache. A surviving task is adopted only if it carries the
-  part's current attempt; any other, including an earlier build's part-only task,
-  is cancelled, and the session delegate moves a file only for a task of the
-  part's current attempt, so a stale transfer can't overwrite a newer one. Requests authenticate with an `Authorization` header added when the
-  task is created or resumed (never `?token=`), so only token-free paths are
-  stored.
+  `LocalFile`s, and its `DownloadRecord` is deleted, in one transaction:
+  `LocalItemStore.handOff(recordID:)` (#835) reads the record again, applies the
+  idempotent upsert of `upsertFromDownload(_:)` on
+  `[serverConnectionID, libraryItemId]` and deletes the record, so a crash leaves
+  one or the other. The download engine's `LocalItemStore` is made with
+  `init(sharingWith:)`, on the `DownloadStore`'s executor and context, so it is
+  the downloads' one writer: a pause, replacement or deletion runs wholly before
+  or after a hand-off, and a record deleted, replaced or paused since it was read,
+  or written by an earlier build, makes no item. A store made otherwise refuses to
+  hand over. A download paused as its last part completed waits for the listener
+  to resume it, and is then handed over without a request. Activation hands over
+  every complete record left. `DownloadStore` never writes `LocalLibraryItem` or
+  `LocalFile`. Progress is linked after the hand-off, so every
+  `DownloadManager.start()` repairs, without waiting for it, the progress link of
+  each downloaded media that isn't linked to its item. Covers are best effort
+  (#846). Deleting a local item, or an episode, deletes in the same transaction
+  the downloads of the media it holds, complete or not, whenever they were
+  created (#826): a replacement under way is cancelled and its transfers stopped
+  without resume data, so it can't bring the media back. Downloads of other media
+  and cover-only downloads stay, and a download requested later is a new record.
+  Each `URLSessionTask.taskDescription` is `<part id>:<attempt id>`, the part's
+  `id` and its current `attemptID`, a new one for each launch (#835);
+  `taskIdentifier` is only a lookup cache. A surviving task is adopted only if it
+  carries the part's current attempt; any other, including an earlier build's
+  part-only task, is cancelled, and the session delegate moves a file only for a
+  task of the part's current attempt, so a stale transfer can't overwrite a newer
+  one. Requests authenticate with an `Authorization` header added when the task
+  is created or resumed (never `?token=`), so only token-free paths are stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived
   original and current requests, including the `Authorization` header and custom
   headers such as `CF-Access-Client-Secret`, so storing it in the shared store

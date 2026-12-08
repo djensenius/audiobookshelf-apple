@@ -1126,7 +1126,7 @@ import Testing
         let harness = try await DownloadHarness { _ in .status(200) }
         let (upserted, upsertedContinuation) = AsyncStream.makeStream(of: Void.self)
         let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
-        let engine = harness.makeEngine(afterUpsertingLocalItem: { _ in
+        let engine = harness.makeEngine(beforeHandingOff: { _ in
             upsertedContinuation.yield()
             for await _ in release {}
         })
@@ -1223,7 +1223,7 @@ import Testing
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
         let (upserted, upsertedContinuation) = AsyncStream.makeStream(of: Void.self)
         let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
-        let engine = harness.makeEngine(afterUpsertingLocalItem: { _ in
+        let engine = harness.makeEngine(beforeHandingOff: { _ in
             upsertedContinuation.yield()
             for await _ in release {}
         })
@@ -3548,6 +3548,26 @@ import Testing
         #expect(await engine.activate())
 
         #expect(await engine.nextRecordComplete() != nil)
+        #expect(try await harness.store.record(id: record.id) == nil)
+        let item = try await harness.localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1")
+        #expect(item?.files.map(\.size) == [11])
+        #expect(harness.requests.isEmpty)
+    }
+
+    /// A download paused as its last part completed stays paused until it is resumed, then is
+    /// handed over without a request, by the session that already exists (#835).
+    @Test func resumingACompletePausedRecordFinalisesIt() async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let record = try await harness.addRecord(parts: [UUID()], state: .paused, partState: .completed)
+        let engine = harness.makeEngine()
+
+        #expect(await engine.activate())
+        await engine.processPendingEvents()
+        #expect(try await harness.store.record(id: record.id)?.state == .paused)
+
+        #expect(try await engine.resume(recordID: record.id))
+        await engine.processPendingEvents()
+
         #expect(try await harness.store.record(id: record.id) == nil)
         let item = try await harness.localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1")
         #expect(item?.files.map(\.size) == [11])

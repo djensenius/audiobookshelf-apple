@@ -566,6 +566,29 @@ import Testing
         #expect(record.parts.map(\.kind) == [.audio, .cover])
     }
 
+    /// ``DownloadManager/start()`` doesn't wait for its repair of progress links: a link held
+    /// up (by a busy progress store, or an operation holding the item) mustn't hold up a launch
+    /// or a background wake (#835). The repair still runs.
+    @Test func startDoesNotWaitForTheProgressLinkRepair() async throws {
+        let fixture = try await ManagerFixture()
+        let item = LibraryItemFixtures.book()
+        let itemID = try await fixture.storeDownloaded(item).id
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        let linker = FakeProgressLinker(recordingRepairs: true) { call in
+            if case .repair = call {
+                for await _ in held {}
+            }
+        }
+        let manager = fixture.makeManager(progressLinking: linker)
+
+        try await manager.start()
+
+        #expect(linker.calls.isEmpty)
+        release.finish()
+        await manager.waitForStartupRepair()
+        #expect(linker.calls == [.repair(fixture.key(item), itemID)])
+    }
+
     @Test func linksProgressWhenARecordCompletes() async throws {
         let fixture = try await ManagerFixture()
         let linker = FakeProgressLinker()

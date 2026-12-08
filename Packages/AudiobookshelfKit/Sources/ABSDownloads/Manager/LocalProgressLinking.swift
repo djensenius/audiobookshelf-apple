@@ -20,4 +20,14 @@ public protocol LocalProgressLinking: Sendable {
     func detach(itemID: UUID) async throws
     /// One podcast episode of a local item was deleted; the item and its other episodes stay.
     func detach(key: MediaKey) async throws
+    /// The media of `key` is downloaded as `itemID`, which may not have been linked: the process
+    /// can end after the engine hands a download over and before ``link(key:itemID:)`` runs, or a
+    /// detach can fail. Links the media's progress unless it is already linked to `itemID`: the
+    /// manager calls it holding the item, after reading that `itemID` still has the media, and a
+    /// key is downloaded as one local item at most, so a link to another item is stale.
+    func repairLink(key: MediaKey, itemID: UUID) async throws
+}
+
+extension LocalProgressLinking {
+    public func repairLink(key: MediaKey, itemID: UUID) async throws {}
 }

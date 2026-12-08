@@ -1,6 +1,7 @@
 import ABSCore
 import Foundation
 import SwiftData
+import Synchronization
 import Testing
 
 @testable import ABSData
@@ -16,6 +17,13 @@ import Testing
         context.insert(Fixtures.connection(id: Fixtures.connectionID))
         try context.save()
         return (LocalItemStore(modelContainer: container), container)
+    }
+
+    /// A download store and the local item store sharing its executor, as the app makes them.
+    private func makeSharedStores() throws -> (LocalItemStore, DownloadStore, ModelContainer) {
+        let (_, container) = try makeStore()
+        let downloads = DownloadStore(modelContainer: container)
+        return (LocalItemStore(sharingWith: downloads), downloads, container)
     }
 
     private func part(
@@ -347,6 +355,191 @@ import Testing
         // Progress is owned by `LocalProgressStore`; deleting the item doesn't touch it.
         #expect(try context.fetchCount(FetchDescriptor<LocalMediaProgress>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<ServerConnectionRecord>()) == 1)
+    }
+
+    /// A hand-off makes the item and deletes the record in one transaction; a record that is
+    /// gone, paused, incomplete or an earlier build's is left alone.
+    @Test func handOffMakesTheItemAndDeletesTheRecordTogether() async throws {
+        let (store, downloads, container) = try makeSharedStores()
+        let saved = try await downloads.upsertRecord(bookDownload(parts: bookParts)).record
+
+        guard case .completed(let item, let record) = try await store.handOff(recordID: saved.id, now: now) else {
+            Issue.record("Not handed over")
+            return
+        }
+        #expect(record.id == saved.id)
+        #expect(try await store.item(id: item.id)?.files.count == 3)
+        #expect(try await downloads.record(id: saved.id) == nil)
+        #expect(try await store.handOff(recordID: saved.id, now: now) == .notReady)
+
+        var incomplete = bookDownload(parts: bookParts)
+        incomplete.parts[0].state = .queued
+        let waiting = try await downloads.upsertRecord(incomplete).record
+        #expect(try await store.handOff(recordID: waiting.id, now: now) == .notReady)
+        _ = try await downloads.deleteRecord(waiting.id)
+        let paused = try await downloads.upsertRecord(bookDownload(parts: bookParts)).record
+        try await downloads.setState(.paused, forRecord: paused.id)
+        #expect(try await store.handOff(recordID: paused.id, now: now) == .notReady)
+        let context = ModelContext(container)
+        let model = try #require(try context.fetch(FetchDescriptor<DownloadRecord>()).first)
+        model.storeVersion = nil
+        model.state = DownloadState.downloading.rawValue
+        try context.save()
+        #expect(try await store.handOff(recordID: paused.id, now: now) == .notReady)
+        #expect(try await downloads.allRecords().count == 1)
+    }
+
+    /// A pause or deletion (a replacement deletes the old record) the download store begins
+    /// while a hand-off runs waits for it, since both stores share one executor: it finds the
+    /// record gone, rather than being lost under an item made from a stale read.
+    @Test(arguments: [false, true])
+    func aDownloadStoreWriteDuringTheHandOffRunsAfterIt(deleting: Bool) async throws {
+        let (store, downloads, _) = try makeSharedStores()
+        let saved = try await downloads.upsertRecord(bookDownload(parts: bookParts)).record
+        let competing = Mutex<Task<Bool, any Error>?>(nil)
+        await store.setHandOffWillSave {
+            competing.withLock {
+                $0 = Task {
+                    deleting
+                        ? try await downloads.deleteRecord(saved.id) != nil
+                        : try await downloads.setState(.paused, forRecord: saved.id)
+                }
+            }
+        }
+
+        let result = try await store.handOff(recordID: saved.id, now: now)
+
+        guard case .completed = result else {
+            Issue.record("Not handed over")
+            return
+        }
+        let wrote = try await #require(competing.withLock { $0 }).value
+        #expect(!wrote)
+        #expect(try await store.allItems().count == 1)
+        #expect(try await downloads.record(id: saved.id) == nil)
+    }
+
+    /// Without the shared executor, a write another context saves between the hand-off's read
+    /// and its save would be lost (reproduced before ``LocalItemStore/init(sharingWith:)``), so
+    /// a store made without it refuses to hand over.
+    @Test func aStoreNotSharingTheDownloadsCannotHandOver() async throws {
+        let (store, container) = try makeStore()
+        let saved = try await DownloadStore(modelContainer: container).upsertRecord(bookDownload(parts: bookParts))
+            .record
+
+        await #expect(throws: LocalItemStore.StoreError.downloadsNotShared) {
+            try await store.handOff(recordID: saved.id, now: now)
+        }
+        #expect(try await store.allItems().isEmpty)
+    }
+
+    /// The other order: a pause or deletion after the hand-off saved finds the record gone.
+    @Test func aWriteAfterTheHandOffFindsTheRecordGone() async throws {
+        let (store, downloads, container) = try makeSharedStores()
+        let saved = try await downloads.upsertRecord(bookDownload(parts: bookParts)).record
+
+        guard case .completed = try await store.handOff(recordID: saved.id, now: now) else {
+            Issue.record("Not handed over")
+            return
+        }
+
+        #expect(try await downloads.setState(.paused, forRecord: saved.id) == false)
+        #expect(try await downloads.deleteRecord(saved.id) == nil)
+        #expect(try await store.allItems().count == 1)
+    }
+
+    /// A cover-only record whose item is gone is deleted by its hand-off, which makes no item.
+    @Test func handOffDiscardsACoverWithoutItsItem() async throws {
+        let (store, downloads, container) = try makeSharedStores()
+        let orphan = try await downloads.upsertRecord(
+            DownloadRecordDTO(
+                key: MediaKey(serverConnectionID: Fixtures.connectionID, libraryItemId: "li_9"), mediaType: .podcast,
+                title: "Gone", relativeDirectory: "li_9", media: LocalMediaSnapshot(metadata: .init(title: "Gone")),
+                parts: [part(.cover, "cover.jpg", directory: "li_9")])
+        ).record
+
+        #expect(try await store.handOff(recordID: orphan.id, now: now) == .discarded(orphan))
+        #expect(try await downloads.record(id: orphan.id) == nil)
+        #expect(try await store.allItems().isEmpty)
+    }
+
+    /// Deleting an item deletes, in the same transaction, the downloads of the media it holds,
+    /// complete or not, whenever they were created (#826): a record left complete, and a
+    /// replacement under way. Another episode's download and a cover-only one stay.
+    @Test(arguments: [DownloadPartState.queued, .completed])
+    func deletingAnItemDiscardsTheDownloadsOfItsMedia(state: DownloadPartState) async throws {
+        let (store, downloads, _) = try makeSharedStores()
+        let first = episodeDownload(.init(id: "ep_1", title: "Episode 1"))
+        let item = try await store.upsertFromDownload(first, now: now)
+        var replacement = first
+        replacement.id = UUID()
+        replacement.parts = first.parts.map {
+            var part = $0
+            part.id = UUID()
+            part.state = state
+            part.bytesWritten = state == .completed ? 100 : 0
+            return part
+        }
+        let replacing = try await downloads.upsertRecord(replacement, now: now.addingTimeInterval(10)).record
+        let other = try await downloads.upsertRecord(
+            episodeDownload(.init(id: "ep_2", title: "Episode 2")), now: now.addingTimeInterval(10)
+        ).record
+        let cover = try await downloads.upsertRecord(
+            DownloadRecordDTO(
+                key: MediaKey(serverConnectionID: Fixtures.connectionID, libraryItemId: "li_2"), mediaType: .podcast,
+                title: "The Podcast", relativeDirectory: "li_2",
+                media: LocalMediaSnapshot(metadata: .init(title: "The Podcast")),
+                parts: [part(.cover, "cover.jpg", directory: "li_2")]),
+            now: now.addingTimeInterval(10)
+        ).record
+
+        let deletion = try #require(try await store.deleteItemDiscardingCompletions(id: item.id))
+
+        #expect(deletion.item.id == item.id)
+        #expect(deletion.discardedRecords.map(\.id) == [replacing.id])
+        #expect(try await store.item(id: item.id) == nil)
+        #expect(Set(try await downloads.allRecords().map(\.id)) == [other.id, cover.id])
+    }
+
+    /// A book's replacement created after the item (here complete, as one whose hand-off the
+    /// deletion beat) goes with it: its time doesn't make it a later download (#826). So does
+    /// one an earlier build wrote, which a reset would otherwise download again.
+    @Test(arguments: [false, true])
+    func deletingABookDiscardsItsReplacement(legacy: Bool) async throws {
+        let (store, downloads, container) = try makeSharedStores()
+        let item = try await store.upsertFromDownload(bookDownload(parts: bookParts), now: now)
+        let replacement = try await downloads.upsertRecord(
+            bookDownload(parts: bookParts), now: now.addingTimeInterval(10)
+        ).record
+        if legacy {
+            let context = ModelContext(container)
+            try #require(try context.fetch(FetchDescriptor<DownloadRecord>()).first).storeVersion = nil
+            try context.save()
+            #expect(try await downloads.record(id: replacement.id)?.isLegacy == true)
+        }
+
+        let deletion = try #require(try await store.deleteItemDiscardingCompletions(id: item.id))
+
+        #expect(deletion.discardedRecords.map(\.id) == [replacement.id])
+        #expect(try await downloads.record(id: replacement.id) == nil)
+    }
+
+    /// Deleting an episode deletes its downloads in the same transaction (#826); the other
+    /// episode's stays, as does the item with its other episode.
+    @Test func deletingAnEpisodeDiscardsItsDownloads() async throws {
+        let (store, downloads, _) = try makeSharedStores()
+        let first = episodeDownload(.init(id: "ep_1", title: "Episode 1"))
+        _ = try await store.upsertFromDownload(first, now: now)
+        let item = try await store.upsertFromDownload(episodeDownload(.init(id: "ep_2", title: "Episode 2")), now: now)
+        let replacing = try await downloads.upsertRecord(first).record
+        let other = try await downloads.upsertRecord(episodeDownload(.init(id: "ep_3", title: "Episode 3"))).record
+
+        let deletion = try #require(
+            try await store.deleteEpisode(itemID: item.id, episodeId: "ep_1", deletingEmptyItem: true))
+
+        #expect(deletion.discardedRecords.map(\.id) == [replacing.id])
+        #expect(deletion.deletedItem == nil)
+        #expect(try await downloads.allRecords().map(\.id) == [other.id])
     }
 
     /// A cover-only download sets the item's cover and leaves its episodes and files alone;

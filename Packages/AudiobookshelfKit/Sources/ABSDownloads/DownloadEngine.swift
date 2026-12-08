@@ -106,8 +106,9 @@ public struct DownloadProgress: Sendable, Equatable {
 ///   ended, completes its part at the next activation. Only the part's current transfer
 ///   counts: each launch starts a new generation (see ``DownloadLocations``), so a file from an
 ///   earlier one is downloaded again.
-/// - A complete record becomes a local item (`LocalItemStore.upsertFromDownload(_:)`) and is
-///   deleted; activation repeats that for complete records left by a crash (ADR 0003).
+/// - A complete record becomes a local item and is deleted in one transaction
+///   (`LocalItemStore.handOff(recordID:now:)`); activation repeats that for complete records
+///   left by a crash, except a paused one, which waits for its resume (ADR 0003).
 ///
 /// Call ``activate()`` when the app comes to the foreground: it restarts the queued parts,
 /// and until ``deactivate()`` (when the app goes to the background) a part the user's force
@@ -190,8 +191,9 @@ public actor DownloadEngine {
     private let adoptionStarted: (@Sendable (UUID) async -> Void)?
     /// Before a discard clears a part's resume-data flag; throwing fails that write.
     private let beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)?
-    /// After a finalisation made a record a local item, before it deletes the record.
-    private let afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)?
+    /// Before a finalisation hands a record over to its local item; a hold that begins meanwhile
+    /// keeps the record.
+    private let beforeHandingOff: (@Sendable (UUID) async -> Void)?
     /// After a network wait's, a retry delay's or a recreated session's continuation of a part's
     /// launch returns.
     private let launchContinued: (@Sendable (UUID) async -> Void)?
@@ -419,7 +421,7 @@ public actor DownloadEngine {
         startFoundSettling: (@Sendable (Set<UUID>) async -> Void)? = nil,
         adoptionStarted: (@Sendable (UUID) async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
-        afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)? = nil,
+        beforeHandingOff: (@Sendable (UUID) async -> Void)? = nil,
         launchContinued: (@Sendable (UUID) async -> Void)? = nil,
         beforeSavingRunning: (@Sendable (UUID) async -> Void)? = nil,
         beforeRequeueingInactive: (@Sendable (UUID) async -> Void)? = nil,
@@ -453,7 +455,7 @@ public actor DownloadEngine {
         self.startFoundSettling = startFoundSettling
         self.adoptionStarted = adoptionStarted
         self.beforeClearingResumeFlag = beforeClearingResumeFlag
-        self.afterUpsertingLocalItem = afterUpsertingLocalItem
+        self.beforeHandingOff = beforeHandingOff
         self.launchContinued = launchContinued
         self.beforeSavingRunning = beforeSavingRunning
         self.beforeRequeueingInactive = beforeRequeueingInactive
@@ -745,6 +747,12 @@ public actor DownloadEngine {
             return false
         }
         validatingResumes[recordID] = nil
+        // A download paused as its last part completed has nothing to start: it is handed over
+        // now, as its completion would have (#835).
+        if record.isComplete {
+            await finalise(record)
+            return true
+        }
         await start(
             partIDs: record.parts.filter { $0.state != .completed }.map(\.id), resumingRecordID: recordID,
             onlyWhileActive: generation != nil)
@@ -2066,31 +2074,29 @@ public actor DownloadEngine {
         }
     }
 
-    /// Makes a complete record a local item, then deletes it. A cover-only record whose local
-    /// item is gone is deleted and reported discarded instead. A record an earlier build wrote
-    /// isn't handed over; the activation resets it (see ``performActivation()``). A failure is
-    /// logged; the next activation repeats it. A held connection's record (``undiscardedSignOuts``) is left to
-    /// the quiesce or activation that releases the hold, also when the hold begins while the
-    /// local item is written.
+    /// Hands a complete record over to its local item (`LocalItemStore.handOff(recordID:now:)`):
+    /// one transaction makes the item and deletes the record, so a process that ends meanwhile
+    /// leaves one of them, and a relaunch can't make an item the listener deleted since. A
+    /// cover-only record whose local item is gone is deleted and reported discarded instead. A
+    /// paused record isn't handed over until the listener resumes it, nor is one an earlier
+    /// build wrote (see ``performActivation()``). A failure is logged; the next activation
+    /// repeats it. A held connection's record (``undiscardedSignOuts``) is left to the quiesce or
+    /// activation that releases the hold, also when the hold begins just before the hand-off.
     private func finalise(_ record: DownloadRecordDTO) async {
         guard !record.isLegacy, !undiscardedSignOuts.contains(record.key.serverConnectionID),
             finalising.insert(record.id).inserted
         else { return }
         defer { finalising.remove(record.id) }
+        await beforeHandingOff?(record.id)
+        guard !undiscardedSignOuts.contains(record.key.serverConnectionID) else { return }
         do {
-            let item = try await localItems.upsertFromDownload(record, now: now())
-            await afterUpsertingLocalItem?(record.id)
-            guard !undiscardedSignOuts.contains(record.key.serverConnectionID) else { return }
-            try await store.deleteRecord(record.id)
-            updateContinuation.yield(.recordComplete(recordID: record.id, itemID: item.id))
-        } catch LocalItemStore.StoreError.itemNotFound {
-            guard !undiscardedSignOuts.contains(record.key.serverConnectionID) else { return }
-            do {
-                if try await store.deleteRecord(record.id) != nil {
-                    updateContinuation.yield(.recordDiscarded(record))
-                }
-            } catch {
-                logError("Couldn't discard a cover download", error)
+            switch try await localItems.handOff(recordID: record.id, now: now()) {
+            case .completed(let item, _):
+                updateContinuation.yield(.recordComplete(recordID: record.id, itemID: item.id))
+            case .discarded(let discarded):
+                updateContinuation.yield(.recordDiscarded(discarded))
+            case .notReady:
+                break
             }
         } catch {
             logError("Couldn't finalise a download", error)

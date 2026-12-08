@@ -94,6 +94,117 @@ import Testing
         #expect(try Data(contentsOf: harness.fileURL("legacy_complete/1.mp3")) == body)
     }
 
+    /// A wake must preserve recoverable progress work until the manager links it.
+    @Test func backgroundCompletionRetainsProgressWorkAcrossRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "completion-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = DataStack.Location.url(directory.appending(path: "downloads.store"))
+        let harness = try await DownloadHarness(storeLocation: location) { _ in .status(200) }
+        let record = try await harness.addRecord(parts: [UUID()], state: .downloading, partState: .completed)
+        try harness.locations.prepare()
+        try FileManager.default.createDirectory(at: harness.fileURL("li_1"), withIntermediateDirectories: true)
+        try Data("audio-bytes".utf8).write(to: harness.fileURL("li_1/1.mp3"))
+        let initialStack = try DataStack(location: location)
+        let progress = LocalProgressStore(modelContainer: initialStack.container)
+        try await progress.recordEdit(
+            ProgressEdit(audio: .init(currentTime: 30, duration: 600, progress: 0.05)), for: record.key)
+        #expect(try await progress.progress(for: record.key) != nil)
+
+        let release = StubGate()
+        defer { release.open() }
+        let linking = AsyncStream<Void>.makeStream()
+        // The first link fails after release, representing work lost with the old process.
+        let interrupted = FakeProgressLinker(failing: true) { _ in
+            linking.continuation.yield()
+            await withCheckedContinuation { continuation in release.run { continuation.resume() } }
+        }
+        let engine = harness.makeEngine()
+        let manager = DownloadManager(
+            store: harness.store, localItems: harness.localItems, engine: engine, locations: harness.locations,
+            capacity: FakeCapacity(), clock: harness.clock, progressLinking: interrupted)
+        try await manager.start()
+        #expect(await engine.activate())
+        _ = await linking.stream.first { _ in true }
+        let item = try #require(
+            try await harness.localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1"))
+        let wake = Task { await engine.handleBackgroundEvents() }
+        while await engine.backgroundWaiterCount == 0 { await Task.yield() }
+        try #require(harness.session).finishBackgroundEvents()
+        await wake.value
+        #expect(try await progress.progress(for: record.key)?.localLibraryItemID == nil)
+
+        release.open()
+        await manager.holdingItem(record.key) {}
+        let reopened = try DataStack(location: location)
+        let store = DownloadStore(modelContainer: reopened.container)
+        let localItems = LocalItemStore(sharingWith: store)
+        let reopenedProgress = LocalProgressStore(modelContainer: reopened.container)
+        let relaunched = harness.makeEngine(store: store, localItems: localItems, registry: DownloadEngineRegistry())
+        let relaunchedManager = DownloadManager(
+            store: store, localItems: localItems, engine: relaunched, locations: harness.locations,
+            capacity: FakeCapacity(), clock: harness.clock,
+            progressLinking: LocalProgressStoreLinker(store: reopenedProgress))
+        try await relaunchedManager.start()
+        #expect(await relaunched.activate())
+        await relaunchedManager.holdingItem(record.key) {}
+        let recovered = try #require(try await reopenedProgress.progress(for: record.key))
+        #expect(recovered.localLibraryItemID == item.id)
+    }
+
+    /// A record paused as its last part completed is not finalised at launch: it waits for the
+    /// listener's resume (#835).
+    @Test func aPausedCompleteRecordWaitsForItsResume() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "legacy-complete-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = DataStack.Location.url(directory.appending(path: "downloads.store"))
+        let harness = try await DownloadHarness(storeLocation: location) { _ in .status(200) }
+        let record = try await harness.addRecord(parts: [UUID()], state: .paused, partState: .completed)
+        try harness.locations.prepare()
+        try FileManager.default.createDirectory(at: harness.fileURL("li_1"), withIntermediateDirectories: true)
+        let bytes = Data("audio-bytes".utf8)
+        try bytes.write(to: harness.fileURL("li_1/1.mp3"))
+
+        let reopened = try DataStack(location: location)
+        let store = DownloadStore(modelContainer: reopened.container)
+        let localItems = LocalItemStore(sharingWith: store)
+        let engine = harness.makeEngine(store: store, localItems: localItems, registry: DownloadEngineRegistry())
+        #expect(await engine.activate())
+
+        #expect(try await store.record(id: record.id) != nil)
+        #expect(try await localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1") == nil)
+        #expect(try Data(contentsOf: harness.fileURL("li_1/1.mp3")) == bytes)
+    }
+
+    /// Simulates restart after the local-item upsert but before the completed record is removed.
+    @Test func deletingACompletedItemDoesNotReplayItsOldRecord() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "completion-delete-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = DataStack.Location.url(directory.appending(path: "downloads.store"))
+        let harness = try await DownloadHarness(storeLocation: location) { _ in .status(200) }
+        let record = try await harness.addRecord(parts: [UUID()], state: .downloading, partState: .completed)
+        try harness.locations.prepare()
+        try FileManager.default.createDirectory(at: harness.fileURL("li_1"), withIntermediateDirectories: true)
+        try Data("audio-bytes".utf8).write(to: harness.fileURL("li_1/1.mp3"))
+        let local = try await harness.localItems.upsertFromDownload(record)
+        let engine = harness.makeEngine()
+        let manager = DownloadManager(
+            store: harness.store, localItems: harness.localItems, engine: engine, locations: harness.locations,
+            capacity: FakeCapacity(), clock: harness.clock)
+
+        #expect(try await manager.deleteLocalItem(id: local.id))
+        #expect(try await harness.localItems.item(id: local.id) == nil)
+        let reopened = try DataStack(location: location)
+        let store = DownloadStore(modelContainer: reopened.container)
+        let localItems = LocalItemStore(sharingWith: store)
+        let relaunched = harness.makeEngine(store: store, localItems: localItems, registry: DownloadEngineRegistry())
+        #expect(await relaunched.activate())
+
+        #expect(try await localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1") == nil)
+    }
+
     @Test func aQueuedBookBecomesALocalItem() async throws {
         let harness = try await DownloadHarness { request in
             let path = request.url?.path() ?? ""
