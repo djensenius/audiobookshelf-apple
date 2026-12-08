@@ -89,6 +89,23 @@ public enum SpeechFileTranscriber {
         try await SpeechSessionRunner.stream(session, limits: validation, maxRunBytes: maxRunBytes, sink: sink)
     }
 
+    /// Emits provisional, non-overlapping coarse groups for exactly one track. Transitively
+    /// overlapping runs are concatenated verbatim and use their full union; adjacency and gaps
+    /// remain separate. These ranges do not give word timing or alignment. The caller must
+    /// separately map track-local times, stage privately, and discard everything on failure.
+    /// The group and one lookahead run are each capped in UTF-8 bytes; concatenation may make
+    /// temporary copies. This is not a storage quota or a bound on Swift/Speech allocations.
+    /// Existing per-file input and validation work limits apply. Cancellation is cooperative.
+    static func streamCoarse(
+        localFile: URL, locale: Locale, limits: SpeechFileLimits, maxGroupBytes: Int,
+        sink: @escaping @Sendable (TimedTranscriptRun) async throws -> Void
+    ) async throws {
+        guard maxGroupBytes > 0 else { throw TranscriptValidationError.invalidLimits }
+        let (session, validation) = try await prepare(localFile: localFile, locale: locale, limits: limits)
+        try await SpeechSessionRunner.streamCoarse(
+            session, limits: validation, maxGroupBytes: maxGroupBytes, sink: sink)
+    }
+
     private static func prepare(
         localFile: URL, locale: Locale, limits: SpeechFileLimits
     ) async throws -> (AppleSpeechFileSession, TranscriptValidationLimits) {
@@ -141,6 +158,54 @@ public enum SpeechFileTranscriber {
         case .downloading: throw SpeechFileError.unavailable(.downloading)
         @unknown default: throw SpeechFileError.unavailable(.unknown)
         }
+    }
+}
+
+enum SpeechCoarseGroupError: Error, Sendable, Equatable {
+    case groupLimitExceeded
+}
+
+/// Access is serial: the runner awaits each input and finishes only after the session succeeds.
+private actor SpeechCoarseGroups {
+    private let maxBytes: Int
+    private let sink: @Sendable (TimedTranscriptRun) async throws -> Void
+    private var pending: TimedTranscriptRun?
+    private var pendingBytes = 0
+
+    init(maxBytes: Int, sink: @escaping @Sendable (TimedTranscriptRun) async throws -> Void) {
+        self.maxBytes = maxBytes
+        self.sink = sink
+    }
+
+    func accept(_ run: TimedTranscriptRun) async throws {
+        try Task.checkCancellation()
+        let bytes = run.text.utf8.count
+        guard bytes <= maxBytes else { throw SpeechCoarseGroupError.groupLimitExceeded }
+        if let current = pending {
+            if run.start < current.end {
+                guard bytes <= maxBytes - pendingBytes else { throw SpeechCoarseGroupError.groupLimitExceeded }
+                pending = TimedTranscriptRun(text: current.text + run.text, start: current.start, end: run.end)
+                pendingBytes += bytes
+                return
+            }
+            try await sink(current)
+            try Task.checkCancellation()
+        }
+        pending = run
+        pendingBytes = bytes
+    }
+
+    func finish() async throws {
+        try Task.checkCancellation()
+        do {
+            if let pending { try await sink(pending) }
+        } catch {
+            try Task.checkCancellation()
+            throw error
+        }
+        try Task.checkCancellation()
+        pending = nil
+        pendingBytes = 0
     }
 }
 
@@ -342,6 +407,19 @@ enum SpeechSessionRunner {
         try await runSession(session) {
             try await session.stream(limits: limits, maxRunBytes: maxRunBytes, sink: sink)
         }
+    }
+
+    static func streamCoarse(
+        _ session: any SpeechFileSession, limits: TranscriptValidationLimits, maxGroupBytes: Int,
+        sink: @escaping @Sendable (TimedTranscriptRun) async throws -> Void
+    ) async throws {
+        guard maxGroupBytes > 0 else { throw TranscriptValidationError.invalidLimits }
+        let groups = SpeechCoarseGroups(maxBytes: maxGroupBytes, sink: sink)
+        // Bound each copied attributed run before it reaches the coalescer.
+        try await stream(session, limits: limits, maxRunBytes: maxGroupBytes) { run in
+            try await groups.accept(run)
+        }
+        try await groups.finish()
     }
 
     private static func runSession<Value: Sendable>(
