@@ -220,7 +220,8 @@ jobs:
             -only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu \
             -only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext \
             -only-testing:AudiobookshelfUITests/SearchNavigationTests \
-            -only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch
+            -only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch \
+            -only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testRegularToCompactRepair
 
       - name: Upload the iPad UI test results
         if: failure() && steps.ipad-ui-tests.outcome == 'failure'
