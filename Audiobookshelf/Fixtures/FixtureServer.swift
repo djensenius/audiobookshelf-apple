@@ -356,10 +356,10 @@
                 page["sortBy"] = LibrarySortKey.title.rawValue
                 page["sortDesc"] = descending
             }
-            let limit = max(1, Int(query.first(where: { $0.name == "limit" })?.value ?? "") ?? 20)
+            let limit = max(0, Int(query.first(where: { $0.name == "limit" })?.value ?? "") ?? 20)
             let pageNumber = max(0, Int(query.first(where: { $0.name == "page" })?.value ?? "") ?? 0)
             let start = min(pageNumber, books.count) * min(limit, books.count)
-            page["results"] = Array(books.dropFirst(start).prefix(limit))
+            page["results"] = limit == 0 ? books : Array(books.dropFirst(start).prefix(limit))
             page["total"] = books.count
             page["limit"] = limit
             page["page"] = pageNumber

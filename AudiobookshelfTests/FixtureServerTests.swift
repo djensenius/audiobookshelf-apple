@@ -144,6 +144,15 @@ struct FixtureServerTests {
         await #expect(throws: APIError.notFound) { try await client.send(AuthorEndpoints.author(id: "aut_unknown")) }
     }
 
+    @Test func authorBooksWithZeroLimitAreUnlimited() async throws {
+        let query = LibraryQuery(filter: .authors(id: "aut_austen"), page: 1, limit: 0)
+        let page = try await client.filteredBooksPage(libraryID: SampleLibrary.libraryID, query: query)
+        #expect(page.results.map(\.id) == ["li_pride", "li_emma"])
+        #expect(page.total == 2)
+        #expect(page.limit == 0)
+        #expect(page.page == 1)
+    }
+
     @Test func authorBooksSortByTitleBeforePaging() async throws {
         var query = AuthorsPresentation.booksQuery
         query.filter = .authors(id: "aut_austen")
