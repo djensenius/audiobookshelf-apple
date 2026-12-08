@@ -16,8 +16,8 @@ import SwiftData
         case incompleteDownload
         /// A cover-only download's local item doesn't exist (it was deleted meanwhile).
         case itemNotFound
-        /// The store wasn't made with ``init(sharingWith:)``, so it can't hand a download over
-        /// atomically with the `DownloadStore`'s writes.
+        /// The store wasn't made with ``init(sharingWith:)``, so it can't hand a download over,
+        /// or delete an episode with its downloads, atomically with the `DownloadStore`'s writes.
         case downloadsNotShared
     }
 
@@ -49,9 +49,9 @@ import SwiftData
         public var discardedRecords: [DownloadRecordDTO] = []
     }
 
-    /// Sets ``handOffWillSave`` (tests only).
-    func setHandOffWillSave(_ hook: (() throws -> Void)?) {
-        handOffWillSave = hook
+    /// Sets ``willSave`` (tests only).
+    func setWillSave(_ hook: (() throws -> Void)?) {
+        willSave = hook
     }
 
     /// What ``handOff(recordID:now:)`` did.
@@ -73,9 +73,12 @@ import SwiftData
     }
 
     var pendingCommitFailure: (any Error)?
-    /// A test seam: runs inside ``handOff(recordID:now:)`` after it read the record, before it
-    /// saves, so a test can commit a competing write in between.
-    var handOffWillSave: (() throws -> Void)?
+    /// A test seam: runs inside ``handOff(recordID:now:)``,
+    /// ``deleteEpisode(itemID:episodeId:deletingEmptyItem:now:)`` and
+    /// ``deleteItemDiscardingCompletions(id:)`` once their changes are made, before they save, so
+    /// a test can look at the store from another context, or commit a competing write, in
+    /// between; throwing fails the transaction.
+    var willSave: (() throws -> Void)?
     private var observers: [UUID: Observer] = [:]
 
     private struct Observer {
@@ -146,7 +149,7 @@ import SwiftData
             }
             let item = LocalLibraryItemDTO(try apply(record, coverUpdatedAt: nil, now: now))
             modelContext.delete(model)
-            try handOffWillSave?()
+            try willSave?()
             return .completed(item, record: record)
         }
     }
@@ -303,6 +306,7 @@ import SwiftData
     public func deleteEpisode(
         itemID: UUID, episodeId: String, deletingEmptyItem: Bool = false, now: Date = .now
     ) throws -> EpisodeDeletion? {
+        guard sharesDownloads else { throw StoreError.downloadsNotShared }
         defer { notifyObservers() }
         return try commit {
             guard let item = try fetchItem(id: itemID) else { return nil }
@@ -328,6 +332,7 @@ import SwiftData
                 deletion.deletedItem = LocalLibraryItemDTO(item)
                 modelContext.delete(item)
             }
+            try willSave?()
             return deletion
         }
     }
@@ -357,6 +362,7 @@ import SwiftData
                 connectionID: item.serverConnectionID, libraryItemId: item.libraryItemId
             ) { !$0.isCoverOnly && Self.holds(deleted, mediaOf: $0.key) }
             modelContext.delete(item)
+            try willSave?()
             return ItemDeletion(item: deleted, discardedRecords: discarded)
         }
     }

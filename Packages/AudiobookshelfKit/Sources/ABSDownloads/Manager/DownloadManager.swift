@@ -225,8 +225,16 @@ public actor DownloadManager {
                 await cancelOrphanedRefetch(record.id)
             }
             // Not awaited: an item another operation holds, or a slow progress store, mustn't
-            // hold up a launch or a background wake (#835). Each run repeats it.
-            startupRepair = Task { [weak self] in await self?.repairProgressLinks() }
+            // hold up a launch or a background wake (#835). Each run repeats it. It holds the
+            // manager for one item at a time, so the manager can go away meanwhile; its deinit
+            // then cancels the rest.
+            startupRepair = Task { [weak self] in
+                guard let items = await self?.itemsToRepair() else { return }
+                for item in items {
+                    guard !Task.isCancelled, let self else { return }
+                    await self.repairProgressLinks(of: item)
+                }
+            }
         }
         try locations.prepare()
     }
@@ -236,41 +244,44 @@ public actor DownloadManager {
         await startupRepair?.value
     }
 
-    /// Links the progress of every downloaded media that isn't linked to its local item. The engine hands a
-    /// download over to its local item in one transaction, but links its progress only after
-    /// (``complete(_:as:)``), so a process that ends between them leaves the media unlinked, and
-    /// nothing replays the completion. The local items are the durable record of what to link.
-    private func repairProgressLinks() async {
-        guard let progressLinking else { return }
-        let items: [LocalLibraryItemDTO]
+    /// The local items whose downloaded media ``start()`` links the progress of, where it isn't
+    /// linked to them. The engine hands a download over to its local item in one transaction,
+    /// but links its progress only after (``complete(_:as:)``), so a process that ends between
+    /// them leaves the media unlinked, and nothing replays the completion. The local items are
+    /// the durable record of what to link.
+    private func itemsToRepair() async -> [LocalLibraryItemDTO] {
+        guard progressLinking != nil else { return [] }
         do {
-            items = try await localItems.allItems()
+            return try await localItems.allItems()
         } catch {
             logError("Couldn't read downloads to link their progress", error)
-            return
+            return []
         }
-        for item in items {
-            let itemKey = Self.key(of: item)
-            let keys: [MediaKey]
-            if item.mediaType == .book {
-                keys = Self.hasDownloaded(itemKey, in: item) ? [itemKey] : []
-            } else {
-                keys = Set(item.files.compactMap(\.episodeId)).sorted().map {
-                    MediaKey(
-                        serverConnectionID: itemKey.serverConnectionID, libraryItemId: itemKey.libraryItemId,
-                        episodeId: $0)
-                }
+    }
+
+    /// ``itemsToRepair()``'s repair of one item.
+    private func repairProgressLinks(of item: LocalLibraryItemDTO) async {
+        guard let progressLinking else { return }
+        let itemKey = Self.key(of: item)
+        let keys: [MediaKey]
+        if item.mediaType == .book {
+            keys = Self.hasDownloaded(itemKey, in: item) ? [itemKey] : []
+        } else {
+            keys = Set(item.files.compactMap(\.episodeId)).sorted().map {
+                MediaKey(
+                    serverConnectionID: itemKey.serverConnectionID, libraryItemId: itemKey.libraryItemId,
+                    episodeId: $0)
             }
-            guard !keys.isEmpty else { continue }
-            await holdingItem(itemKey) {
-                // Read again under the hold: a deletion may have removed it meanwhile.
-                guard let current = try? await localItems.item(id: item.id) else { return }
-                for key in keys where Self.hasDownloaded(key, in: current) {
-                    do {
-                        try await progressLinking.repairLink(key: key, itemID: item.id)
-                    } catch {
-                        logError("Couldn't link progress to a download", error)
-                    }
+        }
+        guard !keys.isEmpty else { return }
+        await holdingItem(itemKey) {
+            // Read again under the hold: a deletion may have removed it meanwhile.
+            guard let current = try? await localItems.item(id: item.id) else { return }
+            for key in keys where Self.hasDownloaded(key, in: current) {
+                do {
+                    try await progressLinking.repairLink(key: key, itemID: item.id)
+                } catch {
+                    logError("Couldn't link progress to a download", error)
                 }
             }
         }

@@ -147,13 +147,13 @@ import Testing
             progressLinking: LocalProgressStoreLinker(store: reopenedProgress))
         try await relaunchedManager.start()
         #expect(await relaunched.activate())
-        await relaunchedManager.holdingItem(record.key) {}
+        await relaunchedManager.waitForStartupRepair()
         let recovered = try #require(try await reopenedProgress.progress(for: record.key))
         #expect(recovered.localLibraryItemID == item.id)
     }
 
     /// A record paused as its last part completed is not finalised at launch: it waits for the
-    /// listener's resume (#835).
+    /// listener's resume, which hands it over without a request (#835).
     @Test func aPausedCompleteRecordWaitsForItsResume() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "legacy-complete-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -170,11 +170,24 @@ import Testing
         let store = DownloadStore(modelContainer: reopened.container)
         let localItems = LocalItemStore(sharingWith: store)
         let engine = harness.makeEngine(store: store, localItems: localItems, registry: DownloadEngineRegistry())
+        let manager = DownloadManager(
+            store: store, localItems: localItems, engine: engine, locations: harness.locations,
+            capacity: FakeCapacity(), clock: harness.clock)
+        try await manager.start()
         #expect(await engine.activate())
+        await engine.processPendingEvents()
 
         #expect(try await store.record(id: record.id) != nil)
         #expect(try await localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1") == nil)
         #expect(try Data(contentsOf: harness.fileURL("li_1/1.mp3")) == bytes)
+
+        #expect(try await manager.resume(recordID: record.id))
+        await engine.processPendingEvents()
+
+        #expect(try await store.record(id: record.id) == nil)
+        let item = try await localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1")
+        #expect(item?.files.map(\.size) == [11])
+        #expect(harness.requests.isEmpty)
     }
 
     /// Simulates restart after the local-item upsert but before the completed record is removed.

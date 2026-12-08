@@ -1,5 +1,6 @@
 import ABSCore
 import Foundation
+import SwiftData
 import Testing
 
 @testable import ABSData
@@ -587,6 +588,82 @@ import Testing
         release.finish()
         await manager.waitForStartupRepair()
         #expect(linker.calls == [.repair(fixture.key(item), itemID)])
+    }
+
+    /// The repair reads the item again once it holds it: one deleted after the repair listed
+    /// the downloads, and before it took its hold, isn't linked again (#835).
+    @Test func theProgressLinkRepairSkipsAnItemDeletedBeforeItsHold() async throws {
+        let fixture = try await ManagerFixture()
+        let item = LibraryItemFixtures.book()
+        let itemID = try await fixture.storeDownloaded(item).id
+        let linker = FakeProgressLinker(recordingRepairs: true)
+        let manager = fixture.makeManager(progressLinking: linker)
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        let (holding, holdingContinuation) = AsyncStream.makeStream(of: Void.self)
+        let deletion = Task {
+            await manager.holdingItem(fixture.key(item)) {
+                holdingContinuation.yield()
+                for await _ in held {}
+                _ = try? await fixture.localItems.deleteItem(id: itemID)
+            }
+        }
+        _ = await holding.first { _ in true }
+
+        try await manager.start()
+        #expect(await fixture.checkpoints.first { $0 == .waiting(fixture.key(item)) } != nil)
+        release.finish()
+        await deletion.value
+        await manager.waitForStartupRepair()
+
+        #expect(linker.calls.isEmpty)
+    }
+
+    /// Only downloaded media is linked: a book with only its cover isn't, and each downloaded
+    /// episode of a podcast is.
+    @Test func theProgressLinkRepairLinksEachDownloadedMedia() async throws {
+        let fixture = try await ManagerFixture()
+        // A book left with only its cover.
+        try await fixture.storeDownloaded(LibraryItemFixtures.book())
+        let context = ModelContext(fixture.container)
+        for file in try context.fetch(FetchDescriptor<LocalFile>()) {
+            context.delete(file)
+        }
+        try context.save()
+        let book = try #require(try await fixture.localItems.allItems().first)
+        try #require(book.files.isEmpty && book.coverRelativePath != nil)
+        let podcast = LibraryItemFixtures.podcast()
+        try await fixture.storeDownloaded(podcast, episodeID: "ep_1")
+        let podcastID = try await fixture.storeDownloaded(podcast, episodeID: "ep_2").id
+        let linker = FakeProgressLinker(recordingRepairs: true)
+        let manager = fixture.makeManager(progressLinking: linker)
+
+        try await manager.start()
+        await manager.waitForStartupRepair()
+
+        #expect(
+            linker.calls == [
+                .repair(fixture.key(podcast, episodeID: "ep_1"), podcastID),
+                .repair(fixture.key(podcast, episodeID: "ep_2"), podcastID),
+            ])
+    }
+
+    /// A key is downloaded as one local item at most, so the repair replaces a link to another
+    /// item (one a failed detach left) with its download's.
+    @Test func theProgressLinkRepairReplacesALinkToAnotherItem() async throws {
+        let fixture = try await ManagerFixture()
+        let item = LibraryItemFixtures.book()
+        let itemID = try await fixture.storeDownloaded(item).id
+        let progress = LocalProgressStore(modelContainer: fixture.container)
+        let linker = LocalProgressStoreLinker(store: progress)
+        try await progress.recordEdit(
+            ProgressEdit(audio: .init(currentTime: 30, duration: 600, progress: 0.05)), for: fixture.key(item))
+        try await linker.link(key: fixture.key(item), itemID: UUID())
+        let manager = fixture.makeManager(progressLinking: linker)
+
+        try await manager.start()
+        await manager.waitForStartupRepair()
+
+        #expect(try await progress.progress(for: fixture.key(item))?.localLibraryItemID == itemID)
     }
 
     @Test func linksProgressWhenARecordCompletes() async throws {

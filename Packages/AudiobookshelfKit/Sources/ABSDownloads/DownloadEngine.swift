@@ -654,7 +654,10 @@ public actor DownloadEngine {
     /// resume data. Pauses and resumes of a record run one at a time, in call order.
     ///
     /// - Returns: `false` when the record doesn't exist, or has failed or completed meanwhile:
-    ///   checked in the state's write, so a failure saved after the caller read it stays.
+    ///   checked in the state's write, so a failure saved after the caller read it stays. A
+    ///   record whose parts have all completed isn't paused, so it is finalised (a sign-out's
+    ///   pause would otherwise strand it); a pause saved before its last part completed stays,
+    ///   and the record is finalised once it is resumed.
     @discardableResult
     public func pause(recordID: UUID) async throws -> Bool {
         try await serialized(recordID) { try await $0.performPause(recordID) }
@@ -662,6 +665,8 @@ public actor DownloadEngine {
 
     private func performPause(_ recordID: UUID) async throws -> Bool {
         guard let record = try await readRecord(store, recordID) else { return false }
+        // Completed meanwhile: left for its finalisation (#835). One already paused stays so.
+        guard !record.isComplete || record.state == .paused else { return false }
         guard try await store.setState(.paused, forRecord: recordID, expecting: [.queued, .downloading, .paused])
         else { return false }
         pendingRecordFailures.remove(recordID)
@@ -2154,7 +2159,8 @@ public actor DownloadEngine {
     /// paused record isn't handed over until the listener resumes it, nor is one an earlier
     /// build wrote (see ``performActivation()``). A failure is logged; the next activation
     /// repeats it. A held connection's record (``undiscardedSignOuts``) is left to the quiesce or
-    /// activation that releases the hold, also when the hold begins just before the hand-off.
+    /// activation that releases the hold. A hold that begins after the check before the hand-off
+    /// doesn't stop it: that sign-out race is deferred to #846.
     private func finalise(_ record: DownloadRecordDTO) async {
         guard !record.isLegacy, !undiscardedSignOuts.contains(record.key.serverConnectionID),
             finalising.insert(record.id).inserted

@@ -2,11 +2,12 @@ import ABSCore
 import Foundation
 import SwiftData
 
-/// The only writer of `DownloadRecord` and `DownloadPart` (ADR 0003).
+/// The writer of `DownloadRecord` and `DownloadPart` (ADR 0003), apart from the transactions a
+/// `LocalItemStore` made with `init(sharingWith:)` runs in this store's context, on its
+/// executor (#835): a hand-off (`handOff(recordID:now:)`) makes a completed download's item and
+/// deletes its record, and a deletion of an item or episode deletes its downloads (#826).
 ///
-/// It never writes `LocalLibraryItem` or `LocalFile`: when a download completes, the engine
-/// hands it over with `LocalItemStore.handOff(recordID:now:)`, which makes the item and deletes
-/// the record in one transaction, on this store's executor (#835).
+/// It never writes `LocalLibraryItem` or `LocalFile`.
 @ModelActor public actor DownloadStore: StoreActor {
     public enum StoreError: Error, Equatable {
         /// The record's server connection doesn't exist (it was removed).

@@ -541,12 +541,14 @@ Model notes:
   or after a hand-off, and a record deleted, replaced or paused since it was read,
   or written by an earlier build, makes no item. A store made otherwise refuses to
   hand over. A download paused as its last part completed waits for the listener
-  to resume it, and is then handed over without a request. Activation hands over
-  every complete record left. `DownloadStore` never writes `LocalLibraryItem` or
-  `LocalFile`. Progress is linked after the hand-off, so every
-  `DownloadManager.start()` repairs, without waiting for it, the progress link of
-  each downloaded media that isn't linked to its item. Covers are best effort
-  (#846). Deleting a local item, or an episode, deletes in the same transaction
+  to resume it, and is then handed over without a request; a pause (a sign-out's
+  included) that comes after its last part completed leaves it to be handed over.
+  Activation hands over every complete record left. `DownloadStore` never writes
+  `LocalLibraryItem` or `LocalFile`. Progress is linked after the hand-off, so
+  every `DownloadManager.start()` repairs, without waiting for it, the progress
+  link of each downloaded media that isn't linked to its item, one item at a time;
+  a link a failed detach left to a deleted item isn't cleared (#846). Covers are
+  best effort (#846). Deleting a local item, or an episode, deletes in the same transaction
   the downloads of the media it holds, complete or not, whenever they were
   created (#826): a replacement under way is cancelled and its transfers stopped
   without resume data, so it can't bring the media back. Downloads of other media

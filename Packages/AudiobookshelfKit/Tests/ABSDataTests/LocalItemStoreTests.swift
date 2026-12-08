@@ -204,7 +204,7 @@ import Testing
     }
 
     @Test func podcastEpisodesMergeIntoOneItem() async throws {
-        let (store, _) = try makeStore()
+        let (store, _, _) = try makeSharedStores()
         let episode1 = Fixtures.podcastSnapshot.episodes[0]
         var episode2 = episode1
         episode2.id = "ep_2"
@@ -241,7 +241,7 @@ import Testing
 
     /// With `deletingEmptyItem`, the last episode takes the item with it, in one transaction.
     @Test func deletingTheLastEpisodeCanDeleteTheItem() async throws {
-        let (store, _) = try makeStore()
+        let (store, _, _) = try makeSharedStores()
         let episode1 = Fixtures.podcastSnapshot.episodes[0]
         var episode2 = episode1
         episode2.id = "ep_2"
@@ -397,7 +397,7 @@ import Testing
         let (store, downloads, _) = try makeSharedStores()
         let saved = try await downloads.upsertRecord(bookDownload(parts: bookParts)).record
         let competing = Mutex<Task<Bool, any Error>?>(nil)
-        await store.setHandOffWillSave {
+        await store.setWillSave {
             competing.withLock {
                 $0 = Task {
                     deleting
@@ -421,7 +421,7 @@ import Testing
 
     /// Without the shared executor, a write another context saves between the hand-off's read
     /// and its save would be lost (reproduced before ``LocalItemStore/init(sharingWith:)``), so
-    /// a store made without it refuses to hand over.
+    /// a store made without it refuses to hand over, or to delete an episode with its downloads.
     @Test func aStoreNotSharingTheDownloadsCannotHandOver() async throws {
         let (store, container) = try makeStore()
         let saved = try await DownloadStore(modelContainer: container).upsertRecord(bookDownload(parts: bookParts))
@@ -431,6 +431,11 @@ import Testing
             try await store.handOff(recordID: saved.id, now: now)
         }
         #expect(try await store.allItems().isEmpty)
+        let item = try await store.upsertFromDownload(episodeDownload(.init(id: "ep_1", title: "Episode 1")), now: now)
+        await #expect(throws: LocalItemStore.StoreError.downloadsNotShared) {
+            try await store.deleteEpisode(itemID: item.id, episodeId: "ep_1")
+        }
+        #expect(try await store.item(id: item.id)?.files.count == 1)
     }
 
     /// The other order: a pause or deletion after the hand-off saved finds the record gone.
@@ -446,6 +451,119 @@ import Testing
         #expect(try await downloads.setState(.paused, forRecord: saved.id) == false)
         #expect(try await downloads.deleteRecord(saved.id) == nil)
         #expect(try await store.allItems().count == 1)
+    }
+
+    /// What another context sees saved: local items, their files and download records.
+    private struct Saved: Equatable, Sendable {
+        var items: Int
+        var files: Int
+        var records: Int
+    }
+
+    private static func saved(in container: ModelContainer) throws -> Saved {
+        let context = ModelContext(container)
+        return Saved(
+            items: try context.fetchCount(FetchDescriptor<LocalLibraryItem>()),
+            files: try context.fetchCount(FetchDescriptor<LocalFile>()),
+            records: try context.fetchCount(FetchDescriptor<DownloadRecord>()))
+    }
+
+    /// How a probed transaction ends.
+    enum Outcome: CaseIterable, Sendable {
+        case saves
+        /// Thrown by the probe, once the changes are made.
+        case changesThrow
+        case saveFails
+    }
+
+    /// Runs `transaction` with a probe just before its save, which another context can't see
+    /// any of its changes at, and ends it as `outcome` says. Returns what the probe saw.
+    private func probe(
+        _ store: LocalItemStore, _ container: ModelContainer, _ outcome: Outcome,
+        _ transaction: () async throws -> Void
+    ) async throws -> Saved {
+        let seen = Mutex<Saved?>(nil)
+        await store.setWillSave {
+            let saved = try Self.saved(in: container)
+            seen.withLock { $0 = saved }
+            if outcome == .changesThrow { throw CocoaError(.fileWriteNoPermission) }
+        }
+        if outcome == .saveFails { await store.failNextCommit(with: CocoaError(.fileWriteNoPermission)) }
+        if outcome == .saves {
+            try await transaction()
+        } else {
+            await #expect(throws: CocoaError.self) { try await transaction() }
+        }
+        await store.setWillSave(nil)
+        #expect(await !store.hasUncommittedChanges)
+        return try #require(seen.withLock { $0 })
+    }
+
+    /// A hand-off saves the item and the record's deletion together: nothing of it is saved
+    /// before its one save, and a failure in its changes or its save leaves the record as it was
+    /// and no item.
+    @Test(arguments: Outcome.allCases)
+    func aHandOffIsOneSave(outcome: Outcome) async throws {
+        let (store, downloads, container) = try makeSharedStores()
+        let saved = try await downloads.upsertRecord(bookDownload(parts: bookParts)).record
+
+        let seen = try await probe(store, container, outcome) {
+            _ = try await store.handOff(recordID: saved.id, now: now)
+        }
+
+        #expect(seen == Saved(items: 0, files: 0, records: 1))
+        if outcome == .saves {
+            #expect(try Self.saved(in: container) == Saved(items: 1, files: 3, records: 0))
+        } else {
+            #expect(try Self.saved(in: container) == seen)
+            #expect(try await downloads.record(id: saved.id) == saved)
+            #expect(try await store.allItems().isEmpty)
+            #expect(await !downloads.hasUncommittedChanges)
+        }
+    }
+
+    /// Deleting an item deletes it, its files and its media's downloads in one save (#826).
+    @Test(arguments: Outcome.allCases)
+    func deletingAnItemIsOneSave(outcome: Outcome) async throws {
+        let (store, downloads, container) = try makeSharedStores()
+        let item = try await store.upsertFromDownload(bookDownload(parts: bookParts), now: now)
+        let replacement = try await downloads.upsertRecord(bookDownload(parts: bookParts)).record
+
+        let seen = try await probe(store, container, outcome) {
+            _ = try await store.deleteItemDiscardingCompletions(id: item.id)
+        }
+
+        #expect(seen == Saved(items: 1, files: 3, records: 1))
+        if outcome == .saves {
+            #expect(try Self.saved(in: container) == Saved(items: 0, files: 0, records: 0))
+        } else {
+            #expect(try Self.saved(in: container) == seen)
+            #expect(try await store.item(id: item.id) == item)
+            #expect(try await downloads.record(id: replacement.id) == replacement)
+        }
+    }
+
+    /// Deleting an episode deletes its files, its entry and its downloads in one save (#826).
+    @Test(arguments: Outcome.allCases)
+    func deletingAnEpisodeIsOneSave(outcome: Outcome) async throws {
+        let (store, downloads, container) = try makeSharedStores()
+        let first = episodeDownload(.init(id: "ep_1", title: "Episode 1"))
+        _ = try await store.upsertFromDownload(first, now: now)
+        let item = try await store.upsertFromDownload(episodeDownload(.init(id: "ep_2", title: "Episode 2")), now: now)
+        let replacing = try await downloads.upsertRecord(first).record
+
+        let seen = try await probe(store, container, outcome) {
+            _ = try await store.deleteEpisode(itemID: item.id, episodeId: "ep_1", deletingEmptyItem: true)
+        }
+
+        #expect(seen == Saved(items: 1, files: 2, records: 1))
+        if outcome == .saves {
+            #expect(try Self.saved(in: container) == Saved(items: 1, files: 1, records: 0))
+        } else {
+            #expect(try Self.saved(in: container) == seen)
+            #expect(try await store.item(id: item.id) == item)
+            #expect(try await downloads.record(id: replacing.id) == replacing)
+        }
     }
 
     /// A cover-only record whose item is gone is deleted by its hand-off, which makes no item.
@@ -609,7 +727,7 @@ import Testing
 
     /// Every write sends the observed connection's items again, most recently added first.
     @Test(.timeLimit(.minutes(1))) func updatesSendTheCurrentItemsThenEveryChange() async throws {
-        let (store, _) = try makeStore()
+        let (store, _, _) = try makeSharedStores()
         let book = try await store.upsertFromDownload(bookDownload(parts: bookParts), now: now)
         var updates = try await store.updates(serverConnectionID: Fixtures.connectionID).makeAsyncIterator()
         #expect(await updates.next()?.map(\.id) == [book.id])

@@ -3755,6 +3755,27 @@ import Testing
         #expect(harness.requests.isEmpty)
     }
 
+    /// A sign-out's pause leaves a download whose parts have all completed to its finalisation,
+    /// so it isn't stranded paused (#835).
+    @Test func aSignOutDoesNotPauseACompleteDownload() async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let record = try await harness.addRecord(parts: [UUID()], state: .downloading, partState: .completed)
+        let engine = harness.makeEngine()
+        let paused = Mutex<Bool?>(nil)
+
+        #expect(
+            await engine.quiesce(connectionID: harness.connectionID) {
+                let didPause = try? await engine.pause(recordID: record.id)
+                paused.withLock { $0 = didPause }
+            })
+
+        #expect(paused.withLock { $0 } == false)
+        #expect(try await harness.store.record(id: record.id) == nil)
+        let item = try await harness.localItems.item(serverConnectionID: harness.connectionID, libraryItemId: "li_1")
+        #expect(item?.files.map(\.size) == [11])
+        #expect(harness.requests.isEmpty)
+    }
+
     @Test func failedFinalisationIsRetriedOnActivate() async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
         let partID = UUID()
