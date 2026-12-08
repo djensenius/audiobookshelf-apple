@@ -61,14 +61,22 @@ public final class AudioFileSnapshot {
         else {
             throw SystemError(operation: "directory URL", code: EINVAL)
         }
+        // Validate the exact bytes passed to `open`, not Characters: a `/` followed by a
+        // combining mark is one Character, which would hide a `.` or `..` component.
         guard !directory.path(percentEncoded: false).utf8.contains(0),
-            var path = directory.withUnsafeFileSystemRepresentation({ $0.map { String(cString: $0) } })
+            var path = directory.withUnsafeFileSystemRepresentation({
+                $0.map { Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1)) }
+            })
         else {
             throw SystemError(operation: "directory URL", code: EINVAL)
         }
-        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
-        guard path.hasPrefix("/"),
-            !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+        let slash = CChar(UInt8(ascii: "/"))
+        let dot = CChar(UInt8(ascii: "."))
+        while path.count > 2 && path[path.count - 2] == slash { path.remove(at: path.count - 2) }
+        guard path.first == slash,
+            !path.dropLast().split(separator: slash).contains(where: {
+                $0.elementsEqual([dot]) || $0.elementsEqual([dot, dot])
+            })
         else {
             throw SystemError(operation: "directory URL", code: EINVAL)
         }

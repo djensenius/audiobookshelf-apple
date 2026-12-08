@@ -172,6 +172,58 @@ import Testing
         }
     }
 
+    @Test func rejectsDotComponentsHiddenByCombiningMarksBeforeCloning() throws {
+        try withDirectory { directory in
+            let source = directory.appending(path: "source")
+            try Data("bytes".utf8).write(to: source)
+            let handle = try FileHandle(forReadingFrom: source)
+            defer { try? handle.close() }
+            // A combining mark after `/` joins it into one Character, but `open` still sees the
+            // separator, so each of these would otherwise open a real directory via `.` or `..`.
+            let path = directory.path(percentEncoded: false)
+            try FileManager.default.createDirectory(
+                atPath: path + "/trusted/\u{301}target", withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(atPath: path + "/\u{301}target", withIntermediateDirectories: true)
+            let urls = [
+                URL(fileURLWithPath: path + "/trusted/../\u{301}target", isDirectory: true),
+                URL(fileURLWithPath: path + "/trusted/./\u{301}target", isDirectory: true),
+                URL(fileURLWithPath: path + "/trusted/\u{301}target/../\u{301}target", isDirectory: true),
+                URL(fileURLWithPath: path + "/trusted/\u{301}target/..", isDirectory: true),
+                try #require(URL(string: directory.absoluteString + "trusted/%2E%2E/%CC%81target")),
+            ]
+            var cloneCalls = 0
+            for url in urls {
+                #expect(throws: AudioFileSnapshot.SystemError(operation: "directory URL", code: EINVAL)) {
+                    try AudioFileSnapshot(
+                        sourceFD: handle.fileDescriptor, directory: url,
+                        clone: { _, _, _ in
+                            cloneCalls += 1
+                            errno = EIO
+                            return -1
+                        })
+                }
+            }
+            #expect(cloneCalls == 0)
+        }
+    }
+
+    @Test func acceptsDotsFollowedByCombiningMarksAsOrdinaryNames() throws {
+        try withDirectory { directory in
+            let source = directory.appending(path: "source")
+            try Data("bytes".utf8).write(to: source)
+            let handle = try FileHandle(forReadingFrom: source)
+            defer { try? handle.close() }
+            for name in [".\u{301}", "..\u{301}", "\u{301}"] {
+                let destination = directory.appending(path: name, directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+                let snapshot = try AudioFileSnapshot(sourceFD: handle.fileDescriptor, directory: destination)
+                defer { try? snapshot.release() }
+                #expect(try Data(contentsOf: snapshot.url) == Data("bytes".utf8))
+                try snapshot.release()
+            }
+        }
+    }
+
     @Test func rejectsEncodedDirectorySeparatorsBeforeCloning() throws {
         try withDirectory { directory in
             let source = directory.appending(path: "source")
