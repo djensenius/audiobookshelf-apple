@@ -257,7 +257,8 @@ public actor DownloadEngine {
     /// overtake that save, which the launch then repairs; until it has, another launch would
     /// read the stop's `queued` and be refused once the save lands, so it waits.
     private var savingRunning: [UUID: [CheckedContinuation<Void, Never>]] = [:]
-    /// The last resume-data sweep failed; the next ``activate()`` runs it again.
+    /// The last resume-data sweep failed or was skipped for a store reset; the next
+    /// ``activate()`` runs it again.
     private var isResumeDataSweepPending = false
     /// Parts sealed while a retried sweep reads the records, which it keeps; `nil` otherwise.
     private var sealedDuringSweep: Set<UUID>?
@@ -1400,11 +1401,13 @@ public actor DownloadEngine {
 
     /// Deletes resume data no record references: a record went though its blob's delete failed
     /// (#515). Run with no suspension since `records` was read; parts still stopping, or sealed
-    /// while a retry read the records, are kept.
+    /// while a retry read the records, are kept. A sweep skipped while the downloads await the
+    /// listener's decision stays pending, so the same session's next activation sweeps once the
+    /// decision is made (or the marker can be read).
     private func sweepResumeData(records: [DownloadRecordDTO]) {
         guard sweepsOrphanedResumeData else { return }
         guard (try? downloadsAwaitDecision()) == false else {
-            isResumeDataSweepPending = false
+            isResumeDataSweepPending = true
             return
         }
         let kept = Set(records.flatMap(\.parts).map(\.id)).union(stopping.keys).union(sealedDuringSweep ?? [])
@@ -1553,6 +1556,9 @@ public actor DownloadEngine {
         // The last generation's marker goes first, so no file moved before this launch can
         // complete the part, even if the process ends before the new marker is written.
         locations.clearTransferMarker(partID: partID)
+        // Before the new attempt is saved: a task of the previous one moves no file from here
+        // on, and a move of it already under way ends first.
+        delegate.setAttempt(nil, for: partID)
         if let beginningAttempt { await beginningAttempt(partID) }
         do {
             guard try await beginRunning(partID, expecting: startable, attempt: .begin(token)) else {

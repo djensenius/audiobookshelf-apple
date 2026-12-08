@@ -12,6 +12,14 @@ final class EPUBReaderController {
         case notAnObject
         /// The reader was closed (``close()``).
         case closed
+        /// The reader returned an unknown source inspection result.
+        case invalidInspectionResult
+    }
+
+    /// A rejection-only observation, never authority over a rendered document.
+    /// Every case, including `unverified`, forbids using it as narrated or visible text.
+    enum SourceInspection: String {
+        case invalidLimits, unavailable, ambiguous, unsupported, limitExceeded, unverified
     }
 
     let webView: WKWebView
@@ -28,6 +36,7 @@ final class EPUBReaderController {
     private(set) var isClosed = false
     /// The commands the page is still running, failed by ``close()``.
     private var pending: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    private var pendingInspections: [UUID: CheckedContinuation<SourceInspection, any Error>] = [:]
 
     /// - Parameter loadBook: Fetches a book's bytes for `absreader://book/<id>.epub`.
     init(
@@ -80,6 +89,43 @@ final class EPUBReaderController {
         }
     }
 
+    /// Inspects at most one currently loaded candidate source without returning its content.
+    /// This diagnostic never authorizes extraction and is not valid across reader changes.
+    func inspectCurrentSource(nodes: Int = 4096, units: Int = 65536) async throws -> SourceInspection {
+        try await inspectSource("inspectSource", nodes: nodes, units: units)
+    }
+
+    /// Observes an explicitly armed view load; every result still rejects extraction or display.
+    func inspectCurrentViewBinding(nodes: Int = 4096, units: Int = 65536) async throws -> SourceInspection {
+        try await inspectSource("inspectViewBinding", nodes: nodes, units: units)
+    }
+
+    private func inspectSource(_ operation: String, nodes: Int, units: Int) async throws -> SourceInspection {
+        guard !isClosed else { throw CommandError.closed }
+        let id = UUID()
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingInspections[id] = continuation
+            webView.callAsyncJavaScript(
+                "return window.absReader.\(operation)(limits)",
+                arguments: ["limits": ["nodes": nodes, "units": units]], in: nil, in: .page
+            ) { [weak self] result in
+                MainActor.assumeIsolated {
+                    guard let continuation = self?.pendingInspections.removeValue(forKey: id) else { return }
+                    switch result {
+                    case .success(let value):
+                        guard let raw = value as? String, let inspection = SourceInspection(rawValue: raw) else {
+                            continuation.resume(throwing: CommandError.invalidInspectionResult)
+                            return
+                        }
+                        continuation.resume(returning: inspection)
+                    case .failure(let error):
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        }
+    }
+
     /// Ends the reader page, for a reader that's gone: the commands it was still running fail with
     /// ``CommandError/closed``, it stops posting events, and a blank page replaces it, which stops
     /// epub.js. Off screen, the page gets no animation frames, so an `open` sent before the reader
@@ -91,6 +137,9 @@ final class EPUBReaderController {
         let stranded = pending.values
         pending = [:]
         for continuation in stranded { continuation.resume(throwing: CommandError.closed) }
+        let inspections = pendingInspections.values
+        pendingInspections = [:]
+        for continuation in inspections { continuation.resume(throwing: CommandError.closed) }
         gestures.uninstall()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: EPUBMessageHandler.name)
         webView.stopLoading()

@@ -559,7 +559,9 @@ Model notes:
   carries the part's current attempt; any other, including an earlier build's
   part-only task, is cancelled, and the session delegate moves a file only for a
   task of the part's current attempt, so a stale transfer can't overwrite a newer
-  one. Requests authenticate with an `Authorization` header added when the task
+  one: a launch invalidates the previous attempt before saving its new one, and
+  the delegate checks the attempt and moves the file under a per-part lock that
+  attempt changes also take. Requests authenticate with an `Authorization` header added when the task
   is created or resumed (never `?token=`), so only token-free paths are stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived
   original and current requests, including the `Authorization` header and custom
@@ -769,7 +771,8 @@ Model notes:
   store (also when finishing an interrupted move): the fresh store refers to none
   of the downloaded files, so while it exists (or can't be checked) the orphan
   sweep from #73 (P4-02) and the download engine's resume-data sweep both skip
-  entirely, keeping every file. The listener is to decide whether to keep or
+  entirely, keeping every file; the engine's skipped sweep stays pending, so its
+  next activation sweeps once the marker is gone. The listener is to decide whether to keep or
   delete them (#835; the prompt is #846). `DataStack.resolveDownloadsDecision()`
   removes it. The server still holds synced progress.
 
