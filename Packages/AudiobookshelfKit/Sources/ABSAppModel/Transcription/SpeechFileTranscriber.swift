@@ -184,7 +184,8 @@ private actor SpeechCoarseGroups {
         if let current = pending {
             if run.start < current.end {
                 guard bytes <= maxBytes - pendingBytes else { throw SpeechCoarseGroupError.groupLimitExceeded }
-                pending = TimedTranscriptRun(text: current.text + run.text, start: current.start, end: run.end)
+                pending = TimedTranscriptRun(
+                    text: current.text + run.text, start: current.start, end: max(current.end, run.end))
                 pendingBytes += bytes
                 return
             }
