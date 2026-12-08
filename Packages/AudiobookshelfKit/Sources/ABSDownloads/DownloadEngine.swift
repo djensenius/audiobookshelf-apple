@@ -2102,8 +2102,9 @@ public actor DownloadEngine {
     /// Publishes a staged file to the part's destination: a cover through
     /// ``DownloadedCoverPublisher``, then its staged copy goes; any other file is moved. A
     /// staged file that is gone was published by an earlier try whose save failed: the move
-    /// isn't rolled back with the store. Activation finds an audio file moved before a crash
-    /// (``movedFileSize(_:_:)``); a part of unknown size, or a cover, downloads again instead.
+    /// isn't rolled back with the store. Activation finds a file moved before a crash
+    /// (``movedFileSize(_:_:)``); a part of unknown size (which includes covers, planned
+    /// without a size) downloads again instead.
     ///
     /// It runs inside ``DownloadStore/completePart(partID:attemptID:finalBytes:now:publishing:)``,
     /// on the store executor that `LocalItemStore` shares, so it holds up hand-offs and
