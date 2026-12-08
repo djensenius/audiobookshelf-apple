@@ -13,9 +13,15 @@ import Testing
         var moved: Data?
     }
 
+    static let attempt = UUID()
+
     /// Runs one task answered with `reply` for a part of `expectedBytes`; the suite's time
-    /// limit bounds the wait.
-    private func transfer(_ reply: StubReply, expectedBytes: Int64 = 11) async -> Outcome {
+    /// limit bounds the wait. The task's description carries `taskAttempt` (none for a legacy
+    /// task) and the target `targetAttempt`.
+    private func transfer(
+        _ reply: StubReply, expectedBytes: Int64 = 11, taskAttempt: UUID? = Self.attempt,
+        targetAttempt: UUID? = Self.attempt
+    ) async -> Outcome {
         let host = "\(UUID().uuidString.lowercased()).stub.test"
         let root = FileManager.default.temporaryDirectory.appending(path: "session-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -25,10 +31,11 @@ import Testing
         let session = StubDownloadSession(delegate: delegate)
         defer { session.finishTasksAndInvalidate() }
         let partID = UUID()
-        delegate.setTarget(.init(destination: destination, expectedBytes: expectedBytes), for: partID)
+        delegate.setTarget(
+            .init(destination: destination, expectedBytes: expectedBytes, attemptID: targetAttempt), for: partID)
         let task = session.downloadTask(
             with: URLRequest(url: URL(string: "https://\(host)/abs/api/items/li_1/file/1/download")!))
-        task.taskDescription = partID.uuidString
+        task.taskDescription = [partID, taskAttempt].compactMap { $0?.uuidString }.joined(separator: ":")
         task.resume()
 
         var result: DownloadTaskResult?
@@ -77,6 +84,21 @@ import Testing
 
         #expect(outcome.result == .moved(bytes: 11))
         #expect(outcome.moved == Data("audio-bytes".utf8))
+    }
+
+    /// Only a task of the part's current attempt moves its file: a surviving task of another
+    /// attempt or of an earlier build (no attempt) can't overwrite it, nor can any task before
+    /// the part has an attempt (#835).
+    @Test(
+        arguments: [(UUID(), Self.attempt), (nil, Self.attempt), (Self.attempt, nil), (nil, nil)] as [(UUID?, UUID?)])
+    func onlyTheCurrentAttemptMovesTheFile(taskAttempt: UUID?, targetAttempt: UUID?) async {
+        let outcome = await transfer(.status(200), taskAttempt: taskAttempt, targetAttempt: targetAttempt)
+
+        guard case .moveFailed(_, isOutOfSpace: false) = outcome.result else {
+            Issue.record("Unexpected \(String(describing: outcome.result))")
+            return
+        }
+        #expect(outcome.moved == nil)
     }
 
     /// An error body whose length happens to match the expected size.

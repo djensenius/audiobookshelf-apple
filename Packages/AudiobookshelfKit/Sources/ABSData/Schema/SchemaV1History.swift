@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 // `SchemaV1` changed in place on main while it was the only schema: a plan without stages let
-// SwiftData infer each additive change. Once the plan has a stage, SwiftData only opens a store
+// SwiftData infer each additive change. With the V1 → V2 stage, SwiftData only opens a store
 // whose model matches a schema in the plan (otherwise Core Data 134504, unknown model version),
 // so every shape `SchemaV1` ever had on main is listed here, frozen, and chained to `SchemaV1`
 // by lightweight stages. Each store still records version 1.0.0; SwiftData matches the stored

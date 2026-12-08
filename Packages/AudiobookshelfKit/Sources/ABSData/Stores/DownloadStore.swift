@@ -36,14 +36,23 @@ import SwiftData
         case notFound
     }
 
-    /// What ``startPart(partID:expecting:now:)`` did.
+    /// What ``startPart(partID:expecting:attempt:now:)`` did.
     public enum PartStart: Sendable, Equatable {
-        /// The part wasn't started (see ``DownloadStore/beginRunning(partID:expecting:now:)``).
+        /// The part wasn't started (see ``DownloadStore/beginRunning(partID:expecting:attempt:now:)``).
         case refused
         /// The part is running; its record was already `.downloading`.
         case started
         /// The part is running, and its record `recordID` moved from `.queued` to `.downloading`.
         case startedRecord(UUID)
+    }
+
+    /// The transfer a start is for (`DownloadPart.attemptID`).
+    public enum PartAttempt: Sendable, Equatable {
+        /// A new transfer: the part records its ID.
+        case begin(UUID)
+        /// A transfer that survived a relaunch: refused unless the part records its ID, so a
+        /// stale or legacy transfer can't take over the part.
+        case adopt(UUID)
     }
 
     var pendingCommitFailure: (any Error)?
@@ -52,7 +61,7 @@ import SwiftData
     /// `id` and `createdAt`, in one transaction. Parts are matched by `id`: existing ones are
     /// overwritten from the DTO, new ones inserted and missing ones deleted. This whole-DTO write
     /// is only for creating and reconciling a download; the engine's updates go through
-    /// ``beginRunning(partID:expecting:now:)``,
+    /// ``beginRunning(partID:expecting:attempt:now:)``,
     /// ``updateProgress(partID:bytesWritten:expectedBytes:now:)``,
     /// ``setPartState(_:partID:taskIdentifier:error:hasResumeData:retryCount:requeue:now:)`` and
     /// ``completePart(partID:finalBytes:now:)``. A part passed here as `.completed` must carry its
@@ -181,7 +190,45 @@ import SwiftData
                     !record.parts.isEmpty && !record.parts.contains { $0.state != completed }
                 }
             )
-        )
+        ).filter { !$0.isLegacy }
+    }
+
+    /// Resets every record an earlier build wrote (`DownloadRecord.storeVersion` is `nil`) to
+    /// download again, in one write (#835): that build kept no record of which transfer moved a
+    /// file, so its state is unknown. Each part is queued without progress, retries, error,
+    /// resume data, task or attempt, so no surviving transfer is adopted for it and its files
+    /// are replaced in place, never deleted. A downloading record is queued; a queued, paused or
+    /// failed one keeps its state, so one the listener stopped waits to be resumed or retried.
+    /// The record then counts as current. Repeating it changes nothing.
+    ///
+    /// - Returns: the IDs of the records reset.
+    @discardableResult
+    public func resetLegacyRecords(now: Date = .now) throws -> [UUID] {
+        // Read in the same actor turn as the write; with nothing to reset there is no write.
+        let models = try modelContext.fetch(
+            FetchDescriptor<DownloadRecord>(predicate: #Predicate { $0.storeVersion == nil }))
+        guard !models.isEmpty else { return [] }
+        return try commit {
+            for model in models {
+                for part in model.parts {
+                    part.state = DownloadPartState.queued.rawValue
+                    part.bytesWritten = 0
+                    part.retryCount = 0
+                    part.lastError = nil
+                    part.lastErrorCode = nil
+                    part.hasResumeData = false
+                    part.taskIdentifier = nil
+                    part.attemptID = nil
+                }
+                switch model.stateValue {
+                case .queued, .paused, .failed: break
+                case .downloading, nil: model.state = DownloadState.queued.rawValue
+                }
+                model.storeVersion = 2
+                model.updatedAt = now
+            }
+            return models.map(\.id).sorted { $0.uuidString < $1.uuidString }
+        }
     }
 
     public func part(id: UUID) throws -> DownloadPartDTO? {
@@ -208,7 +255,9 @@ import SwiftData
         partID: UUID, bytesWritten: Int64, expectedBytes: Int64, now: Date = .now
     ) throws -> Bool {
         try commit {
-            guard let part = try fetchPart(id: partID), part.stateValue != .completed else { return false }
+            guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil,
+                part.stateValue != .completed
+            else { return false }
             part.bytesWritten = bytesWritten
             part.expectedBytes = expectedBytes
             part.record?.updatedAt = now
@@ -245,7 +294,7 @@ import SwiftData
     ) throws -> Bool {
         guard state != .completed else { throw StoreError.completionNeedsFinalBytes }
         return try commit {
-            guard let part = try fetchPart(id: partID) else { return false }
+            guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil else { return false }
             if part.stateValue == .completed, !requeue { return false }
             if let taskIdentifier {
                 for other in try fetchParts(taskIdentifier: taskIdentifier) where other.id != partID {
@@ -282,17 +331,25 @@ import SwiftData
     /// retry count and the resume-data flag are kept.
     ///
     /// - Returns: whether the part was started.
-    public func beginRunning(partID: UUID, expecting: Set<DownloadPartState>, now: Date = .now) throws -> Bool {
-        try startPart(partID: partID, expecting: expecting, now: now) != .refused
+    public func beginRunning(
+        partID: UUID, expecting: Set<DownloadPartState>, attempt: PartAttempt? = nil, now: Date = .now
+    ) throws -> Bool {
+        try startPart(partID: partID, expecting: expecting, attempt: attempt, now: now) != .refused
     }
 
-    /// ``beginRunning(partID:expecting:now:)``, telling whether it moved the record from
-    /// `.queued` to `.downloading`, so the engine can report that change once.
-    public func startPart(partID: UUID, expecting: Set<DownloadPartState>, now: Date = .now) throws -> PartStart {
+    /// ``beginRunning(partID:expecting:attempt:now:)``, telling whether it moved the record from
+    /// `.queued` to `.downloading`, so the engine can report that change once. With `attempt`,
+    /// the same write records a new transfer's ID, or refuses a surviving transfer of another
+    /// attempt (``PartAttempt``); without it, the attempt isn't checked or changed.
+    public func startPart(
+        partID: UUID, expecting: Set<DownloadPartState>, attempt: PartAttempt? = nil, now: Date = .now
+    ) throws -> PartStart {
         try commit {
-            guard let part = try fetchPart(id: partID), let record = part.record, let state = part.stateValue,
+            guard let part = try fetchPart(id: partID), let record = part.record, record.storeVersion != nil,
+                let state = part.stateValue,
                 state != .completed, expecting.contains(state)
             else { return .refused }
+            if case .adopt(let attemptID) = attempt, part.attemptID != attemptID { return .refused }
             let start: PartStart
             switch record.stateValue {
             case .queued:
@@ -305,6 +362,7 @@ import SwiftData
             part.taskIdentifier = nil
             part.lastError = nil
             part.lastErrorCode = nil
+            if case .begin(let attemptID) = attempt { part.attemptID = attemptID }
             record.updatedAt = now
             return start
         }
@@ -322,7 +380,8 @@ import SwiftData
     @discardableResult
     public func queuePart(partID: UUID, expecting: Set<DownloadPartState>, now: Date = .now) throws -> Bool {
         try commit {
-            guard let part = try fetchPart(id: partID), let state = part.stateValue, state != .completed,
+            guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil,
+                let state = part.stateValue, state != .completed,
                 expecting.contains(state)
             else { return false }
             part.state = DownloadPartState.queued.rawValue
@@ -344,7 +403,9 @@ import SwiftData
         partID: UUID, hasResumeData: Bool? = nil, retryCount: Int? = nil, now: Date = .now
     ) throws -> Bool {
         try commit {
-            guard let part = try fetchPart(id: partID), part.stateValue != .completed else { return false }
+            guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil,
+                part.stateValue != .completed
+            else { return false }
             if let hasResumeData { part.hasResumeData = hasResumeData }
             if let retryCount { part.retryCount = retryCount }
             part.record?.updatedAt = now
@@ -367,7 +428,7 @@ import SwiftData
     @discardableResult
     public func completePart(partID: UUID, finalBytes: Int64, now: Date = .now) throws -> Bool {
         try commit {
-            guard let part = try fetchPart(id: partID) else { return false }
+            guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil else { return false }
             part.state = DownloadPartState.completed.rawValue
             part.bytesWritten = finalBytes
             if part.expectedBytes <= 0 { part.expectedBytes = finalBytes }
@@ -401,7 +462,8 @@ import SwiftData
         _ state: DownloadState, forRecord id: UUID, expecting: Set<DownloadState>, now: Date = .now
     ) throws -> Bool {
         try commit {
-            guard let model = try fetchRecord(id: id), let current = model.stateValue, expecting.contains(current)
+            guard let model = try fetchRecord(id: id),
+                let current = model.stateValue, expecting.contains(current)
             else { return false }
             model.state = state.rawValue
             model.updatedAt = now

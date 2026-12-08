@@ -12,6 +12,9 @@ public struct DownloadRecordDTO: Sendable, Equatable, Identifiable {
     public var mediaType: MediaType
     public var title: String
     public var state: DownloadState
+    /// Whether an earlier build wrote the record (`DownloadRecord.storeVersion` is `nil`): its
+    /// state is unknown until `DownloadStore.resetLegacyRecords(now:)` resets it.
+    public var isLegacy: Bool
     /// The destination directory, relative to the downloads root.
     public var relativeDirectory: String
     public var createdAt: Date
@@ -27,6 +30,7 @@ public struct DownloadRecordDTO: Sendable, Equatable, Identifiable {
         mediaType: MediaType,
         title: String,
         state: DownloadState = .queued,
+        isLegacy: Bool = false,
         relativeDirectory: String,
         createdAt: Date = .now,
         updatedAt: Date = .now,
@@ -39,6 +43,7 @@ public struct DownloadRecordDTO: Sendable, Equatable, Identifiable {
         self.mediaType = mediaType
         self.title = title
         self.state = state
+        self.isLegacy = isLegacy
         self.relativeDirectory = relativeDirectory
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -82,6 +87,10 @@ public struct DownloadPartDTO: Sendable, Equatable, Identifiable {
     /// The stable code of ``lastError``'s failure, a `DownloadFailureCode` raw value
     /// (`failureCode` in ABSDownloads), for a localised message; `nil` while there's none.
     public var lastErrorCode: String?
+    /// The transfer the part was last started with (`DownloadPart.attemptID`). Only
+    /// `DownloadStore.startPart(partID:expecting:attempt:now:)` changes a stored one: a
+    /// whole-record write keeps it.
+    public var attemptID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -100,7 +109,8 @@ public struct DownloadPartDTO: Sendable, Equatable, Identifiable {
         hasResumeData: Bool = false,
         retryCount: Int = 0,
         lastError: String? = nil,
-        lastErrorCode: String? = nil
+        lastErrorCode: String? = nil,
+        attemptID: UUID? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -119,6 +129,7 @@ public struct DownloadPartDTO: Sendable, Equatable, Identifiable {
         self.retryCount = retryCount
         self.lastError = lastError
         self.lastErrorCode = lastErrorCode
+        self.attemptID = attemptID
     }
 }
 
@@ -138,6 +149,7 @@ extension DownloadRecordDTO {
             mediaType: record.mediaTypeValue,
             title: record.title,
             state: record.stateValue ?? .failed,
+            isLegacy: record.storeVersion == nil,
             relativeDirectory: record.relativeDirectory,
             createdAt: record.createdAt,
             updatedAt: record.updatedAt,
@@ -166,11 +178,12 @@ extension DownloadPartDTO {
             hasResumeData: part.hasResumeData,
             retryCount: part.retryCount,
             lastError: part.lastError,
-            lastErrorCode: part.lastErrorCode
+            lastErrorCode: part.lastErrorCode,
+            attemptID: part.attemptID
         )
     }
 
-    /// Copies every field except `id` into `part`.
+    /// Copies every field except `id` and `attemptID` into `part`.
     func apply(to part: DownloadPart) {
         part.kind = kind.rawValue
         part.serverPath = serverPath
@@ -208,7 +221,8 @@ extension DownloadPartDTO {
             hasResumeData: hasResumeData,
             retryCount: retryCount,
             lastError: lastError,
-            lastErrorCode: lastErrorCode
+            lastErrorCode: lastErrorCode,
+            attemptID: attemptID
         )
     }
 

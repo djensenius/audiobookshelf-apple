@@ -75,11 +75,26 @@ extension URLSessionTask {
     /// The `taskDescription` prefix of a task in the engine's foreground session (#467).
     static let foregroundPrefix = "foreground:"
 
-    /// The part ID the engine stores in `taskDescription`, after ``foregroundPrefix`` for a
-    /// foreground task.
+    /// The part ID the engine stores in `taskDescription`, optionally followed by `:` and an
+    /// attempt ID, after ``foregroundPrefix`` for a foreground task. A part-only description is
+    /// a legacy task, which an earlier build created.
     var partID: UUID? {
+        guard let fields = descriptionFields,
+            fields.count == 1 || (fields.count == 2 && UUID(uuidString: String(fields[1])) != nil)
+        else { return nil }
+        return UUID(uuidString: String(fields[0]))
+    }
+
+    /// The transfer the task is for (`DownloadPart.attemptID`); `nil` for a legacy task.
+    var attemptID: UUID? {
+        guard partID != nil, let fields = descriptionFields, fields.count == 2 else { return nil }
+        return UUID(uuidString: String(fields[1]))
+    }
+
+    private var descriptionFields: [Substring]? {
         guard let description = taskDescription else { return nil }
-        return UUID(uuidString: isForeground ? String(description.dropFirst(Self.foregroundPrefix.count)) : description)
+        let payload = isForeground ? description.dropFirst(Self.foregroundPrefix.count) : description[...]
+        return payload.split(separator: ":", omittingEmptySubsequences: false)
     }
 
     /// Whether the task belongs to the engine's foreground session.
@@ -98,12 +113,17 @@ extension URLSessionTask {
 /// system deletes it when the callback returns) and forwards everything else, in order, to
 /// the engine through ``events``. It outlives sessions: a recreated session gets the same one.
 final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
-    /// Where a part's file goes, its size when known, and the most it may have.
+    /// Where a part's file goes, its size when known, the most it may have, and the attempt
+    /// whose file it is.
     struct Target: Sendable {
         var destination: URL
         var expectedBytes: Int64
         var maxBytes: Int64? = nil
         var cover: DownloadedCoverPublisher.Destination? = nil
+        /// The part's current transfer (`DownloadPart.attemptID`): only a task of it moves a
+        /// file, so a surviving task of another attempt or an earlier build can't overwrite the
+        /// part's file (#835). `nil` (a part not yet started since a reset) moves none.
+        var attemptID: UUID?
     }
 
     let events: AsyncStream<DownloadSessionEvent>
@@ -170,7 +190,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
 
     /// Checks the response, then moves the file. A body that isn't the file (see
     /// ``classify(response:task:)``, empty, or the wrong size) never reaches the media
-    /// location, nor does one over the target's `maxBytes`.
+    /// location, nor does one over the target's `maxBytes`, nor one of a task that isn't the
+    /// target's attempt (``Target/attemptID``).
     ///
     /// The file must have the length the server declared, or for a 200 the planned size (the
     /// file changed since the download was planned, or the server compressed it). After a 206
@@ -181,6 +202,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
         if let rejected = Self.classify(response: task.response, task: task) { return rejected }
         guard let partID = task.partID, let target = targets.withLock({ $0[partID] }) else {
             return .moveFailed("The download has no destination.", isOutOfSpace: false)
+        }
+        guard let attemptID = task.attemptID, attemptID == target.attemptID else {
+            return .moveFailed("The download is another attempt's.", isOutOfSpace: false)
         }
         let size = DownloadLocations.fileSize(at: location) ?? task.countOfBytesReceived
         guard size > 0 else { return .failed(DownloadTransferFailure(URLError(.zeroByteResource))) }

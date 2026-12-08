@@ -538,9 +538,13 @@ Model notes:
   `DownloadStore.deleteRecord(_:)`. `DownloadStore` never writes
   `LocalLibraryItem` or `LocalFile`. A crash between the two steps is repaired at
   launch by running the same sequence for records whose parts are all
-  `completed`. Each
-  `URLSessionTask.taskDescription` is the part's `id`; `taskIdentifier` is only a
-  lookup cache. Requests authenticate with an `Authorization` header added when the
+  `completed`, except a record an earlier build wrote (see `SchemaV2` below). Each
+  `URLSessionTask.taskDescription` is `<part id>:<attempt id>`, the part's `id`
+  and its current `attemptID`, a new one for each launch (#835); `taskIdentifier`
+  is only a lookup cache. A surviving task is adopted only if it carries the
+  part's current attempt; any other, including an earlier build's part-only task,
+  is cancelled, and the session delegate moves a file only for a task of the
+  part's current attempt, so a stale transfer can't overwrite a newer one. Requests authenticate with an `Authorization` header added when the
   task is created or resumed (never `?token=`), so only token-free paths are
   stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived
@@ -690,16 +694,31 @@ Model notes:
   (`public typealias LocalMediaProgress = SchemaV1.LocalMediaProgress`) point at
   the current version; code outside `ABSData/Schema/` uses only the typealiases.
 - `enum ABSMigrationPlan: SchemaMigrationPlan` lists every shipped shape, oldest
-  first, then `SchemaV1`. `SchemaV1` was edited in place by seven merges while the
-  plan had no stages, so stores on disk have seven shapes, all recorded as 1.0.0.
-  Once the plan has a stage, SwiftData opens only a store whose entity hashes match
-  a listed schema (otherwise Core Data 134504, `unknownDataStoreSchema`). The
-  frozen shapes live in `SchemaV1History.swift`, chained to `SchemaV1` by
-  lightweight stages and pinned by their entity hashes (#835).
+  first, then `SchemaV1` and `SchemaV2`. `SchemaV1` was edited in place by seven
+  merges while the plan had no stages, so stores on disk have seven shapes, all
+  recorded as 1.0.0. Once the plan has a stage, SwiftData opens only a store whose
+  entity hashes match a listed schema (otherwise Core Data 134504,
+  `unknownDataStoreSchema`). The frozen shapes live in `SchemaV1History.swift`,
+  chained to `SchemaV1` by lightweight stages and pinned by their entity hashes
+  (#835).
 - A shipped schema is never edited. **Any** change to a stored property,
   attribute option, relationship, `#Unique` or `#Index` adds a new `SchemaVn` (a
   full copy of the models) and a migration stage. Old `SchemaVn` files are frozen,
   never deleted.
+- `SchemaV2` (2.0.0, #835) adds `DownloadRecord.storeVersion` (2 when this build
+  wrote the record) and `DownloadPart.attemptID` (the transfer a part's surviving
+  task must carry to be adopted), both optional, so the V1 → V2 stage is
+  lightweight. A record migrated from V1 (`storeVersion == nil`) has an unknown
+  state: no earlier build recorded which transfer moved a file. The download
+  engine's activation first resets each such record to download again
+  (`DownloadStore.resetLegacyRecords(now:)`): every part queued without progress,
+  resume data or attempt, a downloading record queued, a paused or failed one kept
+  as it is. Nothing is finalised from it, no survivor is adopted for it, and its
+  files are replaced in place, never deleted. Until the reset, transfer writes
+  refuse it; a deletion still discards it. An older build's process still running
+  after the upgrade can write the store after the stage; the owner accepted that
+  risk (#835): its new records are reset at the next activation, and anything else
+  it changes isn't guarded.
 - Use `.lightweight` for additive changes: a new optional or defaulted property, a
   new model, an index change, or a rename with `originalName:`. Use `.custom` when
   data must be transformed, for example deduplicating rows before adding a

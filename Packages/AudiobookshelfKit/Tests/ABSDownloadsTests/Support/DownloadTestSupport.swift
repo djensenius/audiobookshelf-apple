@@ -256,12 +256,13 @@ final class DownloadHarness: Sendable {
     /// `beforeRequest` can hold a request before the stub records or answers it.
     init(
         keyStore: any ResumeDataKeyStore = MemoryKeyStore(), customHeaders: [String: String] = [:],
+        storeLocation: DataStack.Location = .inMemory,
         beforeRequest: StubDownloadProtocol.HandlerHook? = nil,
         handler: @escaping StubDownloadProtocol.Handler
     ) async throws {
         self.keyStore = keyStore
         (completionStream, completionContinuation) = AsyncStream.makeStream()
-        let container = try DataStack(location: .inMemory).container
+        let container = try DataStack(location: storeLocation).container
         let connection = try await ServerConnectionStore(modelContainer: container).upsertLogin(
             address: ServerAddress("https://\(host)/abs")!, userId: "usr_1", username: "reader",
             authMethod: .local, serverVersion: "2.26.0")
@@ -393,10 +394,23 @@ final class DownloadHarness: Sendable {
         }
     }
 
+    /// The attempt a test's surviving transfer belongs to: a record added with it as its
+    /// `attemptID` adopts a survivor described by ``survivorDescription(_:)``.
+    static let survivingAttempt = UUID(uuidString: "5E1F0000-0000-4000-8000-000000000835")!
+
+    /// The `taskDescription` of a surviving transfer of `partID`'s ``survivingAttempt``.
+    static func survivorDescription(_ partID: UUID) -> String {
+        "\(partID.uuidString):\(survivingAttempt.uuidString)"
+    }
+
     /// A record of `parts` audio files for `li_1`, saved to the store.
+    ///
+    /// - Parameter attemptID: the attempt every part was last started with, as a launch
+    ///   records it (`DownloadStore.PartAttempt`); a survivor needs it to be adopted.
     @discardableResult
     func addRecord(
-        parts: [UUID], state: DownloadState = .queued, partState: DownloadPartState = .queued
+        parts: [UUID], state: DownloadState = .queued, partState: DownloadPartState = .queued,
+        attemptID: UUID? = nil
     ) async throws -> DownloadRecordDTO {
         let record = DownloadRecordDTO(
             key: MediaKey(serverConnectionID: connectionID, libraryItemId: "li_1"),
@@ -407,7 +421,7 @@ final class DownloadHarness: Sendable {
                     id: id, kind: .audio, serverPath: DownloadRequests.filePath(itemID: "li_1", ino: "\(index + 1)"),
                     filename: "\(index + 1).mp3", mimeType: "audio/mpeg", serverIno: "\(index + 1)",
                     trackIndex: index + 1, expectedBytes: 11, bytesWritten: partState == .completed ? 11 : 0,
-                    destinationRelativePath: "li_1/\(index + 1).mp3", state: partState)
+                    destinationRelativePath: "li_1/\(index + 1).mp3", state: partState, attemptID: attemptID)
             })
         return try await store.upsertRecord(record).record
     }

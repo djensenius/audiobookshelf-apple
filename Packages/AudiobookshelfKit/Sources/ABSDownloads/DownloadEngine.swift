@@ -82,12 +82,16 @@ public struct DownloadProgress: Sendable, Equatable {
 /// - A connection with custom headers uses a foreground session instead (#467), whose
 ///   delegate refuses every redirect off the server; its tasks' `taskDescription` has the
 ///   `foreground:` prefix, and they are paused on ``deactivate()``.
-/// - Each task's `taskDescription` is its part ID, which is how tasks are matched to parts
-///   after a relaunch; the store's `taskIdentifier` is only a cache.
-/// - A task is only created once ``DownloadStore/beginRunning(partID:expecting:now:)`` has
-///   moved its part to `running`, so a launch from a stale read can't restart a part that has
-///   since completed, been stopped, failed for good or been deleted. A transfer that survived
-///   a relaunch is only adopted the same way; otherwise it stops, keeping its resume data.
+/// - Each task's `taskDescription` is its part ID and attempt ID (`<part>:<attempt>`), which is
+///   how tasks are matched to parts after a relaunch; the store's `taskIdentifier` is only a
+///   cache. A task an earlier build created has only the part ID: it has no attempt.
+/// - A task is only created once ``DownloadStore/beginRunning(partID:expecting:attempt:now:)``
+///   has moved its part to `running` and recorded the new attempt, so a launch from a stale read
+///   can't restart a part that has since completed, been stopped, failed for good or been
+///   deleted. A transfer that survived a relaunch is only adopted the same way, and only for the
+///   attempt its part records (#835); otherwise it stops, keeping its resume data, or, for
+///   another attempt's or an earlier build's transfer, is cancelled. Its file is never moved:
+///   the delegate moves a file only for the part's current attempt.
 /// - Requests carry `Authorization: Bearer` and the custom headers, never `?token=`. The
 ///   access token is refreshed (or checked) before each task is created or resumed; a 401 for
 ///   the current token recreates the task from a fresh request once.
@@ -138,6 +142,9 @@ public actor DownloadEngine {
         var hasResumeData: Bool
         var maxBytes: Int64?
         var cover: DownloadedCoverPublisher.Destination?
+        /// The part's current transfer (`DownloadPart.attemptID`): only a survivor of it is
+        /// adopted, and only its resume data is kept.
+        var attemptID: UUID?
         /// Until its transfer starts, the part may only start while the app is active (an
         /// automatic resume's or an activation's launch): every later launch of it, after a
         /// network wait or a retry's delay, leaves it queued after a ``deactivate()``. A started
@@ -515,7 +522,7 @@ public actor DownloadEngine {
     /// part that isn't settling. A part being completed or failed for good is skipped entirely:
     /// a completion's save retry keeps its timer, and a failure for good starts the part once it
     /// is settled, with the budget reset then. Set their records to `queued` (or `downloading`)
-    /// first: ``DownloadStore/beginRunning(partID:expecting:now:)`` refuses parts of `paused`
+    /// first: ``DownloadStore/beginRunning(partID:expecting:attempt:now:)`` refuses parts of `paused`
     /// and `failed` records, and a `failed` state the engine couldn't save is dropped.
     ///
     /// A plain start of some parts of a record doesn't restart the siblings that a failure it
@@ -582,7 +589,7 @@ public actor DownloadEngine {
     /// Cancels the given parts' transfers and queues them again. With `keepingResumeData`
     /// the transfer's resume data is sealed so a later ``start(partIDs:)`` continues it;
     /// otherwise any resume data is deleted. Set the record's state first (for example
-    /// `paused`): then ``DownloadStore/beginRunning(partID:expecting:now:)`` refuses to start
+    /// `paused`): then ``DownloadStore/beginRunning(partID:expecting:attempt:now:)`` refuses to start
     /// its parts again, from a relaunch or a launch already under way. Every part's stop is
     /// registered before any cancellation is awaited, and a launch of a part waits for its
     /// stop to finish, so a start during the stop restarts every part. Parts being completed
@@ -1023,6 +1030,12 @@ public actor DownloadEngine {
         // The connections a quiesce, maybe of a previous launch, couldn't finish cleaning up.
         let marked: Set<UUID>
         do {
+            // Before anything reads them: a record an earlier build wrote, migrated or written
+            // since by a process of it still running, downloads again (#835).
+            let reset = try await store.resetLegacyRecords(now: now())
+            if !reset.isEmpty {
+                Log.downloads.notice("Downloading \(reset.count, privacy: .public) earlier downloads again")
+            }
             records = try await loadRecords()
             marked = try locations.connectionsWithSurvivorsToStop()
         } catch {
@@ -1105,7 +1118,7 @@ public actor DownloadEngine {
     }
 
     /// Whether the store still has `partID` running in a download that isn't stopped or failed
-    /// for good, checked in one write by ``DownloadStore/beginRunning(partID:expecting:now:)``
+    /// for good, checked in one write by ``DownloadStore/beginRunning(partID:expecting:attempt:now:)``
     /// (which leaves a running part running). `false` when the store can't be read.
     private func isStillRunning(_ partID: UUID) async -> Bool {
         do {
@@ -1116,11 +1129,13 @@ public actor DownloadEngine {
         }
     }
 
-    /// ``DownloadStore/beginRunning(partID:expecting:now:)``, sending
+    /// ``DownloadStore/beginRunning(partID:expecting:attempt:now:)``, sending
     /// ``DownloadUpdate/recordStarted(recordID:)`` when it moved the part's record from `queued`
     /// to `downloading`.
-    private func beginRunning(_ partID: UUID, expecting: Set<DownloadPartState>) async throws -> Bool {
-        let start = try await store.startPart(partID: partID, expecting: expecting, now: now())
+    private func beginRunning(
+        _ partID: UUID, expecting: Set<DownloadPartState>, attempt: DownloadStore.PartAttempt? = nil
+    ) async throws -> Bool {
+        let start = try await store.startPart(partID: partID, expecting: expecting, attempt: attempt, now: now())
         if case .startedRecord(let recordID) = start {
             updateContinuation.yield(.recordStarted(recordID: recordID))
         }
@@ -1140,13 +1155,14 @@ public actor DownloadEngine {
     }
 
     /// Adopts a transfer that survived a relaunch once
-    /// ``DownloadStore/beginRunning(partID:expecting:now:)`` allows it. If the record was
+    /// ``DownloadStore/beginRunning(partID:expecting:attempt:now:)`` allows it. If the record was
     /// stopped or failed for good, or the store can't be written, the transfer is cancelled
     /// keeping its resume data and its part queued, as ``stop(partIDs:keepingResumeData:)``
-    /// does; if the part completed or was deleted, it is cancelled. A result it finished with
-    /// meanwhile is handled only once the transfer is adopted: otherwise only its resume data
-    /// is kept, and a file it moved stays where it is until the part's next transfer replaces
-    /// it. Activation doesn't complete the part from that file (see ``isStillRunning(_:)``), and
+    /// does; if the part completed or was deleted, it is cancelled. A transfer of another attempt
+    /// or an earlier build is only cancelled, never adopted; it moved no file, and its resume
+    /// data isn't kept. A result it finished with meanwhile is handled only once the transfer is
+    /// adopted: otherwise only the current attempt's resume data is kept, and a file it moved
+    /// stays where it is until the part's next transfer replaces it. Activation doesn't complete the part from that file (see ``isStillRunning(_:)``), and
     /// the next transfer starts a new generation, so the file isn't reused (see
     /// ``movedFileSize(_:_:)``).
     private func reattach(_ task: URLSessionDownloadTask, partID: UUID, activationOwnsSession: Bool = false) async {
@@ -1162,10 +1178,17 @@ public actor DownloadEngine {
     /// Keeps a surviving transfer's result until its adoption is decided. Its resume data is
     /// sealed now, so a stopped part continues from it.
     private func hold(_ result: DownloadTaskResult, of task: URLSessionTask, partID: UUID) {
-        if case .failed(let failure) = result, let data = failure.resumeData {
+        if case .failed(let failure) = result, let data = failure.resumeData, isCurrentAttempt(task, of: partID) {
             contexts[partID]?.hasResumeData = seal(data, partID: partID, task: task)
         }
         heldResults[task.key] = result
+    }
+
+    /// Whether `task` is the transfer of `partID`'s current attempt; a legacy task, which
+    /// carries none, never is.
+    private func isCurrentAttempt(_ task: URLSessionTask, of partID: UUID) -> Bool {
+        guard let attemptID = task.attemptID else { return false }
+        return contexts[partID]?.attemptID == attemptID
     }
 
     private func decideAdoption(of task: URLSessionDownloadTask, partID: UUID) async {
@@ -1173,7 +1196,11 @@ public actor DownloadEngine {
         tasks[partID] = task
         var adopts = false
         do {
-            adopts = try await beginRunning(partID, expecting: [.queued, .running, .failed])
+            // A legacy task, without an attempt, is never adopted (#835).
+            if let attemptID = task.attemptID {
+                adopts = try await beginRunning(
+                    partID, expecting: [.queued, .running, .failed], attempt: .adopt(attemptID))
+            }
         } catch {
             logError("Couldn't record a surviving download; stopping it", error)
         }
@@ -1181,12 +1208,25 @@ public actor DownloadEngine {
         guard adopts else {
             // A deleted or completed part's transfer is cancelled; when the read fails, it stops.
             var isGone = false
+            var isOtherAttempt = false
             do {
-                isGone = try await store.part(id: partID).map { $0.state == .completed } ?? true
+                let part = try await store.part(id: partID)
+                isGone = part.map { $0.state == .completed } ?? true
+                isOtherAttempt = part.map { task.attemptID == nil || $0.attemptID != task.attemptID } ?? false
             } catch {
                 logError("Couldn't read a surviving download", error)
             }
             guard tasks[partID] === task else { return }
+            if !isGone, isOtherAttempt {
+                // A stale or legacy transfer: only it is cancelled. The part, its resume data and
+                // its marker are the current attempt's; a survivor of that one may still be
+                // adopted, and a part left running without one is queued again by the activation.
+                Log.downloads.notice("Not adopting a surviving download of another attempt; cancelling it")
+                tasks[partID] = nil
+                ignoredTasks.insert(task.key)
+                task.cancel()
+                return
+            }
             if isGone {
                 tasks[partID] = nil
                 ignoredTasks.insert(task.key)
@@ -1314,13 +1354,13 @@ public actor DownloadEngine {
                 contexts[part.id] = PartContext(
                     recordID: record.id, connectionID: record.key.serverConnectionID, serverPath: part.serverPath,
                     destination: destination, expectedBytes: part.expectedBytes, hasResumeData: part.hasResumeData,
-                    maxBytes: part.kind == .cover ? Self.maxCoverBytes : nil, cover: cover)
+                    maxBytes: part.kind == .cover ? Self.maxCoverBytes : nil, cover: cover, attemptID: part.attemptID)
                 failures[part.id] = part.retryCount > 0 ? part.retryCount : nil
                 delegate.setTarget(
                     destination.map {
                         .init(
                             destination: $0, expectedBytes: part.expectedBytes, maxBytes: contexts[part.id]?.maxBytes,
-                            cover: cover)
+                            cover: cover, attemptID: part.attemptID)
                     }, for: part.id)
             }
         }
@@ -1328,7 +1368,7 @@ public actor DownloadEngine {
     }
 
     /// Launches the queued and failed parts of `queued` and `downloading` records. The read
-    /// may be stale; ``DownloadStore/beginRunning(partID:expecting:now:)`` refuses the parts
+    /// may be stale; ``DownloadStore/beginRunning(partID:expecting:attempt:now:)`` refuses the parts
     /// that changed since. A ``deactivate()`` meanwhile stops it: background starts aren't reliable.
     private func restartQueuedParts() async {
         let records: [DownloadRecordDTO]
@@ -1382,7 +1422,7 @@ public actor DownloadEngine {
 
     // MARK: - Tasks
 
-    /// Starts `partID` once ``DownloadStore/beginRunning(partID:expecting:now:)`` allows it, then
+    /// Starts `partID` once ``DownloadStore/beginRunning(partID:expecting:attempt:now:)`` allows it, then
     /// creates and resumes its task: from its resume data while it matches the fresh request's
     /// credentials and network access, otherwise from the fresh request. Each launch starts a
     /// new transfer generation (see ``movedFileSize(_:_:)``), so a file already at the
@@ -1431,12 +1471,13 @@ public actor DownloadEngine {
         // complete the part, even if the process ends before the new marker is written.
         locations.clearTransferMarker(partID: partID)
         do {
-            guard try await beginRunning(partID, expecting: startable) else {
+            guard try await beginRunning(partID, expecting: startable, attempt: .begin(token)) else {
                 // Completed, stopped, failed for good or deleted since it was read.
                 if launching[partID] == token { forget(partID) }
                 return
             }
             strandedRunning.remove(partID)
+            contexts[partID]?.attemptID = token
         } catch {
             logError("Couldn't start a download", error)
             if launching[partID] == token {
@@ -1549,14 +1590,15 @@ public actor DownloadEngine {
         }
         let task = resumeData.map(session.downloadTask(withResumeData:)) ?? session.downloadTask(with: request)
         // Before its key is read: the prefix tells the sessions' identifiers apart.
-        task.taskDescription = (isForeground ? URLSessionTask.foregroundPrefix : "") + partID.uuidString
+        task.taskDescription =
+            (isForeground ? URLSessionTask.foregroundPrefix : "") + partID.uuidString + ":" + token.uuidString
         createdTasks.insert(task.key)
         if let notBefore { task.earliestBeginDate = notBefore }
         tasks[partID] = task
         delegate.setTarget(
             .init(
                 destination: destination, expectedBytes: context.expectedBytes, maxBytes: context.maxBytes,
-                cover: context.cover),
+                cover: context.cover, attemptID: token),
             for: partID)
         throttle.reset(partID)
         savingRunning[partID] = savingRunning[partID] ?? []
@@ -2025,12 +2067,14 @@ public actor DownloadEngine {
     }
 
     /// Makes a complete record a local item, then deletes it. A cover-only record whose local
-    /// item is gone is deleted and reported discarded instead. A failure is logged; the next
-    /// activation repeats it. A held connection's record (``undiscardedSignOuts``) is left to
+    /// item is gone is deleted and reported discarded instead. A record an earlier build wrote
+    /// isn't handed over; the activation resets it (see ``performActivation()``). A failure is
+    /// logged; the next activation repeats it. A held connection's record (``undiscardedSignOuts``) is left to
     /// the quiesce or activation that releases the hold, also when the hold begins while the
     /// local item is written.
     private func finalise(_ record: DownloadRecordDTO) async {
-        guard !undiscardedSignOuts.contains(record.key.serverConnectionID), finalising.insert(record.id).inserted
+        guard !record.isLegacy, !undiscardedSignOuts.contains(record.key.serverConnectionID),
+            finalising.insert(record.id).inserted
         else { return }
         defer { finalising.remove(record.id) }
         do {

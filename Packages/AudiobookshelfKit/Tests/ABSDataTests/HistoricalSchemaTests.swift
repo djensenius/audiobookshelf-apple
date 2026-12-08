@@ -93,17 +93,16 @@ private enum ShippedSchemas {
     }
 }
 
-/// The production plan with its last stage (to `SchemaV1`) failing, as a process ending inside
-/// it would.
-private enum InterruptedPlan: SchemaMigrationPlan {
+/// The production plan with its V1 → V2 stage failing, as a process ending inside it would.
+private enum InterruptedV2Plan: SchemaMigrationPlan {
     struct Interrupted: Error {}
 
     static var schemas: [any VersionedSchema.Type] { ABSMigrationPlan.schemas }
     static var stages: [MigrationStage] {
         ABSMigrationPlan.stages.dropLast() + [
             .custom(
-                fromVersion: SchemaV1CloseLookups.self, toVersion: SchemaV1.self,
-                willMigrate: { _ in throw Interrupted() }, didMigrate: nil)
+                fromVersion: SchemaV1.self, toVersion: SchemaV2.self, willMigrate: { _ in throw Interrupted() },
+                didMigrate: nil)
         ]
     }
 }
@@ -243,11 +242,12 @@ extension SchemaV1History.PendingLocalSession {
         #expect((metadata[NSStoreModelVersionIdentifiersKey] as? [String]) == ["1.0.0"])
     }
 
-    @Test func thePlanChainsEveryHistoricalSchemaToV1() {
+    @Test func thePlanChainsEveryHistoricalSchemaToV2() {
         let planned: [Schema.Version] = ABSMigrationPlan.schemas.map { $0.versionIdentifier }
-        let expected: [Schema.Version] = ShippedHashes.cases.map { $0.planned.versionIdentifier }
+        var expected: [Schema.Version] = ShippedHashes.cases.map { $0.planned.versionIdentifier }
+        expected.append(SchemaV2.versionIdentifier)
         #expect(planned == expected)
-        #expect(ABSMigrationPlan.stages.count == ShippedHashes.cases.count - 1)
+        #expect(ABSMigrationPlan.stages.count == ShippedHashes.cases.count)
     }
 
     @Test(arguments: 0..<ShippedHashes.cases.count)
@@ -271,11 +271,12 @@ extension SchemaV1History.PendingLocalSession {
         #expect(try !stack.downloadsAwaitDecision())  // Migrated, not replaced: downloads are known.
         let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
             ofType: NSSQLiteStoreType, at: url, options: [NSReadOnlyPersistentStoreOption: true])
-        #expect((metadata[NSStoreModelVersionIdentifiersKey] as? [String]) == ["1.0.0"])
+        #expect((metadata[NSStoreModelVersionIdentifiersKey] as? [String]) == ["2.0.0"])
     }
 
-    /// The first store migrates in place, keeping its rows; a download keeps its state.
-    @Test func theFirstStoreKeepsItsData() async throws {
+    /// The first store migrates in place; its download is an earlier build's, so it keeps its
+    /// state until the engine's reset queues it to download again, without its progress.
+    @Test func theFirstStoreKeepsItsDataAndMarksItsDownloadsLegacy() async throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
@@ -310,18 +311,31 @@ extension SchemaV1History.PendingLocalSession {
         #expect(item.media == Fixtures.bookSnapshot)
         #expect(item.files.map(\.relativePath) == ["li_1/part1.mp3"])
 
-        let record = try #require(try await DownloadStore(modelContainer: stack.container).record(key: key))
+        let downloads = DownloadStore(modelContainer: stack.container)
+        let record = try #require(try await downloads.record(key: key))
+        #expect(record.isLegacy)
         #expect(record.state == .downloading)
         #expect(record.libraryId == nil)
         #expect(record.parts.map(\.destinationRelativePath) == ["li_2/part1.mp3"])
         #expect(record.parts.map(\.bytesWritten) == [40])
+        #expect(record.parts.map(\.attemptID) == [nil])
         let stored = try #require(context.fetch(FetchDescriptor<DownloadRecord>()).first)
+        #expect(stored.storeVersion == nil)
         #expect(stored.parts.map(\.lastErrorCode) == [nil])
+
+        #expect(try await downloads.resetLegacyRecords() == [record.id])
+        let reset = try #require(try await downloads.record(key: key))
+        #expect(!reset.isLegacy)
+        #expect(reset.state == .queued)
+        #expect(reset.parts.map(\.state) == [.queued])
+        #expect(reset.parts.map(\.bytesWritten) == [0])
+        #expect(reset.parts.map(\.destinationRelativePath) == ["li_2/part1.mp3"])
+        #expect(try await downloads.resetLegacyRecords().isEmpty)
     }
 
-    /// A stage that fails is a generic migration failure (134110): the store is kept, not moved
-    /// aside, and the next open migrates it with its rows.
-    @Test func aFailedStageKeepsTheStoreForTheNextOpen() async throws {
+    /// A V1 → V2 stage that fails is a generic migration failure (134110): the store is kept,
+    /// not moved aside, and the next open migrates it with its download still an earlier build's.
+    @Test func aFailedV2StageKeepsTheStoreForTheNextOpen() async throws {
         let directory = Fixtures.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
@@ -337,13 +351,14 @@ extension SchemaV1History.PendingLocalSession {
                 location: .url(url), allowsSave: true, groupContainerURL: { nil }, fallbackDirectory: directory,
                 makeContainer: { schema, configuration in
                     try ModelContainer(
-                        for: schema, migrationPlan: InterruptedPlan.self, configurations: [configuration])
+                        for: schema, migrationPlan: InterruptedV2Plan.self, configurations: [configuration])
                 })
         }
         #expect(!brokenDirectoryExists(directory))
 
         let stack = try DataStack(location: .url(url))
         let record = try #require(try await DownloadStore(modelContainer: stack.container).record(key: key))
+        #expect(record.isLegacy)
         #expect(record.state == .downloading)
         #expect(record.parts.map(\.destinationRelativePath) == ["li_2/part1.mp3"])
         #expect(try !stack.downloadsAwaitDecision())

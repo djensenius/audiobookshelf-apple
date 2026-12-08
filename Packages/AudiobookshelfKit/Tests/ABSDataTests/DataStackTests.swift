@@ -21,14 +21,14 @@ private enum UnrelatedSchema: VersionedSchema {
     }
 }
 
-/// A plausible next version: SchemaV1 plus one optional attribute, used to simulate a downgrade.
-private enum SupersetSchemaV2: VersionedSchema {
-    static var versionIdentifier: Schema.Version { Schema.Version(2, 0, 0) }
+/// A plausible next version: SchemaV2 plus one optional attribute, used to simulate a downgrade.
+private enum SupersetSchemaV3: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(3, 0, 0) }
     static var models: [any PersistentModel.Type] {
         [
-            ServerConnectionRecord.self, SchemaV1.LocalLibraryItem.self, SchemaV1.LocalFile.self,
-            SchemaV1.LocalMediaProgress.self, SchemaV1.DownloadRecord.self, SchemaV1.DownloadPart.self,
-            SchemaV1.PendingLocalSession.self, SchemaV1.PlaybackHistoryEvent.self, SchemaV1.PendingSessionClose.self,
+            ServerConnectionRecord.self, SchemaV2.LocalLibraryItem.self, SchemaV2.LocalFile.self,
+            SchemaV2.LocalMediaProgress.self, SchemaV2.DownloadRecord.self, SchemaV2.DownloadPart.self,
+            SchemaV2.PendingLocalSession.self, SchemaV2.PlaybackHistoryEvent.self, SchemaV2.PendingSessionClose.self,
         ]
     }
 
@@ -101,10 +101,10 @@ private enum SupersetSchemaV2: VersionedSchema {
 
     @Test func migrationPlanStartsAtV1() {
         // `SchemaV1`'s earlier shapes on main come first (see `HistoricalSchemaTests`).
-        #expect(ABSMigrationPlan.schemas.count == 7)
+        #expect(ABSMigrationPlan.schemas.count == 8)
         #expect(ABSMigrationPlan.schemas.first == SchemaV1Initial.self)
-        #expect(ABSMigrationPlan.schemas.last == SchemaV1.self)
-        #expect(ABSMigrationPlan.stages.count == 6)
+        #expect(ABSMigrationPlan.schemas.last == SchemaV2.self)
+        #expect(ABSMigrationPlan.stages.count == 7)
         #expect(SchemaV1.versionIdentifier == Schema.Version(1, 0, 0))
         #expect(SchemaV1.models.count == 9)
     }
@@ -327,9 +327,9 @@ private enum SupersetSchemaV2: VersionedSchema {
         defer { try? fileManager.removeItem(at: directory) }
         let url = directory.appending(path: "Audiobookshelf.store")
         let id = UUID()
-        let schema = Schema(versionedSchema: SupersetSchemaV2.self)
+        let schema = Schema(versionedSchema: SupersetSchemaV3.self)
         try writeStore(schema: schema, at: url) {
-            $0.insert(SupersetSchemaV2.ServerConnectionRecord(id: id))
+            $0.insert(SupersetSchemaV3.ServerConnectionRecord(id: id))
             $0.insert(Fixtures.progress())
         }
 
@@ -338,7 +338,7 @@ private enum SupersetSchemaV2: VersionedSchema {
         #expect(try context.fetchCount(FetchDescriptor<LocalMediaProgress>()) == 0)
 
         let moved = try movedAsideStore(in: directory, schema: schema)
-        #expect(try moved.fetch(FetchDescriptor<SupersetSchemaV2.ServerConnectionRecord>()).map(\.id) == [id])
+        #expect(try moved.fetch(FetchDescriptor<SupersetSchemaV3.ServerConnectionRecord>()).map(\.id) == [id])
         #expect(try moved.fetchCount(FetchDescriptor<LocalMediaProgress>()) == 1)
     }
 

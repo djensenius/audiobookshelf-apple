@@ -5,10 +5,9 @@ import SwiftData
 /// Version 1 of the on-device store (ADR 0003).
 ///
 /// Frozen: stores with this shape have shipped, and with stages in ``ABSMigrationPlan`` SwiftData
-/// opens only a store whose entity hashes match a listed schema. Any change to a stored property,
-/// attribute option, relationship, `#Unique` or `#Index` adds `SchemaV2` (a full copy of the
-/// models) and a stage in ``ABSMigrationPlan``; earlier shapes are in ``SchemaV1History``. Code
-/// outside `ABSData/Schema/` uses the module-level typealiases, never `SchemaV1.<Model>` directly.
+/// opens only a store whose entity hashes match a listed schema. ``SchemaV2`` follows it; earlier
+/// shapes are in ``SchemaV1History``. Code outside `ABSData/Schema/` uses the module-level
+/// typealiases, never `SchemaV1.<Model>` directly.
 ///
 /// Rules: fields in a `#Unique` are never optional (`#Unique` treats `nil` as distinct);
 /// enumerations are raw `String`s with a typed accessor; instants are `Date`; positions and

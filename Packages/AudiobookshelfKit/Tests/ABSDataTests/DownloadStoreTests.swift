@@ -288,6 +288,104 @@ import Testing
         #expect(try await store.record(id: created.id)?.state == .downloading)
     }
 
+    /// A new transfer's start records its attempt; a whole-record write keeps it.
+    @Test func startingATransferRecordsItsAttempt() async throws {
+        let (store, _) = try makeStore()
+        let part = Self.part()
+        let created = try await store.upsertRecord(Self.record(key: key, parts: [part]), now: now).record
+        let attempt = UUID()
+
+        #expect(try await store.startPart(partID: part.id, expecting: [.queued], attempt: .begin(attempt)) != .refused)
+        #expect(try await store.part(id: part.id)?.attemptID == attempt)
+
+        var stale = created
+        stale.parts[0].attemptID = UUID()
+        try await store.upsertRecord(stale)
+        #expect(try await store.part(id: part.id)?.attemptID == attempt)
+    }
+
+    /// A surviving transfer is adopted only for the attempt the part records: not a stale one,
+    /// nor a legacy one, which carries none, nor any for a part never started with one (#835).
+    @Test func adoptingATransferRequiresThePartsAttempt() async throws {
+        let (store, _) = try makeStore()
+        let part = Self.part()
+        let unstarted = Self.part(trackIndex: 2, filename: "b.mp3")
+        try await store.upsertRecord(Self.record(key: key, parts: [part, unstarted]), now: now)
+        let current = UUID()
+        try #require(try await store.beginRunning(partID: part.id, expecting: [.queued], attempt: .begin(current)))
+
+        #expect(try await store.beginRunning(partID: part.id, expecting: [.running], attempt: .adopt(UUID())) == false)
+        #expect(
+            try await store.beginRunning(partID: unstarted.id, expecting: [.queued], attempt: .adopt(UUID())) == false)
+        #expect(try await store.part(id: unstarted.id)?.state == .queued)
+        #expect(try await store.beginRunning(partID: part.id, expecting: [.running], attempt: .adopt(current)))
+        #expect(try await store.part(id: part.id)?.attemptID == current)
+    }
+
+    /// A record an earlier build wrote refuses transfer writes and, reset, downloads again from
+    /// the start: every part queued without progress, retries, error, resume data, task or
+    /// attempt, a downloading record queued and a paused one kept paused (#835). A current
+    /// record is untouched, and a second reset finds nothing.
+    @Test func resettingLegacyRecordsQueuesThemToDownloadAgain() async throws {
+        let (store, container) = try makeStore()
+        let done = Self.part(state: .completed)
+        let running = Self.part(trackIndex: 2, filename: "b.mp3")
+        let downloading = try await store.upsertRecord(
+            Self.record(key: key, parts: [done, running], state: .downloading), now: now
+        ).record
+        let paused = try await store.upsertRecord(
+            Self.record(
+                key: MediaKey(serverConnectionID: Fixtures.connectionID, libraryItemId: "li_3"),
+                parts: [Self.part(filename: "c.mp3")], state: .paused),
+            now: now
+        ).record
+        let currentPart = Self.part(filename: "d.mp3")
+        let current = try await store.upsertRecord(
+            Self.record(
+                key: MediaKey(serverConnectionID: Fixtures.connectionID, libraryItemId: "li_4"),
+                parts: [currentPart], state: .downloading),
+            now: now
+        ).record
+        let attempt = UUID()
+        try #require(
+            try await store.beginRunning(partID: currentPart.id, expecting: [.queued], attempt: .begin(attempt)))
+        let context = ModelContext(container)
+        for model in try context.fetch(FetchDescriptor<DownloadRecord>()) where model.id != current.id {
+            model.storeVersion = nil
+            for part in model.parts where part.state != DownloadPartState.completed.rawValue {
+                part.state = DownloadPartState.running.rawValue
+                part.bytesWritten = 40
+                part.retryCount = 2
+                part.lastError = "timed out"
+                part.hasResumeData = true
+                part.taskIdentifier = 7
+                part.attemptID = UUID()
+            }
+        }
+        try context.save()
+
+        #expect(
+            try await store.startPart(partID: running.id, expecting: [.running], attempt: .adopt(UUID())) == .refused)
+        #expect(try await store.completedRecords().isEmpty)
+
+        let later = now.addingTimeInterval(60)
+        #expect(Set(try await store.resetLegacyRecords(now: later)) == [downloading.id, paused.id])
+
+        let reset = try #require(try await store.record(id: downloading.id))
+        #expect(!reset.isLegacy)
+        #expect(reset.state == .queued)
+        #expect(reset.updatedAt == later)
+        #expect(reset.parts.map(\.state) == [.queued, .queued])
+        #expect(reset.parts.map(\.bytesWritten) == [0, 0])
+        #expect(reset.parts.allSatisfy { $0.retryCount == 0 && $0.lastError == nil && !$0.hasResumeData })
+        #expect(reset.parts.allSatisfy { $0.taskIdentifier == nil && $0.attemptID == nil })
+        #expect(try await store.record(id: paused.id)?.state == .paused)
+        let untouched = try #require(try await store.record(id: current.id))
+        #expect(untouched.state == .downloading)
+        #expect(untouched.parts.map(\.attemptID) == [attempt])
+        #expect(try await store.resetLegacyRecords(now: later).isEmpty)
+    }
+
     @Test(arguments: [DownloadState.paused, .failed])
     func beginRunningRefusesStoppedAndFailedRecords(state: DownloadState) async throws {
         let (store, _) = try makeStore()
