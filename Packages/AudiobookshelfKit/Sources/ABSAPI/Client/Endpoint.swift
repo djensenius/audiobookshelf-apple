@@ -39,6 +39,9 @@ public struct Endpoint<Response: Decodable & Sendable>: Sendable {
     /// headers and cookies, is declined and the 3xx surfaces as ``APIError/redirectRefused(status:)``
     /// instead of the other origin's reply being reported as this request's result.
     public var staysOnOrigin: Bool
+    /// When following redirects, decline a hop whose query differs from the original request's
+    /// percent-encoded query. This protects query-dependent operations from changing meaning.
+    public var preservesRedirectQuery: Bool
     /// When `false`, the request neither sends nor stores the connection's cookies.
     public var sendsCookies: Bool
     /// Names of the connection's cookies to leave off this request; the others are still sent.
@@ -59,6 +62,7 @@ public struct Endpoint<Response: Decodable & Sendable>: Sendable {
         staysOnOrigin: Bool = false,
         sendsCookies: Bool = true,
         withheldCookies: Set<String> = [],
+        preservesRedirectQuery: Bool = false,
         as response: Response.Type = Response.self
     ) {
         self.method = method
@@ -70,6 +74,7 @@ public struct Endpoint<Response: Decodable & Sendable>: Sendable {
         self.timeout = timeout
         self.followsRedirects = followsRedirects
         self.staysOnOrigin = staysOnOrigin
+        self.preservesRedirectQuery = preservesRedirectQuery
         self.sendsCookies = sendsCookies
         self.withheldCookies = withheldCookies
     }
