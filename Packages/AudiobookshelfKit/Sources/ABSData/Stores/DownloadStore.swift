@@ -57,6 +57,8 @@ import SwiftData
     }
 
     var pendingCommitFailure: (any Error)?
+    /// A test seam: when set, the next ``part(id:)`` fails with this error.
+    var pendingPartReadFailure: (any Error)?
 
     /// Creates the record for `record.key`, or reconciles the existing one in place, keeping its
     /// `id` and `createdAt`, in one transaction. Parts are matched by `id`: existing ones are
@@ -232,7 +234,16 @@ import SwiftData
     }
 
     public func part(id: UUID) throws -> DownloadPartDTO? {
-        try fetchPart(id: id).map(DownloadPartDTO.init)
+        if let failure = pendingPartReadFailure {
+            pendingPartReadFailure = nil
+            throw failure
+        }
+        return try fetchPart(id: id).map(DownloadPartDTO.init)
+    }
+
+    /// Makes the next ``part(id:)`` fail with `error` (tests only).
+    func failNextPartRead(with error: any Error) {
+        pendingPartReadFailure = error
     }
 
     /// The part whose task has `taskIdentifier`; a lookup cache only, the task's

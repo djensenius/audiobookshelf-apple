@@ -88,8 +88,10 @@ public struct DownloadPartDTO: Sendable, Equatable, Identifiable {
     /// (`failureCode` in ABSDownloads), for a localised message; `nil` while there's none.
     public var lastErrorCode: String?
     /// The transfer the part was last started with (`DownloadPart.attemptID`). Only
-    /// `DownloadStore.startPart(partID:expecting:attempt:now:)` changes a stored one: a
-    /// whole-record write keeps it.
+    /// `DownloadStore.startPart(partID:expecting:attempt:now:)` changes a stored part's: a
+    /// whole-record write keeps it. A part such a write inserts (`upsertRecord(_:now:)`,
+    /// `addCoverPart(_:coverUpdatedAt:toRecord:now:)`) is stored with this value; the app's new
+    /// parts carry none, and tests seed a surviving transfer's attempt this way.
     public var attemptID: UUID?
 
     public init(

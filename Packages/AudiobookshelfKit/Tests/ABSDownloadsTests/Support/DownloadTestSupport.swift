@@ -242,6 +242,8 @@ final class DownloadHarness: Sendable {
     let clock = RecordingClock()
     let registry = DownloadEngineRegistry()
     let sessions = Mutex<[StubDownloadSession]>([])
+    /// The engines' session delegates, in order of creation.
+    let delegates = Mutex<[DownloadSessionDelegate]>([])
     /// The engine's foreground sessions, for connections with custom headers (#467).
     let foregroundSessions = Mutex<[StubDownloadSession]>([])
     /// Each request the stub sees, in order.
@@ -337,6 +339,7 @@ final class DownloadHarness: Sendable {
         beforeReplayStart: (@Sendable (UUID) async -> Void)? = nil,
         startFoundSettling: (@Sendable (Set<UUID>) async -> Void)? = nil,
         adoptionStarted: (@Sendable (UUID) async -> Void)? = nil,
+        decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)? = nil,
         listing: (@Sendable () async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
         beforeHandingOff: (@Sendable (UUID) async -> Void)? = nil,
@@ -370,7 +373,8 @@ final class DownloadHarness: Sendable {
             cancelKeepingResumeData: cancel ?? { await $0.cancelByProducingResumeData() },
             beforeStoppingSiblings: beforeStoppingSiblings, afterPermanentFailure: afterPermanentFailure,
             beforeReplayStart: beforeReplayStart, startFoundSettling: startFoundSettling,
-            adoptionStarted: adoptionStarted, beforeClearingResumeFlag: beforeClearingResumeFlag,
+            adoptionStarted: adoptionStarted, decidingAdoption: decidingAdoption,
+            beforeClearingResumeFlag: beforeClearingResumeFlag,
             beforeHandingOff: beforeHandingOff, launchContinued: launchContinued,
             beforeSavingRunning: beforeSavingRunning, beforeRequeueingInactive: beforeRequeueingInactive,
             waitingForRunningSave: waitingForRunningSave,
@@ -382,6 +386,7 @@ final class DownloadHarness: Sendable {
         prepare: @escaping @Sendable (StubDownloadSession) -> Void = { _ in }
     ) -> DownloadSessionFactory {
         { [self] delegate in
+            if let delegate = delegate as? DownloadSessionDelegate { delegates.withLock { $0.append(delegate) } }
             let session = StubDownloadSession(delegate: delegate) { [weak self] error in
                 self?.completionErrors.withLock { $0.append((error as? URLError)?.code) }
                 self?.completions.withLock { $0 += 1 }

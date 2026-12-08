@@ -47,6 +47,12 @@ private enum ShippedHashes {
         "LocalLibraryItem": "+xTkQVZumbq3s/5OOzXDsrPVouT6YA1jiehgRXH0+wo=",
     ]) { $1 }
 
+    /// `SchemaV2`, frozen (ADR 0003): a change to it needs a new version, not an edit.
+    static let v2 = libraryIDs.merging([
+        "DownloadPart": "tgVq1e+fPmzMJdpbPr3AsS0dJn0+3KwGWuc7zJRRCCA=",
+        "DownloadRecord": "Gw+MkmKiyTi7HoRcsTRYw9I1jAeLU4k4OEdx2cSi7Rk=",
+    ]) { $1 }
+
     /// Each planned schema, the schema its build shipped (version 1.0.0), and its hashes.
     static let cases:
         [(planned: any VersionedSchema.Type, shipped: any VersionedSchema.Type, hashes: [String: String])] =
@@ -240,6 +246,22 @@ extension SchemaV1History.PendingLocalSession {
         let hashes = try #require(metadata[NSStoreModelVersionHashesKey] as? [String: Data])
         #expect(hashes.mapValues { $0.base64EncodedString() } == expected)
         #expect((metadata[NSStoreModelVersionIdentifiersKey] as? [String]) == ["1.0.0"])
+    }
+
+    /// Pins `SchemaV2`, so a later layer can't change it in place (#835).
+    @Test func schemaV2MatchesItsFrozenHashes() throws {
+        let directory = Fixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appending(path: "Audiobookshelf.store")
+        let stack = try DataStack(location: .url(url))
+        let metadata = try withExtendedLifetime(stack) {
+            try NSPersistentStoreCoordinator.metadataForPersistentStore(
+                ofType: NSSQLiteStoreType, at: url, options: [NSReadOnlyPersistentStoreOption: true])
+        }
+        let hashes = try #require(metadata[NSStoreModelVersionHashesKey] as? [String: Data])
+        #expect(hashes.mapValues { $0.base64EncodedString() } == ShippedHashes.v2)
+        #expect((metadata[NSStoreModelVersionIdentifiersKey] as? [String]) == ["2.0.0"])
     }
 
     @Test func thePlanChainsEveryHistoricalSchemaToV2() {

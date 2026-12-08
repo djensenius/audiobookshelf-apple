@@ -143,6 +143,17 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
         targets.withLock { $0[partID] = target }
     }
 
+    /// Records `partID`'s new attempt once a launch has saved it, so a task of the previous one
+    /// moves no file while the new task is prepared (#835).
+    func setAttempt(_ attemptID: UUID, for partID: UUID) {
+        targets.withLock { $0[partID]?.attemptID = attemptID }
+    }
+
+    /// Where a finished file for `partID` goes (tests only).
+    func target(for partID: UUID) -> Target? {
+        targets.withLock { $0[partID] }
+    }
+
     func post(_ event: DownloadSessionEvent) {
         continuation.yield(event)
     }
