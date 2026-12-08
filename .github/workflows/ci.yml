@@ -122,11 +122,12 @@ jobs:
       - name: Test app on macOS
         id: test-app
         run: |
-          rm -rf .build/test-app
+          rm -rf .build/test-app .build/test-app-results
           mise run test:app -- -resultBundlePath .build/test-app/Tests.xcresult
 
-      # The job log shows only that a test failed, not its issues: print them to the log and the
-      # step summary, and keep the result bundle (if at most 100 MB) and its tests' JSON.
+      # The job log shows only that a test failed, not its issues: print them (capped, and unable to
+      # run workflow commands) to the log and the step summary, or the build's errors if no test
+      # failed, and keep the result bundle (if at most 100 MB) and its JSON. A job timeout skips this.
       - name: Report the failed app tests
         if: failure() && steps.test-app.outcome == 'failure'
         run: python3 scripts/test-app-failures.py .build/test-app/Tests.xcresult .build/test-app-results
