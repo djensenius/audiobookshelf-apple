@@ -18,7 +18,7 @@
             MainTabView(router: router, player: player)
                 .id(mount)
                 .environment(\.horizontalSizeClass, regularProbe ? (compact ? .compact : .regular) : sizeClass)
-                .overlay(alignment: .top) {
+                .overlay(alignment: .bottom) {
                     VStack {
                         HStack {
                             Button("Home") { router.selectedTab = .home }
@@ -53,6 +53,8 @@
                     }
                     .padding(4)
                     .background(.regularMaterial)
+                    // Keep the controls clear of the Duo's status area and the home indicator.
+                    .padding(.bottom, 36)
                 }
         }
     }
