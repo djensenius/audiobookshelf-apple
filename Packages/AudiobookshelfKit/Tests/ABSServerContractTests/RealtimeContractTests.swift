@@ -140,7 +140,7 @@ struct RealtimeContractTests {
         }
     }
 
-    @Test("RSS feed open and close events reach every authenticated user")
+    @Test("RSS feed open and close events reach users with library access")
     func rssFeedEventsAreBroadcastAndMatchTheFeed() async throws {
         try await CollectionContractFixture.withFixture { fixture in
             let admin = fixture.admin
