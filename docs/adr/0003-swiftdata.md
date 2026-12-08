@@ -736,7 +736,8 @@ Model notes:
   store (also when finishing an interrupted move): the fresh store refers to none
   of the downloaded files, so while it exists (or can't be checked) the orphan
   sweep from #73 (P4-02) and the download engine's resume-data sweep both skip
-  entirely, keeping every file. The listener is to decide whether to keep or
+  entirely, keeping every file; the engine's skipped sweep stays pending, so its
+  next activation sweeps once the marker is gone. The listener is to decide whether to keep or
   delete them (#835; the prompt is #846). `DataStack.resolveDownloadsDecision()`
   removes it. The server still holds synced progress.
 
