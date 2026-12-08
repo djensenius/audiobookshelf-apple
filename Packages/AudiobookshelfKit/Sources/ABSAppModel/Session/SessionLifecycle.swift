@@ -102,6 +102,17 @@ public final class SessionLifecycle {
         return ReadySession(identity: identity, sessionID: running.context.sessionID)
     }
 
+    /// Checks the ready gate, running session and live source synchronously, including offline
+    /// sessions. This is not a session epoch: a source that leaves and returns to the same
+    /// identity before reconciliation can still match. Long-running work also needs a separately
+    /// revocable authority bound to the account session before it can suspend.
+    public func isReady(identity: SessionIdentity, sessionID: UInt64) -> Bool {
+        guard let ready = readySession, ready.identity == identity, ready.sessionID == sessionID,
+            case .active(let sourceIdentity, _) = source.phase
+        else { return false }
+        return sourceIdentity == identity
+    }
+
     @ObservationIgnored private let source: any AccountSessionSource
     @ObservationIgnored private let clock: any Clock<Duration>
     @ObservationIgnored private let flushTimeout: Duration
