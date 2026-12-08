@@ -198,6 +198,8 @@ public actor DownloadEngine {
     private let decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)?
     /// When a launch holds its part, before it records its new attempt.
     private let beginningAttempt: (@Sendable (UUID) async -> Void)?
+    /// When a launch's new attempt was saved, before the launch checks that it still holds its part.
+    private let startedAttempt: (@Sendable (UUID) async -> Void)?
     /// Before a discard clears a part's resume-data flag; throwing fails that write.
     private let beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)?
     /// Before a finalisation hands a record over to its local item; a hold that begins meanwhile
@@ -432,6 +434,7 @@ public actor DownloadEngine {
         adoptionStarted: (@Sendable (UUID) async -> Void)? = nil,
         decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)? = nil,
         beginningAttempt: (@Sendable (UUID) async -> Void)? = nil,
+        startedAttempt: (@Sendable (UUID) async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
         beforeHandingOff: (@Sendable (UUID) async -> Void)? = nil,
         launchContinued: (@Sendable (UUID) async -> Void)? = nil,
@@ -469,6 +472,7 @@ public actor DownloadEngine {
         self.adoptionStarted = adoptionStarted
         self.decidingAdoption = decidingAdoption
         self.beginningAttempt = beginningAttempt
+        self.startedAttempt = startedAttempt
         self.beforeClearingResumeFlag = beforeClearingResumeFlag
         self.beforeHandingOff = beforeHandingOff
         self.launchContinued = launchContinued
@@ -1572,6 +1576,11 @@ public actor DownloadEngine {
                 if launching[partID] == token { forget(partID) }
                 return
             }
+            if let startedAttempt { await startedAttempt(partID) }
+            // Stopped while the attempt was saved (#835): the stop queues the part again after
+            // this write, and a launch since then owns its attempt, context and marker. This
+            // launch changes none of them, so a newer transfer's file isn't refused as stale.
+            guard launching[partID] == token else { return }
             strandedRunning.remove(partID)
             // A task of the previous attempt that finishes while this one is prepared stays
             // staged: its completion's write refuses it (#835).
