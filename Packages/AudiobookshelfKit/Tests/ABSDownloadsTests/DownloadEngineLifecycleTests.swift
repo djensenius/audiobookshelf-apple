@@ -294,6 +294,48 @@ import Testing
         #expect(retry.target == nil)
     }
 
+    /// A launch stopped after its attempt was saved, but before it went on, leaves the part to the
+    /// launch that replaced it: it doesn't install its obsolete attempt over the newer one's, so
+    /// the newer transfer's file completes the part without downloading again (#835).
+    @Test func aStoppedLaunchDoesNotReplaceTheAttemptOfTheNext() async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID])
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = StubGate()
+        let calls = Mutex(0)
+        defer {
+            releaseFirst.open()
+            gate.open()
+        }
+        let engine = harness.makeEngine(
+            startedAttempt: { _ in
+                guard
+                    calls.withLock({ calls in
+                        defer { calls += 1 }; return calls == 0
+                    })
+                else { return }
+                startedContinuation.yield()
+                await withCheckedContinuation { continuation in releaseFirst.run { continuation.resume() } }
+            })
+
+        let first = Task { await engine.start(partIDs: [partID]) }
+        _ = await started.first { _ in true }
+        await engine.stop(partIDs: [partID], keepingResumeData: false)
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        let attemptID = try #require(await harness.session?.session.allTasks.first?.attemptID)
+        releaseFirst.open()
+        await first.value
+
+        #expect(harness.delegates.withLock { $0.first }?.target(for: partID)?.attemptID == attemptID)
+        #expect(try await harness.store.part(id: partID)?.attemptID == attemptID)
+        gate.open()
+        #expect(await engine.nextRecordComplete() != nil)
+        #expect(harness.requests.count == 1)
+    }
+
     /// A current-attempt survivor isn't adopted while a launch of its part is recording a new
     /// attempt: that launch replaces it, so its part isn't left running without a transfer, or
     /// with a stale one (#835).
