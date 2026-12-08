@@ -188,6 +188,8 @@ public actor DownloadEngine {
     private let beforeReplayStart: (@Sendable (UUID) async -> Void)?
     private let startFoundSettling: (@Sendable (Set<UUID>) async -> Void)?
     private let adoptionStarted: (@Sendable (UUID) async -> Void)?
+    /// When a surviving transfer's adoption begins to be decided, with its part and attempt.
+    private let decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)?
     /// Before a discard clears a part's resume-data flag; throwing fails that write.
     private let beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)?
     /// After a finalisation made a record a local item, before it deletes the record.
@@ -418,6 +420,7 @@ public actor DownloadEngine {
         beforeReplayStart: (@Sendable (UUID) async -> Void)? = nil,
         startFoundSettling: (@Sendable (Set<UUID>) async -> Void)? = nil,
         adoptionStarted: (@Sendable (UUID) async -> Void)? = nil,
+        decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
         afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)? = nil,
         launchContinued: (@Sendable (UUID) async -> Void)? = nil,
@@ -452,6 +455,7 @@ public actor DownloadEngine {
         self.beforeReplayStart = beforeReplayStart
         self.startFoundSettling = startFoundSettling
         self.adoptionStarted = adoptionStarted
+        self.decidingAdoption = decidingAdoption
         self.beforeClearingResumeFlag = beforeClearingResumeFlag
         self.afterUpsertingLocalItem = afterUpsertingLocalItem
         self.launchContinued = launchContinued
@@ -1159,8 +1163,9 @@ public actor DownloadEngine {
     /// stopped or failed for good, or the store can't be written, the transfer is cancelled
     /// keeping its resume data and its part queued, as ``stop(partIDs:keepingResumeData:)``
     /// does; if the part completed or was deleted, it is cancelled. A transfer of another attempt
-    /// or an earlier build is only cancelled, never adopted; it moved no file, and its resume
-    /// data isn't kept. A result it finished with meanwhile is handled only once the transfer is
+    /// or an earlier build is only cancelled, never adopted, and doesn't hold the part while that
+    /// is decided; it moved no file, and its resume data isn't kept, also when the part can't be
+    /// read. A result it finished with meanwhile is handled only once the transfer is
     /// adopted: otherwise only the current attempt's resume data is kept, and a file it moved
     /// stays where it is until the part's next transfer replaces it. Activation doesn't complete the part from that file (see ``isStillRunning(_:)``), and
     /// the next transfer starts a new generation, so the file isn't reused (see
@@ -1168,7 +1173,7 @@ public actor DownloadEngine {
     private func reattach(_ task: URLSessionDownloadTask, partID: UUID, activationOwnsSession: Bool = false) async {
         adopting.insert(task.key)
         if let adoptionStarted { await adoptionStarted(partID) }
-        await decideAdoption(of: task, partID: partID)
+        await decideAdoption(of: task, partID: partID, activationOwnsSession: activationOwnsSession)
         adopting.remove(task.key)
         if let result = heldResults.removeValue(forKey: task.key) {
             await handleCompletion(task, result, activationOwnsSession: activationOwnsSession)
@@ -1191,59 +1196,116 @@ public actor DownloadEngine {
         return contexts[partID]?.attemptID == attemptID
     }
 
-    private func decideAdoption(of task: URLSessionDownloadTask, partID: UUID) async {
-        // Adopted before the write, so its events are handled while the write is under way.
-        tasks[partID] = task
-        var adopts = false
+    /// What a surviving transfer is to its part, for ``decideAdoption(of:partID:activationOwnsSession:)``.
+    private enum Survivor {
+        /// Of the attempt the store records for its part.
+        case current
+        /// Its part completed or was deleted.
+        case gone
+        /// Of another attempt, or legacy (an earlier build's, without one).
+        case otherAttempt
+        /// The part couldn't be read.
+        case unread
+    }
+
+    /// Reads what `task` is to `partID`. A legacy task is another attempt's without a read.
+    private func classify(_ task: URLSessionDownloadTask, partID: UUID) async -> Survivor {
+        guard let attemptID = task.attemptID else { return .otherAttempt }
         do {
-            // A legacy task, without an attempt, is never adopted (#835).
-            if let attemptID = task.attemptID {
-                adopts = try await beginRunning(
-                    partID, expecting: [.queued, .running, .failed], attempt: .adopt(attemptID))
-            }
+            guard let part = try await store.part(id: partID), part.state != .completed else { return .gone }
+            return part.attemptID == attemptID ? .current : .otherAttempt
         } catch {
-            logError("Couldn't record a surviving download; stopping it", error)
+            logError("Couldn't read a surviving download", error)
+            return .unread
         }
-        guard tasks[partID] === task else { return }
-        guard adopts else {
-            // A deleted or completed part's transfer is cancelled; when the read fails, it stops.
-            var isGone = false
-            var isOtherAttempt = false
-            do {
-                let part = try await store.part(id: partID)
-                isGone = part.map { $0.state == .completed } ?? true
-                isOtherAttempt = part.map { task.attemptID == nil || $0.attemptID != task.attemptID } ?? false
-            } catch {
-                logError("Couldn't read a surviving download", error)
-            }
-            guard tasks[partID] === task else { return }
-            if !isGone, isOtherAttempt {
-                // A stale or legacy transfer: only it is cancelled. The part, its resume data and
-                // its marker are the current attempt's; a survivor of that one may still be
-                // adopted, and a part left running without one is queued again by the activation.
-                Log.downloads.notice("Not adopting a surviving download of another attempt; cancelling it")
-                tasks[partID] = nil
-                ignoredTasks.insert(task.key)
-                task.cancel()
+    }
+
+    private func decideAdoption(of task: URLSessionDownloadTask, partID: UUID, activationOwnsSession: Bool) async {
+        if let decidingAdoption { await decidingAdoption(partID, task.attemptID) }
+        // Decided before the task takes the part (#835): a stale or legacy transfer holding it
+        // would hide the part from the activation, which would then cancel the current
+        // attempt's survivor and skip the part, and its progress would count as the part's.
+        var survivor = await classify(task, partID: partID)
+        if survivor == .current, let attemptID = task.attemptID {
+            guard tasks[partID] == nil else {
+                // A launch took the part meanwhile: its new attempt replaces this one.
+                cancelUnadopted(task)
                 return
             }
-            if isGone {
-                tasks[partID] = nil
-                ignoredTasks.insert(task.key)
-                task.cancel()
-                vault.delete(partID: partID)
-                locations.clearTransferMarker(partID: partID)
-                forget(partID)
-            } else {
-                await stop(partIDs: [partID], keepingResumeData: true)
+            // Adopted before the write, so its events are handled while the write is under way.
+            tasks[partID] = task
+            var adopts = false
+            do {
+                adopts = try await beginRunning(
+                    partID, expecting: [.queued, .running, .failed], attempt: .adopt(attemptID))
+            } catch {
+                logError("Couldn't record a surviving download; stopping it", error)
             }
-            return
+            guard tasks[partID] === task else { return }
+            if adopts {
+                await persist {
+                    try await $0.setPartState(
+                        .running, partID: partID, taskIdentifier: task.isForeground ? nil : task.taskIdentifier)
+                }
+                if task.state == .suspended, tasks[partID] === task { task.resume() }
+                return
+            }
+            // Refused: its record stopped or failed for good, its part completed or was deleted,
+            // or a launch replaced its attempt.
+            survivor = await classify(task, partID: partID)
+            guard tasks[partID] === task else { return }
         }
-        await persist {
-            try await $0.setPartState(
-                .running, partID: partID, taskIdentifier: task.isForeground ? nil : task.taskIdentifier)
+        // Unread, it is the current attempt's only if the part's context says so.
+        if survivor == .unread, !isCurrentAttempt(task, of: partID) { survivor = .otherAttempt }
+        let ownsPart = tasks[partID] == nil || tasks[partID] === task
+        switch survivor {
+        case .gone:
+            if tasks[partID] === task { tasks[partID] = nil }
+            cancelUnadopted(task)
+            guard ownsPart else { return }
+            vault.delete(partID: partID)
+            locations.clearTransferMarker(partID: partID)
+            forget(partID)
+        case .otherAttempt:
+            // Only it is cancelled, without its resume data: the part, its resume data and its
+            // marker are the current attempt's, whose survivor may still be adopted.
+            Log.downloads.notice("Not adopting a surviving download of another attempt; cancelling it")
+            if tasks[partID] === task { tasks[partID] = nil }
+            cancelUnadopted(task)
+            restartAbandoned(partID, activationOwnsSession: activationOwnsSession)
+        case .current, .unread:
+            // Its record stopped or failed for good, or the store can't be read or written: it
+            // stops, keeping its resume data, and its part is queued.
+            guard ownsPart else {
+                cancelUnadopted(task)
+                return
+            }
+            tasks[partID] = task
+            await stop(partIDs: [partID], keepingResumeData: true)
         }
-        if task.state == .suspended, tasks[partID] === task { task.resume() }
+    }
+
+    private func cancelUnadopted(_ task: URLSessionDownloadTask) {
+        ignoredTasks.insert(task.key)
+        task.cancel()
+    }
+
+    /// A part whose stale or legacy survivor was cancelled may be left running without a
+    /// transfer. The activation's last pass queues such a part, so an activation's own
+    /// adoption leaves it to that pass. Otherwise its next launch accepts `running`
+    /// (``strandedRunning``): once any activation under way has ended, it launches now if the
+    /// app is active, or else at the next ``activate()``.
+    private func restartAbandoned(_ partID: UUID, activationOwnsSession: Bool) {
+        guard !activationOwnsSession, contexts[partID] != nil, tasks[partID] == nil, launching[partID] == nil,
+            !settling.contains(partID)
+        else { return }
+        strandedRunning.insert(partID)
+        Task { [weak self] in await self?.launchAbandoned(partID) }
+    }
+
+    private func launchAbandoned(_ partID: UUID) async {
+        guard let activation, await activation.value, restartsQueuedParts else { return }
+        await launch(partID, onlyWhileActive: true)
     }
 
     /// Whether `task` survived a relaunch and its server was quiesced: it carries the
@@ -1478,6 +1540,8 @@ public actor DownloadEngine {
             }
             strandedRunning.remove(partID)
             contexts[partID]?.attemptID = token
+            // At once: a task of the previous attempt moves no file while this one is prepared.
+            delegate.setAttempt(token, for: partID)
         } catch {
             logError("Couldn't start a download", error)
             if launching[partID] == token {

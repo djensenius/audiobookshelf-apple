@@ -101,6 +101,37 @@ import Testing
         #expect(outcome.moved == nil)
     }
 
+    /// The description the engine writes is `[foreground:]<part>[:<attempt>]`; anything else
+    /// names no part, and a part alone is a legacy task, with no attempt (#835).
+    @Test(arguments: [
+        ("{P}", true, false),
+        ("{P}:{A}", true, true),
+        ("foreground:{P}:{A}", true, true),
+        ("foreground:{P}", true, false),
+        ("{p}:{a}", true, true),
+        ("{P}:", false, false),
+        ("{P}:bad", false, false),
+        ("{P}:{A}:{A}", false, false),
+        ("{P}::{A}", false, false),
+        (":{A}", false, false),
+        ("bad:{A}", false, false),
+        ("", false, false),
+    ])
+    func parsesTheTaskDescription(template: String, namesPart: Bool, namesAttempt: Bool) {
+        let part = UUID()
+        let attempt = UUID()
+        let task = URLSession.shared.downloadTask(with: URL(string: "https://example.invalid/")!)
+        defer { task.cancel() }
+        task.taskDescription = template.replacingOccurrences(of: "{P}", with: part.uuidString)
+            .replacingOccurrences(of: "{A}", with: attempt.uuidString)
+            .replacingOccurrences(of: "{p}", with: part.uuidString.lowercased())
+            .replacingOccurrences(of: "{a}", with: attempt.uuidString.lowercased())
+
+        #expect(task.partID == (namesPart ? part : nil))
+        #expect(task.attemptID == (namesAttempt ? attempt : nil))
+        #expect(task.isForeground == template.hasPrefix(URLSessionTask.foregroundPrefix))
+    }
+
     /// An error body whose length happens to match the expected size.
     @Test(arguments: ["text/plain", "text/html", "application/json", "application/problem+json"])
     func rejectsErrorBodiesOfTheExpectedSize(contentType: String) async {
