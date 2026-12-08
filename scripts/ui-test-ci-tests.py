@@ -2,13 +2,14 @@
 """Regressions for CI's UI-test run: python3 scripts/ui-test-ci-tests.py (mise run test:ui:runner).
 
 Runs scripts/ui-test-ci.sh with fake `mise` and `xcrun` commands, scripts/ui-test-results.py on
-result trees shaped like xcresulttool 0.5.0's (Xcode 27.2), and test:ui's script from mise.toml
-with a fake `xcodebuild`, in owned temporary directories. No Xcode, simulator or build is needed;
-included in mise lint:repo on Linux and macOS.
+result trees shaped like xcresulttool 0.5.0's (Xcode 27.2), test:ui's script from mise.toml,
+and workflow gate/build scripts with fake commands, in owned temporary directories. No Xcode,
+simulator or build is needed; included in mise lint:repo on Linux and macOS.
 """
 
 import contextlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from unittest import mock
@@ -152,6 +154,120 @@ def first_run(*failed):
               case("testSeriesSectionOpensBarsoom()", "Skipped")),
         suite("FailingTests", *failed),
     )
+
+
+class WorkflowTests(unittest.TestCase):
+    """Check the actual workflow's gate, required legs and aggregate without GitHub or Xcode."""
+
+    workflow = (ROOT / ".github/workflows/ui-tests.yml").read_text()
+
+    def job(self, name):
+        match = re.search(rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", self.workflow)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
+
+    def step(self, job, name):
+        match = re.search(rf"(?ms)^      - name: {re.escape(name)}\n(.*?)(?=^      - name: |\Z)", job)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
+
+    def script(self, step):
+        match = re.search(r"(?m)^        run: \|\n((?:          .*\n|\n)*)", step)
+        self.assertIsNotNone(match)
+        return textwrap.dedent(match.group(1))
+
+    def test_gate_preserves_opt_in_and_nightly_decisions(self):
+        self.assertIn("types: [opened, synchronize, reopened, labeled]", self.workflow)
+        self.assertIn('cron: "0 7 * * *"', self.workflow)
+        self.assertIn("workflow_dispatch:", self.workflow)
+        self.assertIn("github.event.label.name != 'ready-to-ship'", self.workflow)
+        gate = self.job("gate")
+        decide = self.step(gate, "Decide")
+        for binding in ("EVENT: ${{ github.event_name }}",
+                        "HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ready-to-ship') }}",
+                        "ACTION: ${{ github.event.action }}", "ADDED_LABEL: ${{ github.event.label.name }}"):
+            self.assertIn(binding, decide)
+        script = self.script(decide)
+        with tempfile.TemporaryDirectory(prefix="ui-gate.") as directory:
+            root = Path(directory)
+            for name, body in (("date", "echo 1000000"), ("git", 'echo "$COMMIT_TIME"')):
+                tool = root / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o700)
+            for event, label, action, added, commit, expected in (
+                ("workflow_dispatch", "false", "", "", "0", "true"),
+                ("pull_request", "false", "opened", "", "0", "false"),
+                ("pull_request", "true", "synchronize", "", "0", "true"),
+                ("pull_request", "true", "labeled", "ready-to-ship", "0", "true"),
+                ("pull_request", "true", "labeled", "other", "0", "false"),
+                ("schedule", "false", "", "", "999999", "true"),
+                ("schedule", "false", "", "", "0", "false"),
+            ):
+                with self.subTest(event=event, action=action, added=added, commit=commit):
+                    output = root / "output"
+                    output.unlink(missing_ok=True)
+                    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                               EVENT=event, HAS_LABEL=label, ACTION=action, ADDED_LABEL=added,
+                               COMMIT_TIME=commit, GITHUB_OUTPUT=str(output))
+                    result = subprocess.run(["/bin/bash", "-e", "-c", script], env=env,
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(output.read_text(), f"run={expected}\n")
+
+    def test_device_jobs_and_failure_evidence_remain_required(self):
+        for name in ("iphone", "ipad"):
+            with self.subTest(job=name):
+                job = self.job(name)
+                self.assertIn("    needs: gate\n", job)
+                self.assertIn("    if: needs.gate.outputs.run == 'true'\n", job)
+                self.assertIn("    runs-on: xcode-27\n", job)
+                self.assertIn("    timeout-minutes: {}\n".format(115 if name == "iphone" else 85), job)
+                self.assertNotIn("continue-on-error:", job)
+                self.assertIn("scripts/with-runner-diagnostics.sh scripts/ui-test-ci.sh", job)
+                self.assertIn("if: always() && env.IOS_SIMULATOR_ID != ''", job)
+                self.assertIn("path: .build/ui-tests/", job)
+                self.assertIn("retention-days: 7", job)
+        iphone = self.job("iphone")
+        self.assertIn("name: ui-tests-iphone-duo-attempt-${{ github.run_attempt }}", iphone)
+        self.assertIn("if: failure()", self.step(iphone, "Upload the iPhone UI test results"))
+        self.assertIn("mise run test:ui", self.step(iphone, "UI tests on macOS"))
+        self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo", iphone)
+        ipad = self.job("ipad")
+        build = self.step(ipad, "Build iPad UI tests")
+        self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB", ipad)
+        self.assertLess(ipad.index("Build iPad UI tests"), ipad.index("UI tests on the iPad simulator (regular width)"))
+        # The build goes through test:ui (checked in TestUITaskTests), so no argument list is duplicated.
+        self.assertIn("          ABS_UI_PLATFORM: ios\n", build)
+        self.assertIn("          ABS_UI_ACTION: build-for-testing\n", build)
+        self.assertIn("        run: scripts/with-runner-diagnostics.sh mise run test:ui\n", build)
+        self.assertNotIn("xcodebuild", build)
+        step = self.step(ipad, "UI tests on the iPad simulator (regular width)")
+        self.assertIn("timeout-minutes: 35", step)
+        self.assertIn("ABS_UI_ACTION: test-without-building", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext", step)
+        upload = self.step(ipad, "Upload the iPad UI test results")
+        self.assertIn("if: failure() && steps.ipad-ui-tests.outcome == 'failure'", upload)
+        self.assertIn("name: ui-tests-ipad-attempt-${{ github.run_attempt }}", upload)
+
+    def test_aggregate_runs_fail_closed_and_only_accepts_both_successes(self):
+        job = self.job("ui-tests")
+        self.assertIn("    name: UI tests\n", job)
+        self.assertIn("    needs: [gate, iphone, ipad]\n", job)
+        self.assertIn("    if: ${{ always() && (needs.gate.result != 'success' || needs.gate.outputs.run != 'false') }}\n", job)
+        self.assertNotIn("continue-on-error:", job)
+        step = self.step(job, "Require both UI legs")
+        for env, expression in (("GATE_RESULT", "needs.gate.result"), ("RUN_UI", "needs.gate.outputs.run"),
+                                ("IPHONE_RESULT", "needs.iphone.result"), ("IPAD_RESULT", "needs.ipad.result")):
+            self.assertIn(f"{env}: ${{{{ {expression} }}}}", step)
+        script = self.script(step)
+        results = ("success", "failure", "cancelled", "skipped", "pending", "")
+        for gate, run, iphone, ipad in itertools.product(results, ("true", "false", ""), results, results):
+            env = dict(os.environ, GATE_RESULT=gate, RUN_UI=run, IPHONE_RESULT=iphone, IPAD_RESULT=ipad)
+            result = subprocess.run(["/bin/bash", "-e", "-c", script], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            success = gate == "success" and run == "true" and iphone == ipad == "success"
+            self.assertEqual(result.returncode == 0, success, (gate, run, iphone, ipad, result.stdout))
 
 
 class ResultTests(unittest.TestCase):
@@ -827,7 +943,20 @@ class TestUITaskTests(unittest.TestCase):
         self.env["ABS_UI_ACTION"] = "build"
         calls, result = self.run_task(expected=1)
         self.assertEqual(calls, [])
-        self.assertIn("ABS_UI_ACTION must be test or test-without-building", result.stderr)
+        self.assertIn("ABS_UI_ACTION must be test, test-without-building or build-for-testing", result.stderr)
+
+    def test_abs_ui_action_builds_for_testing_with_the_test_arguments(self):
+        """CI's iPad job builds with this, then tests without building with the same arguments."""
+        self.env["IOS_SIMULATOR_ID"] = "IPAD-UDID"
+        self.env["ABS_UI_ACTION"] = "build-for-testing"
+        built, _ = self.run_task()
+        self.env["ABS_UI_ACTION"] = "test-without-building"
+        tested, _ = self.run_task()
+        self.assertEqual(built, [["build-for-testing", "-project", "Audiobookshelf.xcodeproj", "-scheme",
+                                  "Audiobookshelf", "-derivedDataPath", ".build/DerivedData",
+                                  "-only-testing:AudiobookshelfUITests",
+                                  "-destination", "platform=iOS Simulator,id=IPAD-UDID", "CODE_SIGNING_ALLOWED=NO"]])
+        self.assertEqual(built[0][1:], tested[0][1:])
 
 
 if __name__ == "__main__":
