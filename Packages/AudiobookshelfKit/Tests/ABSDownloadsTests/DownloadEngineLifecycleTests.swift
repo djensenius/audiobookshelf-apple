@@ -262,6 +262,63 @@ import Testing
         #expect(target == stored)
     }
 
+    /// A current-attempt survivor isn't adopted while a launch of its part is recording a new
+    /// attempt: that launch replaces it, so its part isn't left running without a transfer, or
+    /// with a stale one (#835).
+    @Test func aSurvivorIsNotAdoptedWhileALaunchHoldsItsPart() async throws {
+        let harness = try await DownloadHarness {
+            $0.authorization == "Bearer survivor" ? .failure() : .status(200, body: Data("again-bytes".utf8))
+        }
+        let partID = UUID()
+        let current = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: current)
+        let (deciding, decidingContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (beginning, beginningContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseAdoption = StubGate()
+        let releaseLaunch = StubGate()
+        defer {
+            releaseAdoption.open()
+            releaseLaunch.open()
+        }
+        let base = harness.base
+        let engine = harness.makeEngine(
+            decidingAdoption: { _, attemptID in
+                guard attemptID == current else { return }
+                decidingContinuation.yield()
+                await withCheckedContinuation { continuation in releaseAdoption.run { continuation.resume() } }
+            },
+            beginningAttempt: { _ in
+                beginningContinuation.yield()
+                await withCheckedContinuation { continuation in releaseLaunch.run { continuation.resume() } }
+            },
+            listing: { _ = await deciding.first { _ in true } },
+            prepare: { stub in
+                var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
+                request.setValue("Bearer survivor", forHTTPHeaderField: "Authorization")
+                stub.leaveTask(request, description: "\(partID.uuidString):\(current.uuidString)")
+                // It ends before the tasks are listed, so its completion adopts it.
+                let deadline = Date.now.addingTimeInterval(10)
+                while stub.leftovers.withLock({ $0[0].state }) != .completed, Date.now < deadline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            })
+
+        // The survivor's adoption is held; with no transfer, the activation queues its part.
+        #expect(await engine.activate())
+        let start = Task { await engine.start(partIDs: [partID]) }
+        _ = await beginning.first { _ in true }
+        releaseAdoption.open()
+        await engine.processPendingEvents()
+
+        let part = try #require(try await harness.store.part(id: partID))
+        try #require(part.state == .queued)
+        #expect(part.attemptID == current)
+        releaseLaunch.open()
+        await start.value
+        #expect(await engine.nextRecordComplete() != nil)
+        #expect(try Data(contentsOf: harness.fileURL("li_1/1.mp3")) == Data("again-bytes".utf8))
+    }
+
     @Test func failedReadCreatesNoSessionAndRetries() async throws {
         let gate = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: gate) }

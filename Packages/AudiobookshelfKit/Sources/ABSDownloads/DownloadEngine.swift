@@ -190,6 +190,8 @@ public actor DownloadEngine {
     private let adoptionStarted: (@Sendable (UUID) async -> Void)?
     /// When a surviving transfer's adoption begins to be decided, with its part and attempt.
     private let decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)?
+    /// When a launch holds its part, before it records its new attempt.
+    private let beginningAttempt: (@Sendable (UUID) async -> Void)?
     /// Before a discard clears a part's resume-data flag; throwing fails that write.
     private let beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)?
     /// After a finalisation made a record a local item, before it deletes the record.
@@ -421,6 +423,7 @@ public actor DownloadEngine {
         startFoundSettling: (@Sendable (Set<UUID>) async -> Void)? = nil,
         adoptionStarted: (@Sendable (UUID) async -> Void)? = nil,
         decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)? = nil,
+        beginningAttempt: (@Sendable (UUID) async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
         afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)? = nil,
         launchContinued: (@Sendable (UUID) async -> Void)? = nil,
@@ -456,6 +459,7 @@ public actor DownloadEngine {
         self.startFoundSettling = startFoundSettling
         self.adoptionStarted = adoptionStarted
         self.decidingAdoption = decidingAdoption
+        self.beginningAttempt = beginningAttempt
         self.beforeClearingResumeFlag = beforeClearingResumeFlag
         self.afterUpsertingLocalItem = afterUpsertingLocalItem
         self.launchContinued = launchContinued
@@ -1069,6 +1073,9 @@ public actor DownloadEngine {
         ignoredTasks = ignoredTasks.filter { $0 < 0 }
         startEventLoop()
         // A task that finished on the way is left to its completion, which adopts it first.
+        // This relies on URLSession marking a task `.completed` before it calls
+        // `didCompleteWithError`, so a task is either listed here or adopted from its completion,
+        // never both.
         for task in await session.allTasks where task.state != .completed {
             if let partID = task.partID, tasks[partID] === task { continue }
             if isSurvivorToStop(task) {
@@ -1227,8 +1234,9 @@ public actor DownloadEngine {
         // attempt's survivor and skip the part, and its progress would count as the part's.
         var survivor = await classify(task, partID: partID)
         if survivor == .current, let attemptID = task.attemptID {
-            guard tasks[partID] == nil else {
-                // A launch took the part meanwhile: its new attempt replaces this one.
+            guard tasks[partID] == nil, launching[partID] == nil else {
+                // A launch took the part meanwhile, or is recording its new attempt: that
+                // attempt replaces this one.
                 cancelUnadopted(task)
                 return
             }
@@ -1532,6 +1540,7 @@ public actor DownloadEngine {
         // The last generation's marker goes first, so no file moved before this launch can
         // complete the part, even if the process ends before the new marker is written.
         locations.clearTransferMarker(partID: partID)
+        if let beginningAttempt { await beginningAttempt(partID) }
         do {
             guard try await beginRunning(partID, expecting: startable, attempt: .begin(token)) else {
                 // Completed, stopped, failed for good or deleted since it was read.
