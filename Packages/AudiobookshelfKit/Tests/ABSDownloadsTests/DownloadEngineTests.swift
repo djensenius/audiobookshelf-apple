@@ -450,6 +450,46 @@ import Testing
         #expect(harness.requests.count == 1)
     }
 
+    /// The completion's write moves an audio file into place before its save, so a failed save
+    /// rolls back the store but not the move: the file is at its destination and nothing stays
+    /// staged. The retry then completes the part without publishing again (the same file stays).
+    @Test func aCompletionSavedAfterItsFileWasPublishedDoesNotPublishAgain() async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        let record = try await harness.addRecord(parts: [partID])
+        let engine = harness.makeEngine(retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 0))
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        await harness.store.failNextCommit(with: TestError())
+
+        try await postMovedFile(partID, harness: harness, engine: engine)
+        await engine.processPendingEvents()
+
+        let destination = harness.fileURL("li_1/1.mp3")
+        let staged = {
+            (try? FileManager.default.contentsOfDirectory(
+                atPath: harness.locations.incomingRoot.path(percentEncoded: false))) ?? []
+        }
+        let fileNumber = {
+            (try? FileManager.default.attributesOfItem(atPath: destination.path(percentEncoded: false)))?[
+                .systemFileNumber]
+                as? Int
+        }
+        #expect(try await harness.store.part(id: partID)?.state == .running)
+        #expect((try? Data(contentsOf: destination)) == Data("audio-bytes".utf8))
+        #expect(staged().isEmpty)
+        let published = try #require(fileNumber())
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+        #expect(try await harness.store.record(id: record.id) == nil)
+        #expect(fileNumber() == published)
+        #expect((try? Data(contentsOf: destination)) == Data("audio-bytes".utf8))
+        #expect(staged().isEmpty)
+        #expect(harness.requests.count == 1)
+    }
+
     /// A resume leaves a part whose completion is waiting to be saved alone, with its retry timer:
     /// nothing else would save it before the next activation.
     @Test func resumeKeepsTheRetryOfAnUnsavedCompletion() async throws {

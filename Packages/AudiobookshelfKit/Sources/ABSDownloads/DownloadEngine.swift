@@ -94,7 +94,8 @@ public struct DownloadProgress: Sendable, Equatable {
 /// - The delegate stages every checked file in `Transfers/Incoming/`
 ///   (``DownloadLocations/incomingRoot``). A file is published to its destination only in its
 ///   part's completion write (`DownloadStore.completePart(partID:attemptID:finalBytes:now:publishing:)`),
-///   which checks that its transfer is still the part's current attempt (#835). Any other file
+///   which checks that its transfer is still the part's current attempt (#835), before that
+///   write's save; a failed save doesn't undo the move (see `publish`). Any other file
 ///   stays staged and is never deleted; its part downloads again (#846 offers such files back).
 /// - Requests carry `Authorization: Bearer` and the custom headers, never `?token=`. The
 ///   access token is refreshed (or checked) before each task is created or resumed; a 401 for
@@ -2084,10 +2085,10 @@ public actor DownloadEngine {
         var underlying: any Error
     }
 
-    /// Records the finished file's size, publishing a staged one in the same write, then
-    /// finalises the record once every part completed. A size other than the expected one is
-    /// the length the server declared (the file changed since the download was planned), so
-    /// it becomes the part's expected size.
+    /// Records the finished file's size, publishing a staged one in the completion's write
+    /// (before its save), then finalises the record once every part completed. A size other
+    /// than the expected one is the length the server declared (the file changed since the
+    /// download was planned), so it becomes the part's expected size.
     private func complete(_ partID: UUID, bytes: Int64, staged: URL? = nil, attemptID: UUID?) async {
         guard contexts[partID] != nil, settling.insert(partID).inserted else { return }
         tasks[partID] = nil
@@ -2100,7 +2101,14 @@ public actor DownloadEngine {
 
     /// Publishes a staged file to the part's destination: a cover through
     /// ``DownloadedCoverPublisher``, then its staged copy goes; any other file is moved. A
-    /// staged file that is gone was published by an earlier try whose save failed.
+    /// staged file that is gone was published by an earlier try whose save failed: the move
+    /// isn't rolled back with the store. Activation finds an audio file moved before a crash
+    /// (``movedFileSize(_:_:)``); a part of unknown size, or a cover, downloads again instead.
+    ///
+    /// It runs inside ``DownloadStore/completePart(partID:attemptID:finalBytes:now:publishing:)``,
+    /// on the store executor that `LocalItemStore` shares, so it holds up hand-offs and
+    /// deletions while it runs. An audio file is a rename within the volume; a cover's
+    /// publication is heavier (it takes a lock and writes and renames its file).
     private static func publish(_ staged: URL, destination: URL?, cover: DownloadedCoverPublisher.Destination?)
         throws
     {

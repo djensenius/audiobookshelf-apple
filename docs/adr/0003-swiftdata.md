@@ -565,12 +565,20 @@ Model notes:
   Support/Transfers/Incoming/` as `<part id>.<attempt id>` (an earlier build's
   task's as `<part id>.legacy-<uuid>`; a taken name gets a unique suffix, so a
   staged file is never replaced). `DownloadStore.completePart(partID:attemptID:
-  finalBytes:now:publishing:)` publishes it in the part's completion write, only
-  while the part exists, hasn't completed and still records that attempt, on the
-  same executor as deletions, hand-offs and a launch's new attempt
+  finalBytes:now:publishing:)` publishes it in the part's completion write, before
+  that write's save, only while the part exists, hasn't completed and still records
+  that attempt, on the same executor as deletions, hand-offs and a launch's new attempt
   (`DownloadStore.startPart`), so a stale transfer can't overwrite a newer one, even
   one whose file was checked before the new attempt was saved, and a deleted or
-  replaced download (#826) gets no file. The delegate keeps no attempt of its own. Activation
+  replaced download (#826) gets no file. The move and the save are not one atomic
+  step: a failed save rolls back the store, not the move, so the retry finds the file
+  already published and only saves. After a crash between the two, activation
+  recovers an audio part from the file at its destination when it has the expected
+  size and is newer than the transfer's start marker; a part of unknown size, and a
+  cover, download again instead. Publishing runs on that shared executor: an audio
+  file is a rename within the volume, while a cover's publication
+  (`DownloadedCoverPublisher`) is heavier and holds up hand-offs and deletions while
+  it runs. The delegate keeps no attempt of its own. Activation
   publishes a running part's file staged under its current attempt, so ownership
   (account, item and part through the part's record, and its current transfer) is
   verified before staged bytes are used. Any other staged file (a stale, legacy,

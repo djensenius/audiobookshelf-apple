@@ -447,12 +447,15 @@ import SwiftData
     }
 
     /// ``completePart(partID:finalBytes:now:)`` for a file of transfer `attemptID`, which
-    /// `publishing` moves into place in the same transaction, before the save (#835): only
+    /// `publishing` moves into place in the completion's write, before its save (#835): only
     /// while the part, of a record a current build wrote, hasn't completed and `attemptID` is
     /// still its current transfer (`DownloadPart.attemptID`). A stale or legacy transfer's file,
     /// or one whose part was deleted or replaced meanwhile (by the shared executor's deletions
-    /// of `LocalItemStore`), is never published. Publishing again after a failed save must be
-    /// harmless. An error `publishing` throws rolls the write back and is rethrown.
+    /// of `LocalItemStore`), is never published. The move and the save aren't one atomic step:
+    /// a failed save rolls back the store but not the move, so publishing again after it must be
+    /// harmless, and a file moved before a crash is found by the caller's next activation. An
+    /// error `publishing` throws rolls the write back and is rethrown. `publishing` runs on this
+    /// store's executor, which `LocalItemStore(sharingWith:)` shares, so it should be brief.
     ///
     /// - Returns: `false`, without publishing, when it is refused.
     @discardableResult
