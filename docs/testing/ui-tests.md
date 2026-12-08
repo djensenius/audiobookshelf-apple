@@ -67,8 +67,9 @@ runs the same script with `ABS_UI_ACTION=test-without-building` for focused test
 `MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the Duo is compact, so it never
 reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes; and
 `PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext` (below), which the Duo
-skips; and `SearchNavigationTests`, to cover search's stack and an author destination
-in regular width as well as on the Duo. The iPad accessibility audits pass but still flake at AX5
+skips; `SearchNavigationTests`, to cover search's stack and an author destination; and
+`SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch`, to check the Search-root
+policy in regular width as well as on the Duo. The iPad accessibility audits pass but still flake at AX5
 (#705), so they don't run there.
 On CI `ChapterHighlightTests` runs only on the Duo, in its Chapters sheet: its iPad half, the
 details pane in landscape, hasn't run on CI's runner yet. Separate runners avoid carrying the
@@ -169,6 +170,10 @@ Add `-ABSConnectionState <state>` (`connecting`, `offline`, `serverUnreachable`,
 A fixture launch has no realtime socket, so the indicator is otherwise hidden. Only the indicator
 changes: the network, the connection banner and the replies don't. Only fixture launches read it
 (`FixtureServer.connectionStateArgument`).
+
+Add `-ABSTabSelectionProbe` to show fixture-only controls for programmatic tab selection,
+restoration and deep links. With it, `-ABSTabRegularProbe` lets the controls switch the SwiftUI
+horizontal size class from regular to compact; it does not resize or fold the device.
 
 The replies are the `fixture-*` files in `Audiobookshelf/Fixtures/Resources/`: status, ping,
 login and authorize, `/api/me`, the libraries, the library with its filter data, the

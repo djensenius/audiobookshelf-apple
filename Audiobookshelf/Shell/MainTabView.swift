@@ -26,7 +26,20 @@ struct MainTabView<Root: View>: View {
     }
 
     var body: some View {
-        TabView(selection: Binding(get: { router.selectedTab }, set: { router.selectFromTabControl($0) })) {
+        TabView(
+            selection: Binding(
+                get: { router.selectedTab },
+                set: { tab in
+                    if tab == .search, router.selectedTab != .search {
+                        // Don't show Search's old detail popping during the switch.
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { router.selectFromTabControl(tab) }
+                    } else {
+                        router.selectFromTabControl(tab)
+                    }
+                })
+        ) {
             tab(.home)
             tab(.library)
             // The sidebar's Browse section. The compact tab bar reaches these through the Library

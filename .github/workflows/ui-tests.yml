@@ -219,7 +219,8 @@ jobs:
           scripts/with-runner-diagnostics.sh scripts/ui-test-ci.sh \
             -only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu \
             -only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext \
-            -only-testing:AudiobookshelfUITests/SearchNavigationTests
+            -only-testing:AudiobookshelfUITests/SearchNavigationTests \
+            -only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch
 
       - name: Upload the iPad UI test results
         if: failure() && steps.ipad-ui-tests.outcome == 'failure'

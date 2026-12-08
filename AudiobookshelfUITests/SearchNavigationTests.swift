@@ -11,6 +11,7 @@ final class SearchNavigationTests: XCTestCase {
         let app = signIn()
         let searchTab = app.descendants(matching: .any)["tab.search"].firstMatch
         XCTAssertTrue(searchTab.waitForExistence(timeout: Self.fixtureTimeout), "Search tab didn't appear")
+        let searchLabel = searchTab.label
         searchTab.press()
 
         let field = searchField(in: app, searchTab: searchTab)
@@ -44,17 +45,19 @@ final class SearchNavigationTests: XCTestCase {
             wait(for: { home.isSelected && homeCard.isHittable && !title.isHittable }, timeout: Self.fixtureTimeout),
             "Home wasn't selected and visible, or Search's item remained visible")
         searchTab.press()
+        let search = app.descendants(matching: .any)["search.screen"].firstMatch
         let searchField = app.searchFields.firstMatch
-        let reveal = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", searchTab.label)).firstMatch
+        let reveal = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", searchLabel)).firstMatch
         XCTAssertTrue(
             wait(
                 for: {
-                    searchTab.isSelected
-                        && (title.isHittable || result.isHittable || searchField.isHittable || reveal.isHittable)
+                    search.exists
+                        && !title.isHittable
+                        && (result.isHittable || searchField.isHittable || reveal.isHittable)
                         && !homeCard.isHittable
                 },
                 timeout: Self.fixtureTimeout),
-            "Search wasn't selected and visible, or Home remained visible")
+            "Search didn't return to its root, or Home remained visible")
     }
 
     @MainActor

@@ -9,15 +9,17 @@ import XCTest
         @MainActor
         func testSearchResultBackAndReturnToRootOnTabSwitch() {
             let app = signIn()
-            let searchTab = app.buttons["tab.search"].firstMatch
-            let homeTab = app.buttons["tab.home"].firstMatch
+            let searchTab = app.descendants(matching: .any)["tab.search"].firstMatch
+            let homeTab = app.descendants(matching: .any)["tab.home"].firstMatch
             searchTab.press()
             let search = app.descendants(matching: .any)["search.screen"].firstMatch
             XCTAssertTrue(search.waitForExistence(timeout: Self.fixtureTimeout))
 
             let field = app.searchFields.firstMatch
             if !field.isHittable {
-                let reveal = app.navigationBars.buttons["Search"].firstMatch
+                let reveal = app.navigationBars.buttons.matching(
+                    NSPredicate(format: "label == %@", searchTab.label)
+                ).firstMatch
                 XCTAssertTrue(reveal.waitForExistence(timeout: Self.fixtureTimeout), "Search field is unavailable")
                 reveal.press()
             }
@@ -65,6 +67,7 @@ import XCTest
 
         @MainActor
         func testRegularToCompactRepair() {
+            // The probe changes only SwiftUI's size class, not the device's physical size.
             let app = signIn(launchArguments: ["-ABSTabSelectionProbe", "-ABSTabRegularProbe"])
             app.buttons["tabProbe.restore"].press()
             assertSearchDetail(in: app, after: "Restoration")
