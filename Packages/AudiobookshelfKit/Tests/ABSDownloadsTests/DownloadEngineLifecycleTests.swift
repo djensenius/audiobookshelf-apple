@@ -262,6 +262,38 @@ import Testing
         #expect(target == stored)
     }
 
+    /// A retry invalidates the failed attempt in the delegate before it waits to save the new
+    /// one, so a task of the old attempt moves no file while the new attempt is saved (#835).
+    @Test func aRetryInvalidatesThePreviousAttemptBeforeSavingTheNext() async throws {
+        let requests = Mutex(0)
+        let harness = try await DownloadHarness { _ in
+            requests.withLock {
+                $0 += 1
+                return $0 == 1 ? .failure() : .status(200)
+            }
+        }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID])
+        let seen = Mutex<[(target: UUID?, stored: UUID?)]>([])
+        let store = harness.store
+        let engine = harness.makeEngine(
+            retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 1),
+            beginningAttempt: { [harness] id in
+                let target = harness.delegates.withLock { $0.first }?.target(for: id)?.attemptID
+                let stored = try? await store.part(id: id)?.attemptID
+                seen.withLock { $0.append((target, stored)) }
+            })
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+
+        let launches = seen.withLock { $0 }
+        try #require(launches.count == 2)
+        let retry = launches[1]
+        #expect(retry.stored != nil)
+        #expect(retry.target == nil)
+    }
+
     /// A current-attempt survivor isn't adopted while a launch of its part is recording a new
     /// attempt: that launch replaces it, so its part isn't left running without a transfer, or
     /// with a stale one (#835).

@@ -544,7 +544,10 @@ Model notes:
   is only a lookup cache. A surviving task is adopted only if it carries the
   part's current attempt; any other, including an earlier build's part-only task,
   is cancelled, and the session delegate moves a file only for a task of the
-  part's current attempt, so a stale transfer can't overwrite a newer one. Requests authenticate with an `Authorization` header added when the
+  part's current attempt, so a stale transfer can't overwrite a newer one: a
+  launch invalidates the previous attempt before saving its new one, and the
+  delegate checks the attempt and moves the file under a per-part lock that attempt
+  changes also take. Requests authenticate with an `Authorization` header added when the
   task is created or resumed (never `?token=`), so only token-free paths are
   stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived

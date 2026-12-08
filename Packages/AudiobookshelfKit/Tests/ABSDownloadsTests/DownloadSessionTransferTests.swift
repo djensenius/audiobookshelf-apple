@@ -48,6 +48,55 @@ import Testing
         return Outcome(result: result, moved: try? Data(contentsOf: destination))
     }
 
+    /// A file of attempt A that passed its checks is moved before a launch can record attempt
+    /// B: B's `setAttempt` waits for A's move, so A never replaces the destination once B is
+    /// the delegate's attempt (#835).
+    @Test func anAttemptChangeWaitsForTheCurrentAttemptsMove() async throws {
+        let host = "\(UUID().uuidString.lowercased()).stub.test"
+        let root = FileManager.default.temporaryDirectory.appending(path: "session-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appending(path: "li_1/1.mp3")
+        StubDownloadProtocol.register(host: host) { _ in .status(200, body: Data("first-bytes".utf8)) }
+        let (entered, signalEntered) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        let order = Mutex<[String]>([])
+        let delegate = DownloadSessionDelegate(beforeMoving: { _ in
+            signalEntered.yield()
+            release.wait()
+            order.withLock { $0.append("A moved") }
+        })
+        let session = StubDownloadSession(delegate: delegate)
+        defer { session.finishTasksAndInvalidate() }
+        let partID = UUID()
+        let (attemptA, attemptB) = (UUID(), UUID())
+        delegate.setTarget(.init(destination: destination, expectedBytes: 11, attemptID: attemptA), for: partID)
+        let task = session.downloadTask(
+            with: URLRequest(url: URL(string: "https://\(host)/abs/api/items/li_1/file/1/download")!))
+        task.taskDescription = "\(partID.uuidString):\(attemptA.uuidString)"
+        task.resume()
+        _ = await entered.first { _ in true }
+
+        let changed = Task.detached {
+            delegate.setAttempt(attemptB, for: partID)
+            order.withLock { $0.append("B recorded") }
+        }
+        // Without the per-part guard, B is recorded while A's move is held.
+        try await Task.sleep(for: .milliseconds(200))
+        release.signal()
+        await changed.value
+        var result: DownloadTaskResult?
+        for await event in delegate.events {
+            if case .completed(_, let completed) = event {
+                result = completed
+                break
+            }
+        }
+
+        #expect(order.withLock { $0 } == ["A moved", "B recorded"])
+        #expect(result == .moved(bytes: 11))
+        #expect(delegate.target(for: partID)?.attemptID == attemptB)
+    }
+
     /// A request held before the stub sees it, then cancelled, is neither recorded nor
     /// answered once its hold is released.
     @Test func aCancelledHeldRequestIsNotRecorded() async {

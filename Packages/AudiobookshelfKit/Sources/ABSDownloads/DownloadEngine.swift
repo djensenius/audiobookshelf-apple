@@ -1543,6 +1543,9 @@ public actor DownloadEngine {
         // The last generation's marker goes first, so no file moved before this launch can
         // complete the part, even if the process ends before the new marker is written.
         locations.clearTransferMarker(partID: partID)
+        // Before the new attempt is saved: a task of the previous one moves no file from here
+        // on, and a move of it already under way ends first.
+        delegate.setAttempt(nil, for: partID)
         if let beginningAttempt { await beginningAttempt(partID) }
         do {
             guard try await beginRunning(partID, expecting: startable, attempt: .begin(token)) else {
