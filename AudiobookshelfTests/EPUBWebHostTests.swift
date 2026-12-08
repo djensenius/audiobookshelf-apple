@@ -80,6 +80,12 @@ private actor BindingBooks {
 /// The reader page in a web view, with the events it posts.
 @MainActor
 private final class ReaderPage {
+    struct GestureAcknowledgementTimeout: Error, Equatable, CustomStringConvertible {
+        let phase: String
+        let type: String
+        var description: String { "Timed out waiting for \(phase) acknowledgement (\(type))" }
+    }
+
     let controller: EPUBReaderController
     private(set) var events: [[String: Any]] = []
 
@@ -91,7 +97,13 @@ private final class ReaderPage {
                 self?.events.append(event)
             }
         }
-        _ = try await next("ready")
+        do {
+            _ = try await next("ready")
+            try Task.checkCancellation()
+        } catch {
+            controller.close()
+            throw error
+        }
     }
 
     func last(_ type: String) -> [String: Any]? { events.last { $0["type"] as? String == type } }
@@ -104,6 +116,18 @@ private final class ReaderPage {
         }
     }
 
+    /// Bounds each gesture wait independently; cancellation never leaves a background waiter.
+    func waitForGestureAcknowledgement(_ type: String, phase: String, timeout: Duration = .seconds(8)) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while true {
+            try Task.checkCancellation()
+            if last(type) != nil { return }
+            guard clock.now < deadline else { throw GestureAcknowledgementTimeout(phase: phase, type: type) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     /// Opens `absreader://book/<id>.epub`, with cached `locations` if given.
     func open(_ id: String, settings: [String: Any] = [:], locations: String? = nil) async throws {
         var command: [String: Any] = [
@@ -112,6 +136,20 @@ private final class ReaderPage {
         ]
         command["locations"] = locations
         try await controller.send(JSONSerialization.data(withJSONObject: command))
+    }
+
+    /// The tap fixture needs both displays to finish. Closing settles a pending `send` on cancellation.
+    func openForTap() async throws {
+        let controller = controller
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await open(
+                "tiny", settings: ["margins": 10, "spread": "none"],
+                locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+            try Task.checkCancellation()
+        } onCancel: {
+            Task { @MainActor in controller.close() }
+        }
     }
 
     /// Gives up on a table of contents after 100 ms rather than the page's 10 s, which WebKit's
@@ -730,16 +768,44 @@ private final class ReaderPage {
     @Test(.timeLimit(.minutes(1))) func aTapOnTheBooksTextIsPostedUnlessItsALinkOrEndsASelection() async throws {
         let body = ##"<p><a id="link" href="#end">A link</a></p><p id="text">Some text</p><p id="end">End</p>"##
         let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: body))
-        let opening = Task { try await page.open("tiny", settings: ["margins": 10, "spread": "none"]) }
-        defer { opening.cancel() }
-        try await page.waitForSectionText()
+        defer { page.controller.close() }
+        try await page.openForTap()
         let link = try await page.sectionPoint("#link")
         let text = try await page.sectionPoint("#text")
         let taps = { page.events.filter { $0["type"] as? String == "tap" } }
 
-        page.controller.gestures.touchBegan()
-        page.controller.gestures.tap(at: link)
-        _ = try await page.evaluate("1")
+        // Acknowledge the real gesture calls on the page's message channel, after they run.
+        _ = try await page.evaluate(
+            """
+            (function () {
+              const counts = { touchBegan: 0, tap: 0 }
+              for (const name of ['touchBegan', 'tap']) {
+                const original = window.absReader[name]
+                window.absReader[name] = function () {
+                  const result = original.apply(this, arguments)
+                  window.webkit.messageHandlers.absReader.postMessage({
+                    type: 'fixture-' + name + '-' + ++counts[name]
+                  })
+                  return result
+                }
+              }
+              return 1
+            })()
+            """)
+        var touches = 0, gestures = 0
+        func touchBegan(_ phase: String) async throws {
+            touches += 1
+            page.controller.gestures.touchBegan()
+            try await page.waitForGestureAcknowledgement("fixture-touchBegan-\(touches)", phase: "\(phase) touchBegan")
+        }
+        func tap(at point: CGPoint, phase: String) async throws {
+            gestures += 1
+            page.controller.gestures.tap(at: point)
+            try await page.waitForGestureAcknowledgement("fixture-tap-\(gestures)", phase: "\(phase) tap")
+        }
+
+        try await touchBegan("link")
+        try await tap(at: link, phase: "link")
         #expect(taps().isEmpty)
 
         _ = try await page.evaluate(
@@ -749,18 +815,92 @@ private final class ReaderPage {
               return 1
             })(\(ReaderPage.section))
             """)
-        page.controller.gestures.touchBegan()
+        try await touchBegan("selection")
         _ = try await page.evaluate("\(ReaderPage.section).defaultView.getSelection().removeAllRanges()")
-        page.controller.gestures.tap(at: text)
-        _ = try await page.evaluate("1")
+        try await tap(at: text, phase: "selection")
         #expect(taps().isEmpty)
 
-        page.controller.gestures.touchBegan()
-        page.controller.gestures.tap(at: text)
-        let tap = try await page.next("tap")
+        try await touchBegan("text")
+        try await tap(at: text, phase: "text")
+        let tap = try #require(taps().first, "Text tap acknowledgement arrived without a tap event")
         #expect(abs((tap["x"] as? Double ?? 0) - text.x / 1000) < 0.001)
         #expect(abs((tap["y"] as? Double ?? 0) - text.y / 600) < 0.001)
         #expect(taps().count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func tapFixtureReportsMissingAcknowledgementAndCancellation() async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        await #expect(
+            throws: ReaderPage.GestureAcknowledgementTimeout(phase: "link tap", type: "fixture-tap-1")
+        ) {
+            try await page.waitForGestureAcknowledgement(
+                "fixture-tap-1", phase: "link tap", timeout: .milliseconds(100))
+        }
+        var started = false
+        let waiting = Task {
+            started = true
+            try await page.waitForGestureAcknowledgement("fixture-touchBegan-1", phase: "selection touchBegan")
+        }
+        defer { waiting.cancel() }
+        while !started { try await Task.sleep(for: .milliseconds(20)) }
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        #expect(!page.controller.isClosed)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["display", "cancel-display", "cancel-opened"])
+    func tapFixtureWaitsForSecondDisplayAndSettlesOnCancellation(mode: String) async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        try await page.fakeEPUBJS(openedHangs: mode == "cancel-opened")
+        _ = try await page.evaluate(
+            """
+            (function () {
+              const makeBook = window.ePub
+              window.ePub = function () {
+                const book = makeBook.apply(this, arguments), render = book.renderTo
+                book.renderTo = function () {
+                  const rendition = render.apply(this, arguments), display = rendition.display
+                  rendition.display = function () {
+                    if (window.fakeDisplays === 1) {
+                      return new Promise(function (resolve) { window.fixtureSecondDisplay = resolve })
+                    }
+                    return display.apply(this, arguments)
+                  }
+                  return rendition
+                }
+                return book
+              }
+              return 1
+            })()
+            """)
+        var settled = false
+        let opening = Task {
+            defer { settled = true }
+            try await page.openForTap()
+        }
+        defer { opening.cancel() }
+        let held = mode == "cancel-opened" ? "window.fakeHeldOpen" : "window.fixtureSecondDisplay"
+        while try await page.evaluate("typeof \(held)") != #""function""# {
+            try #require(!settled)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!settled)
+        if mode != "display" {
+            opening.cancel()
+        } else {
+            _ = try await page.evaluate("(window.fixtureSecondDisplay(), 1)")
+        }
+        for _ in 0..<500 where !settled { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(settled)
+        if mode != "display" {
+            await #expect(throws: EPUBReaderController.CommandError.closed) { try await opening.value }
+            #expect(page.controller.isClosed)
+        } else {
+            try await opening.value
+            #expect(!page.controller.isClosed)
+        }
     }
 
     #if os(macOS)
@@ -1085,6 +1225,22 @@ private final class ReaderPage {
         touch: Bool = false, book: Data = TinyEPUB.data, loadBook: EPUBSchemeHandler.BookLoader? = nil
     ) async throws -> ReaderPage {
         let page = try await ReaderPage(loadBook: loadBook ?? { _ in book })
+        let controller = page.controller
+        return try await withTaskCancellationHandler {
+            do {
+                let readyPage = try await configureRealEPUBJSPage(page, touch: touch)
+                try Task.checkCancellation()
+                return readyPage
+            } catch {
+                controller.close()
+                throw error
+            }
+        } onCancel: {
+            Task { @MainActor in controller.close() }
+        }
+    }
+
+    private func configureRealEPUBJSPage(_ page: ReaderPage, touch: Bool) async throws -> ReaderPage {
         let webView = page.controller.webView
         webView.frame = CGRect(x: 0, y: 0, width: 1000, height: 600)
         webView.configuration.userContentController.addUserScript(
