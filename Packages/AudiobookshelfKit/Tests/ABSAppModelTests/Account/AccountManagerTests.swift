@@ -260,6 +260,19 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
 }
 
 @MainActor @Suite(.timeLimit(.minutes(1))) struct AccountManagerTests {
+    @Test func credentialOwnersUseTheProcessWideTranscriptRegistry() async throws {
+        let harness = try Harness()
+        let first = harness.makeManager()
+        let second = harness.makeManager()
+        let id = UUID()
+        let a = first.credentials(for: id)
+        let b = second.credentials(for: id)
+        #expect(a === first.credentials(for: id))
+        #expect(a !== b)
+        #expect(await a.usesSharedTranscriptRegistry())
+        #expect(await b.usesSharedTranscriptRegistry())
+    }
+
     @Test func firstLocalLogin() async throws {
         let harness = try Harness()
         let manager = harness.makeManager()
