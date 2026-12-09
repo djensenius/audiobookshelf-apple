@@ -944,7 +944,8 @@ public actor DownloadEngine {
 
     /// Whether no file a rejected survivor of `connectionID` moved can still complete its part, so
     /// its marker may go: each of its parts `records` has running without a transfer of this
-    /// engine's has its transfer marker removed (see ``movedFileSize(_:_:)``). Shared by
+    /// engine's has its transfer marker removed, which ends the recovery of a moved or staged
+    /// file (see ``finishedFile(_:_:)``). Shared by
     /// activation and ``quiesce(connectionID:pausing:)``, which both clear the marker.
     ///
     /// - Returns: `false` when a transfer marker may still be there.
@@ -2541,8 +2542,12 @@ public actor DownloadEngine {
 
     /// The size of the file the part's current transfer finished, and where it is staged: at
     /// ``DownloadLocations/stagedFile(partID:attemptID:)``, or else (`nil`) at the part's
-    /// destination, as ``movedFileSize(_:_:)`` checks.
+    /// destination, as ``movedFileSize(_:_:)`` checks. Either needs the part's transfer marker
+    /// (``DownloadLocations/markTransferStart(partID:)``), so removing it (as a sign-out does for
+    /// a rejected survivor's part, before its connection's marker goes) ends both recoveries,
+    /// even for a file staged after the removal; such a file stays, and the part downloads again.
     private func finishedFile(_ partID: UUID, _ context: PartContext) -> (Int64, URL?)? {
+        guard locations.transferStart(partID: partID) != nil else { return nil }
         if let attemptID = context.attemptID {
             let staged = locations.stagedFile(partID: partID, attemptID: attemptID)
             if let size = DownloadLocations.fileSize(at: staged), size > 0 { return (size, staged) }

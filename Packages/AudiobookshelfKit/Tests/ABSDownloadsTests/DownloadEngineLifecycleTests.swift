@@ -355,6 +355,8 @@ import Testing
         let attemptID = UUID()
         try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: attemptID)
         let staged = try stage("audio-bytes", partID: partID, attemptID: attemptID, harness)
+        // As the transfer's launch wrote it.
+        try harness.locations.markTransferStart(partID: partID)
         let engine = harness.makeEngine()
 
         #expect(await engine.activate())
@@ -3263,6 +3265,8 @@ import Testing
         try FileManager.default.createDirectory(
             at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("audio-bytes".utf8).write(to: staged)
+        // As the transfer's launch wrote it.
+        try harness.locations.markTransferStart(partID: partID)
         // A file where the book's folder goes: the staged file can't be published.
         let blocker = harness.locations.downloadsRoot.appending(path: "li_1")
         try FileManager.default.createDirectory(at: harness.locations.downloadsRoot, withIntermediateDirectories: true)
@@ -3403,16 +3407,23 @@ import Testing
         #expect(harness.requests.count == 1)
     }
 
-    /// The file a rejected survivor moved stays rejected across a relaunch that comes before
-    /// its part's requeue is saved: its transfer marker is removed before the connection's
-    /// marker, so the next engine downloads the part again rather than completing it.
-    @Test func survivorFileStaysRejectedWhenTheRequeueIsLost() async throws {
+    /// The file a rejected survivor moved, or staged under the part's current attempt, stays
+    /// rejected across a relaunch that comes before its part's requeue is saved: its transfer
+    /// marker, which both recoveries need, is removed before the connection's marker, so the
+    /// next engine downloads the part again rather than completing it. A staged file stays.
+    @Test(arguments: [false, true]) func survivorFileStaysRejectedWhenTheRequeueIsLost(staged: Bool) async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
-        let file = harness.fileURL("li_1/1.mp3")
-        try FileManager.default.createDirectory(at: harness.fileURL("li_1"), withIntermediateDirectories: true)
-        try Data("audio-bytes".utf8).write(to: file)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
+        let file: URL
+        if staged {
+            file = try stage("old-session", partID: partID, attemptID: DownloadHarness.survivingAttempt, harness)
+        } else {
+            file = harness.fileURL("li_1/1.mp3")
+            try FileManager.default.createDirectory(at: harness.fileURL("li_1"), withIntermediateDirectories: true)
+            try Data("audio-bytes".utf8).write(to: file)
+        }
         try harness.locations.markTransferStart(partID: partID)
         try FileManager.default.setAttributes(
             [.modificationDate: Date.now.addingTimeInterval(60)], ofItemAtPath: file.path(percentEncoded: false))
@@ -3429,6 +3440,8 @@ import Testing
 
         #expect(await relaunched.nextRecordComplete() != nil)
         #expect(harness.requests.count == 1)
+        #expect(contents(harness.fileURL("li_1/1.mp3")) == "audio-bytes")
+        if staged { #expect(contents(file) == "old-session") }
     }
 
     /// A transfer marker whose removal fails for another reason than being missing counts as

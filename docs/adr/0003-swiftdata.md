@@ -582,7 +582,10 @@ Model notes:
   deletions while it runs. The delegate keeps no attempt of its own. Activation
   publishes a running part's file staged under its current attempt, so ownership
   (account, item and part through the part's record, and its current transfer) is
-  verified before staged bytes are used. Any other staged file (a stale, legacy,
+  verified before staged bytes are used. Like a moved file, it needs the transfer's
+  start marker, which a sign-out removes for a rejected survivor's part before the
+  connection's marker goes, so that survivor's file isn't published after a lost
+  requeue and a relaunch. Any other staged file (a stale, legacy,
   rejected or deleted download's, or one whose publication failed) stays there and
   is never deleted, not even by the janitor; its part downloads again. A refused
   completion changes nothing of the part's (its progress, resume data and transfer
