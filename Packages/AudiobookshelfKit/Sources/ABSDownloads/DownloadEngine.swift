@@ -90,8 +90,13 @@ public struct DownloadProgress: Sendable, Equatable {
 ///   can't restart a part that has since completed, been stopped, failed for good or been
 ///   deleted. A transfer that survived a relaunch is only adopted the same way, and only for the
 ///   attempt its part records (#835); otherwise it stops, keeping its resume data, or, for
-///   another attempt's or an earlier build's transfer, is cancelled. Its file is never moved:
-///   the delegate moves a file only for the part's current attempt.
+///   another attempt's or an earlier build's transfer, is cancelled.
+/// - The delegate stages every checked file in `Transfers/Incoming/`
+///   (``DownloadLocations/incomingRoot``). A file is published to its destination only in its
+///   part's completion write (`DownloadStore.completePart(partID:attemptID:finalBytes:now:publishing:)`),
+///   which checks that its transfer is still the part's current attempt (#835), before that
+///   write's save; a failed save doesn't undo the move (see `publish`). Any other file
+///   stays staged and is never deleted; its part downloads again (#846 offers such files back).
 /// - Requests carry `Authorization: Bearer` and the custom headers, never `?token=`. The
 ///   access token is refreshed (or checked) before each task is created or resumed; a 401 for
 ///   the current token recreates the task from a fresh request once.
@@ -102,12 +107,13 @@ public struct DownloadProgress: Sendable, Equatable {
 ///   before the wake is released. The count is the store's `retryCount`, so it carries over a
 ///   relaunch; only ``start(partIDs:)`` (and ``resume(recordID:)``) start it over. When a part
 ///   fails for good, its record fails and its other parts stop, keeping their resume data.
-/// - A file a transfer moved into place, but whose completion wasn't saved before the process
-///   ended, completes its part at the next activation. Only the part's current transfer
-///   counts: each launch starts a new generation (see ``DownloadLocations``), so a file from an
-///   earlier one is downloaded again.
-/// - A complete record becomes a local item (`LocalItemStore.upsertFromDownload(_:)`) and is
-///   deleted; activation repeats that for complete records left by a crash (ADR 0003).
+/// - A file a transfer finished, but whose completion wasn't saved before the process ended,
+///   completes its part at the next activation: staged under the part's current attempt, or
+///   already published. Only the part's current transfer counts: each launch starts a new
+///   generation and attempt, so a file from an earlier one is downloaded again.
+/// - A complete record becomes a local item and is deleted in one transaction
+///   (`LocalItemStore.handOff(recordID:now:)`); activation repeats that for complete records
+///   left by a crash, except a paused one, which waits for its resume (ADR 0003).
 ///
 /// Call ``activate()`` when the app comes to the foreground: it restarts the queued parts,
 /// and until ``deactivate()`` (when the app goes to the background) a part the user's force
@@ -196,8 +202,9 @@ public actor DownloadEngine {
     private let startedAttempt: (@Sendable (UUID) async -> Void)?
     /// Before a discard clears a part's resume-data flag; throwing fails that write.
     private let beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)?
-    /// After a finalisation made a record a local item, before it deletes the record.
-    private let afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)?
+    /// Before a finalisation hands a record over to its local item; a hold that begins meanwhile
+    /// keeps the record.
+    private let beforeHandingOff: (@Sendable (UUID) async -> Void)?
     /// After a network wait's, a retry delay's or a recreated session's continuation of a part's
     /// launch returns.
     private let launchContinued: (@Sendable (UUID) async -> Void)?
@@ -209,7 +216,7 @@ public actor DownloadEngine {
     /// Before a launch waits for another launch's running save (``savingRunning``).
     private let waitingForRunningSave: (@Sendable (UUID) async -> Void)?
     /// Internal so tests can post events.
-    let delegate = DownloadSessionDelegate()
+    let delegate: DownloadSessionDelegate
 
     private var activation: Task<Bool, Never>?
     private var session: (any DownloadSession)?
@@ -245,9 +252,9 @@ public actor DownloadEngine {
     /// Parts a plain ``start(partIDs:)`` (not a record resume) asked for while they were
     /// settling; one that was failing for good starts once that is settled.
     private var plainStartsAfterSettling: Set<UUID> = []
-    /// Moved files whose completion couldn't be saved yet, with their sizes. The part stays
-    /// settling until ``saveCompletion(_:)`` succeeds.
-    private var unsavedCompletions: [UUID: Int64] = [:]
+    /// Finished files whose completion couldn't be saved yet. The part stays settling until
+    /// ``saveCompletion(_:)`` succeeds.
+    private var unsavedCompletions: [UUID: Completion] = [:]
     /// Parts the store still has as `running` because writing their idle state failed. No
     /// transfer of this engine has them, so their next launch accepts `running`.
     private var strandedRunning: Set<UUID> = []
@@ -429,7 +436,7 @@ public actor DownloadEngine {
         beginningAttempt: (@Sendable (UUID) async -> Void)? = nil,
         startedAttempt: (@Sendable (UUID) async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
-        afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)? = nil,
+        beforeHandingOff: (@Sendable (UUID) async -> Void)? = nil,
         launchContinued: (@Sendable (UUID) async -> Void)? = nil,
         beforeSavingRunning: (@Sendable (UUID) async -> Void)? = nil,
         beforeRequeueingInactive: (@Sendable (UUID) async -> Void)? = nil,
@@ -445,6 +452,7 @@ public actor DownloadEngine {
         self.sweepsOrphanedResumeData = sweepsOrphanedResumeData
         self.downloadsAwaitDecision = downloadsAwaitDecision
         self.locations = locations
+        delegate = DownloadSessionDelegate(stagingDirectory: locations.incomingRoot)
         self.retryPolicy = retryPolicy
         self.networkAccess = networkAccess
         self.clock = clock
@@ -466,7 +474,7 @@ public actor DownloadEngine {
         self.beginningAttempt = beginningAttempt
         self.startedAttempt = startedAttempt
         self.beforeClearingResumeFlag = beforeClearingResumeFlag
-        self.afterUpsertingLocalItem = afterUpsertingLocalItem
+        self.beforeHandingOff = beforeHandingOff
         self.launchContinued = launchContinued
         self.beforeSavingRunning = beforeSavingRunning
         self.beforeRequeueingInactive = beforeRequeueingInactive
@@ -657,7 +665,10 @@ public actor DownloadEngine {
     /// resume data. Pauses and resumes of a record run one at a time, in call order.
     ///
     /// - Returns: `false` when the record doesn't exist, or has failed or completed meanwhile:
-    ///   checked in the state's write, so a failure saved after the caller read it stays.
+    ///   checked in the state's write, so a failure saved after the caller read it stays. A
+    ///   record whose parts have all completed isn't paused, so it is finalised (a sign-out's
+    ///   pause would otherwise strand it); a pause saved before its last part completed stays,
+    ///   and the record is finalised once it is resumed.
     @discardableResult
     public func pause(recordID: UUID) async throws -> Bool {
         try await serialized(recordID) { try await $0.performPause(recordID) }
@@ -665,7 +676,10 @@ public actor DownloadEngine {
 
     private func performPause(_ recordID: UUID) async throws -> Bool {
         guard let record = try await readRecord(store, recordID) else { return false }
-        guard try await store.setState(.paused, forRecord: recordID, expecting: [.queued, .downloading, .paused])
+        // Completed meanwhile, even after this read: left for its finalisation (#835). One
+        // already paused stays so.
+        guard
+            try await store.pauseUnlessComplete(recordID: recordID, expecting: [.queued, .downloading, .paused])
         else { return false }
         pendingRecordFailures.remove(recordID)
         validatingResumes[recordID] = nil
@@ -758,6 +772,12 @@ public actor DownloadEngine {
             return false
         }
         validatingResumes[recordID] = nil
+        // A download paused as its last part completed has nothing to start: it is handed over
+        // now, as its completion would have (#835).
+        if record.isComplete {
+            await finalise(record)
+            return true
+        }
         await start(
             partIDs: record.parts.filter { $0.state != .completed }.map(\.id), resumingRecordID: recordID,
             onlyWhileActive: generation != nil)
@@ -924,7 +944,8 @@ public actor DownloadEngine {
 
     /// Whether no file a rejected survivor of `connectionID` moved can still complete its part, so
     /// its marker may go: each of its parts `records` has running without a transfer of this
-    /// engine's has its transfer marker removed (see ``movedFileSize(_:_:)``). Shared by
+    /// engine's has its transfer marker removed, which ends the recovery of a moved or staged
+    /// file (see ``finishedFile(_:_:)``). Shared by
     /// activation and ``quiesce(connectionID:pausing:)``, which both clear the marker.
     ///
     /// - Returns: `false` when a transfer marker may still be there.
@@ -1107,12 +1128,16 @@ public actor DownloadEngine {
         where !hasQuiesced(connectionID: connectionID, since: generation) {
             clearSurvivorsToStop(connectionID)
         }
-        // A part left running without a transfer: either its transfer moved the file, but iOS
-        // ended the process before the completion was saved, or the app ended before the system
-        // kept the transfer. The first completes, but only while the store still has the part
-        // running in a download that isn't stopped: a file moved by a survivor whose adoption
-        // was refused isn't used, nor one a survivor to stop moved (its pause failed, so its
-        // download isn't stopped): only this engine's transfers of such a server count. The
+        // A part left running without a transfer: either its transfer finished, but iOS ended
+        // the process before the completion was saved, or the app ended before the system kept
+        // the transfer. The first completes, but only while the store still has the part
+        // running in a download that isn't stopped: a file finished by a survivor whose
+        // adoption was refused isn't used, nor one a survivor to stop finished (its pause
+        // failed, so its download isn't stopped): only this engine's transfers of such a server
+        // count. Its file is either staged under the part's current attempt
+        // (``DownloadLocations/stagedFile(partID:attemptID:)``), which the completion's write
+        // publishes after checking that attempt again, or already in place when the process
+        // ended after publishing it. A staged file of any other transfer stays (#835). The
         // second is queued again, so a restart can begin it, but only while the store still has
         // it running: a part that failed for good while the tasks were listed keeps its state.
         for part in records.flatMap(\.parts)
@@ -1121,11 +1146,12 @@ public actor DownloadEngine {
         {
             if let context = contexts[part.id],
                 !survivorsToStop.contains(context.connectionID) || markedTransfers.contains(part.id),
-                let bytes = movedFileSize(part.id, context),
+                let (bytes, staged) = finishedFile(part.id, context),
                 await isStillRunning(part.id)
             {
-                Log.downloads.info("A download's file is already in place; completing it without a request")
-                await complete(part.id, bytes: bytes)
+                Log.downloads.info("A download's file has already finished; completing it without a request")
+                await complete(
+                    part.id, bytes: bytes, staged: staged, attemptID: context.attemptID, activationOwnsSession: true)
             } else {
                 await persistIdle(part.id) { _ = try await $0.queuePart(partID: part.id, expecting: [.running]) }
             }
@@ -1176,12 +1202,10 @@ public actor DownloadEngine {
     /// keeping its resume data and its part queued, as ``stop(partIDs:keepingResumeData:)``
     /// does; if the part completed or was deleted, it is cancelled. A transfer of another attempt
     /// or an earlier build is only cancelled, never adopted, and doesn't hold the part while that
-    /// is decided; it moved no file, and its resume data isn't kept, also when the part can't be
-    /// read. A result it finished with meanwhile is handled only once the transfer is
-    /// adopted: otherwise only the current attempt's resume data is kept, and a file it moved
-    /// stays where it is until the part's next transfer replaces it. Activation doesn't complete the part from that file (see ``isStillRunning(_:)``), and
-    /// the next transfer starts a new generation, so the file isn't reused (see
-    /// ``movedFileSize(_:_:)``).
+    /// is decided; its resume data isn't kept, also when the part can't be read. A result it
+    /// finished with meanwhile is handled only once the transfer is adopted: otherwise only the
+    /// current attempt's resume data is kept, and a file it finished stays staged, never
+    /// published (see ``finishedFile(_:_:)``).
     private func reattach(_ task: URLSessionDownloadTask, partID: UUID, activationOwnsSession: Bool = false) async {
         adopting.insert(task.key)
         if let adoptionStarted { await adoptionStarted(partID) }
@@ -1437,7 +1461,7 @@ public actor DownloadEngine {
                     destination.map {
                         .init(
                             destination: $0, expectedBytes: part.expectedBytes, maxBytes: contexts[part.id]?.maxBytes,
-                            cover: cover, attemptID: part.attemptID)
+                            cover: cover)
                     }, for: part.id)
             }
         }
@@ -1547,9 +1571,6 @@ public actor DownloadEngine {
         // The last generation's marker goes first, so no file moved before this launch can
         // complete the part, even if the process ends before the new marker is written.
         locations.clearTransferMarker(partID: partID)
-        // Before the new attempt is saved: a task of the previous one moves no file from here
-        // on, and a move of it already under way ends first.
-        delegate.setAttempt(nil, for: partID)
         if let beginningAttempt { await beginningAttempt(partID) }
         do {
             guard try await beginRunning(partID, expecting: startable, attempt: .begin(token)) else {
@@ -1563,9 +1584,9 @@ public actor DownloadEngine {
             // launch changes none of them, so a newer transfer's file isn't refused as stale.
             guard launching[partID] == token else { return }
             strandedRunning.remove(partID)
+            // A task of the previous attempt that finishes while this one is prepared stays
+            // staged: its completion's write refuses it (#835).
             contexts[partID]?.attemptID = token
-            // At once: a task of the previous attempt moves no file while this one is prepared.
-            delegate.setAttempt(token, for: partID)
         } catch {
             logError("Couldn't start a download", error)
             if launching[partID] == token {
@@ -1686,7 +1707,7 @@ public actor DownloadEngine {
         delegate.setTarget(
             .init(
                 destination: destination, expectedBytes: context.expectedBytes, maxBytes: context.maxBytes,
-                cover: context.cover, attemptID: token),
+                cover: context.cover),
             for: partID)
         throttle.reset(partID)
         savingRunning[partID] = savingRunning[partID] ?? []
@@ -1883,9 +1904,13 @@ public actor DownloadEngine {
         }
         if decision.persists {
             let date = now()
+            // Only for the transfer the store still records: one another start superseded
+            // leaves the current transfer's progress alone (#835).
+            let attemptID = task.attemptID
             await persist {
                 try await $0.updateProgress(
-                    partID: partID, bytesWritten: bytesWritten, expectedBytes: expected, now: date)
+                    partID: partID, attemptID: attemptID, bytesWritten: bytesWritten, expectedBytes: expected,
+                    now: date)
             }
         }
     }
@@ -1915,14 +1940,17 @@ public actor DownloadEngine {
             await reattach(download, partID: partID, activationOwnsSession: activationOwnsSession)
             return
         }
-        if case .moved(let bytes) = result {
-            // A finished file wins even from a stale task; drop any newer transfer.
-            if let current, current.key != task.key {
-                ignoredTasks.insert(current.key)
-                current.cancel()
+        if case .staged(let bytes, let file) = result {
+            // Only the part's current transfer publishes its file, checked again in the
+            // completion's write (#835). A stale task's stays staged, and the newer transfer
+            // goes on.
+            guard current === task, let attemptID = task.attemptID else {
+                Log.downloads.notice("Keeping a finished download of another attempt staged")
+                return
             }
             sessionRecreations = 0
-            await complete(partID, bytes: bytes)
+            await complete(
+                partID, bytes: bytes, staged: file, attemptID: attemptID, activationOwnsSession: activationOwnsSession)
             return
         }
         // A stale task's failure doesn't affect the transfer that replaced it.
@@ -1934,7 +1962,7 @@ public actor DownloadEngine {
             authRetried.remove(partID)
         }
         switch result {
-        case .moved:
+        case .staged:
             return
         case .httpStatus(401):
             await handleUnauthorized(partID, task: task, activationOwnsSession: activationOwnsSession)
@@ -2059,32 +2087,115 @@ public actor DownloadEngine {
         }
     }
 
-    /// Records the moved file's size, then finalises the record once every part completed.
-    /// A size other than the expected one is the length the server declared (the file changed
-    /// since the download was planned), so it becomes the part's expected size.
-    private func complete(_ partID: UUID, bytes: Int64) async {
+    /// A finished file to record: its size, where it is staged (`nil` once it is in place),
+    /// and the transfer that made it. `transferFailures` is the part's failure count when the
+    /// transfer finished (`failures` counts the save's failures meanwhile): a file that can't be
+    /// published is retried from it, so repeated publication failures use up the retries.
+    private struct Completion {
+        var bytes: Int64
+        var staged: URL?
+        var attemptID: UUID?
+        var transferFailures: Int?
+    }
+
+    /// A staged file couldn't be published; the part is retried, or fails for good when the
+    /// device is out of space. The file stays staged.
+    private struct PublishFailure: Error {
+        var underlying: any Error
+    }
+
+    /// Records the finished file's size, publishing a staged one in the completion's write
+    /// (before its save), then finalises the record once every part completed. A size other
+    /// than the expected one is the length the server declared (the file changed since the
+    /// download was planned), so it becomes the part's expected size.
+    private func complete(
+        _ partID: UUID, bytes: Int64, staged: URL? = nil, attemptID: UUID?, activationOwnsSession: Bool = false
+    ) async {
         guard contexts[partID] != nil, settling.insert(partID).inserted else { return }
         tasks[partID] = nil
         retries.removeValue(forKey: partID)?.cancel()
-        vault.delete(partID: partID)
+        unsavedCompletions[partID] = Completion(
+            bytes: bytes, staged: staged, attemptID: attemptID, transferFailures: failures[partID])
         failures[partID] = nil
-        unsavedCompletions[partID] = bytes
-        await saveCompletion(partID)
+        await saveCompletion(partID, activationOwnsSession: activationOwnsSession)
+    }
+
+    /// Publishes a staged file to the part's destination: a cover through
+    /// ``DownloadedCoverPublisher``, then its staged copy goes; any other file is moved. A
+    /// staged file that is gone was published by an earlier try whose save failed: the move
+    /// isn't rolled back with the store. Activation finds a file moved before a crash
+    /// (``movedFileSize(_:_:)``); a part of unknown size (which includes covers, planned
+    /// without a size), or one whose file's size differs from the planned size because the
+    /// server's file changed, downloads again instead.
+    ///
+    /// It runs inside ``DownloadStore/completePart(partID:attemptID:finalBytes:now:publishing:)``,
+    /// on the store executor that `LocalItemStore` shares, so it holds up hand-offs and
+    /// deletions while it runs. An audio file is a rename within the volume; a cover's
+    /// publication is heavier (it takes a lock and writes and renames its file).
+    private static func publish(_ staged: URL, destination: URL?, cover: DownloadedCoverPublisher.Destination?)
+        throws
+    {
+        guard FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)) else { return }
+        do {
+            if let cover {
+                try DownloadedCoverPublisher().publish(at: staged, to: cover)
+                try? FileManager.default.removeItem(at: staged)
+            } else if let destination {
+                try DownloadLocations.moveFile(at: staged, to: destination)
+            } else {
+                throw DownloadLocations.PathError.invalidRelativePath(staged.lastPathComponent)
+            }
+        } catch {
+            throw PublishFailure(underlying: error)
+        }
     }
 
     /// Saves an unsaved completion. When the store can't be written, the part stays settling,
     /// so no transfer replaces its file, and the save is retried after the ``RetryPolicy``'s
     /// delays, then on each ``activate()``.
-    private func saveCompletion(_ partID: UUID) async {
-        guard let context = contexts[partID], let bytes = unsavedCompletions[partID] else { return }
+    ///
+    /// A transfer's completion that the store refuses (its part started another transfer,
+    /// maybe in another process, completed or was deleted) changes nothing of the part's: its
+    /// progress, resume data and transfer marker belong to the current transfer (#835). Only
+    /// an accepted completion, or a current one whose file couldn't be published, deletes them.
+    private func saveCompletion(_ partID: UUID, activationOwnsSession: Bool = false) async {
+        guard let context = contexts[partID], let completion = unsavedCompletions[partID] else { return }
+        let bytes = completion.bytes
         let date = now()
         let completed: Bool
         do {
-            if context.expectedBytes > 0, bytes != context.expectedBytes {
-                Log.downloads.info("A file's size changed on the server since its download was planned")
-                try await store.updateProgress(partID: partID, bytesWritten: bytes, expectedBytes: bytes, now: date)
+            if let attemptID = completion.attemptID {
+                // The size the server declared, if it changed, is saved in the attempt's write.
+                let (staged, destination, cover) = (completion.staged, context.destination, context.cover)
+                completed = try await store.completePart(
+                    partID: partID, attemptID: attemptID, finalBytes: bytes, now: date
+                ) {
+                    if let staged { try Self.publish(staged, destination: destination, cover: cover) }
+                }
+            } else {
+                if context.expectedBytes > 0, bytes != context.expectedBytes {
+                    Log.downloads.info("A file's size changed on the server since its download was planned")
+                    try await store.updateProgress(
+                        partID: partID, bytesWritten: bytes, expectedBytes: bytes, now: date)
+                }
+                completed = try await store.completePart(partID: partID, finalBytes: bytes, now: date)
             }
-            completed = try await store.completePart(partID: partID, finalBytes: bytes, now: date)
+        } catch let failure as PublishFailure {
+            logError("Couldn't publish a finished download; keeping it staged", failure.underlying)
+            guard let completion = unsavedCompletions.removeValue(forKey: partID) else { return }
+            settling.remove(partID)
+            vault.delete(partID: partID)
+            // The transfer's failures still count, so a file that can't be published isn't
+            // downloaded again without end.
+            failures[partID] = completion.transferFailures
+            let message = failure.underlying.localizedDescription
+            if DownloadLocations.isOutOfSpace(failure.underlying) {
+                await failPermanently(
+                    partID, code: .outOfSpace, message: message, activationOwnsSession: activationOwnsSession)
+            } else {
+                await retry(partID, code: .fileSystem, message: message, activationOwnsSession: activationOwnsSession)
+            }
+            return
         } catch {
             logError("Couldn't record a finished download", error)
             // Another save may have succeeded meanwhile.
@@ -2101,7 +2212,14 @@ public actor DownloadEngine {
             return
         }
         guard unsavedCompletions.removeValue(forKey: partID) != nil else { return }
-        locations.clearTransferMarker(partID: partID)
+        if !completed, completion.staged != nil {
+            // Its part completed, was deleted or replaced, or started another transfer.
+            Log.downloads.notice("Not publishing a finished download that is no longer current; keeping it staged")
+        }
+        if completed || completion.attemptID == nil {
+            vault.delete(partID: partID)
+            locations.clearTransferMarker(partID: partID)
+        }
         plainStartsAfterSettling.remove(partID)
         forget(partID)
         settling.remove(partID)
@@ -2154,31 +2272,30 @@ public actor DownloadEngine {
         }
     }
 
-    /// Makes a complete record a local item, then deletes it. A cover-only record whose local
-    /// item is gone is deleted and reported discarded instead. A record an earlier build wrote
-    /// isn't handed over; the activation resets it (see ``performActivation()``). A failure is
-    /// logged; the next activation repeats it. A held connection's record (``undiscardedSignOuts``) is left to
-    /// the quiesce or activation that releases the hold, also when the hold begins while the
-    /// local item is written.
+    /// Hands a complete record over to its local item (`LocalItemStore.handOff(recordID:now:)`):
+    /// one transaction makes the item and deletes the record, so a process that ends meanwhile
+    /// leaves one of them, and a relaunch can't make an item the listener deleted since. A
+    /// cover-only record whose local item is gone is deleted and reported discarded instead. A
+    /// paused record isn't handed over until the listener resumes it, nor is one an earlier
+    /// build wrote (see ``performActivation()``). A failure is logged; the next activation
+    /// repeats it. A held connection's record (``undiscardedSignOuts``) is left to the quiesce or
+    /// activation that releases the hold. A hold that begins after the check before the hand-off
+    /// doesn't stop it: that sign-out race is deferred to #846.
     private func finalise(_ record: DownloadRecordDTO) async {
         guard !record.isLegacy, !undiscardedSignOuts.contains(record.key.serverConnectionID),
             finalising.insert(record.id).inserted
         else { return }
         defer { finalising.remove(record.id) }
+        await beforeHandingOff?(record.id)
+        guard !undiscardedSignOuts.contains(record.key.serverConnectionID) else { return }
         do {
-            let item = try await localItems.upsertFromDownload(record, now: now())
-            await afterUpsertingLocalItem?(record.id)
-            guard !undiscardedSignOuts.contains(record.key.serverConnectionID) else { return }
-            try await store.deleteRecord(record.id)
-            updateContinuation.yield(.recordComplete(recordID: record.id, itemID: item.id))
-        } catch LocalItemStore.StoreError.itemNotFound {
-            guard !undiscardedSignOuts.contains(record.key.serverConnectionID) else { return }
-            do {
-                if try await store.deleteRecord(record.id) != nil {
-                    updateContinuation.yield(.recordDiscarded(record))
-                }
-            } catch {
-                logError("Couldn't discard a cover download", error)
+            switch try await localItems.handOff(recordID: record.id, now: now()) {
+            case .completed(let item, _):
+                updateContinuation.yield(.recordComplete(recordID: record.id, itemID: item.id))
+            case .discarded(let discarded):
+                updateContinuation.yield(.recordDiscarded(discarded))
+            case .notReady:
+                break
             }
         } catch {
             logError("Couldn't finalise a download", error)
@@ -2423,10 +2540,25 @@ public actor DownloadEngine {
         delegate.setTarget(nil, for: partID)
     }
 
+    /// The size of the file the part's current transfer finished, and where it is staged: at
+    /// ``DownloadLocations/stagedFile(partID:attemptID:)``, or else (`nil`) at the part's
+    /// destination, as ``movedFileSize(_:_:)`` checks. Either needs the part's transfer marker
+    /// (``DownloadLocations/markTransferStart(partID:)``), so removing it (as a sign-out does for
+    /// a rejected survivor's part, before its connection's marker goes) ends both recoveries,
+    /// even for a file staged after the removal; such a file stays, and the part downloads again.
+    private func finishedFile(_ partID: UUID, _ context: PartContext) -> (Int64, URL?)? {
+        guard locations.transferStart(partID: partID) != nil else { return nil }
+        if let attemptID = context.attemptID {
+            let staged = locations.stagedFile(partID: partID, attemptID: attemptID)
+            if let size = DownloadLocations.fileSize(at: staged), size > 0 { return (size, staged) }
+        }
+        return movedFileSize(partID, context).map { ($0, nil) }
+    }
+
     /// The size of the file at the part's destination when its current transfer moved it there:
     /// it has the expected size and was modified after the transfer's start marker
-    /// (``DownloadLocations/markTransferStart(partID:)``). The delegate moves a file there only
-    /// once it has checked it, but iOS can end the process before its completion is saved.
+    /// (``DownloadLocations/markTransferStart(partID:)``). A completion's write publishes a
+    /// file there only for the current attempt, but a save can fail after the file moved.
     /// Every launch clears the marker before the part runs again and writes a new one, so a
     /// file from an earlier transfer (a part requeued after it completed, or one whose
     /// survivor wasn't adopted) is never reused.

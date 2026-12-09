@@ -531,25 +531,74 @@ Model notes:
   `LocalProgressStore.pruneSynced()` deletes rows with `needsServerSync == false`
   and `localLibraryItemID == nil`.
 - **Downloads:** a finished download becomes a `LocalLibraryItem` with its
-  `LocalFile`s, and then its `DownloadRecord` is deleted. The download engine
-  (#72, P4-01) reads the completed record from `DownloadStore`, calls
-  `LocalItemStore.upsertFromDownload(_:)` (an idempotent upsert on
-  `[serverConnectionID, libraryItemId]`) and then calls
-  `DownloadStore.deleteRecord(_:)`. `DownloadStore` never writes
-  `LocalLibraryItem` or `LocalFile`. A crash between the two steps is repaired at
-  launch by running the same sequence for records whose parts are all
-  `completed`, except a record an earlier build wrote (see `SchemaV2` below). Each
-  `URLSessionTask.taskDescription` is `<part id>:<attempt id>`, the part's `id`
-  and its current `attemptID`, a new one for each launch (#835); `taskIdentifier`
-  is only a lookup cache. A surviving task is adopted only if it carries the
-  part's current attempt; any other, including an earlier build's part-only task,
-  is cancelled, and the session delegate moves a file only for a task of the
-  part's current attempt, so a stale transfer can't overwrite a newer one: a
-  launch invalidates the previous attempt before saving its new one, and the
-  delegate checks the attempt and moves the file under a per-part lock that attempt
-  changes also take. Requests authenticate with an `Authorization` header added when the
-  task is created or resumed (never `?token=`), so only token-free paths are
-  stored.
+  `LocalFile`s, and its `DownloadRecord` is deleted, in one transaction:
+  `LocalItemStore.handOff(recordID:)` (#835) reads the record again, applies the
+  idempotent upsert of `upsertFromDownload(_:)` on
+  `[serverConnectionID, libraryItemId]` and deletes the record, so a crash leaves
+  one or the other. The download engine's `LocalItemStore` is made with
+  `init(sharingWith:)`, on the `DownloadStore`'s executor and context, so it is
+  the downloads' one writer: a pause, replacement or deletion runs wholly before
+  or after a hand-off, and a record deleted, replaced or paused since it was read,
+  or written by an earlier build, makes no item. A store made otherwise refuses to
+  hand over. A download paused as its last part completed waits for the listener
+  to resume it, and is then handed over without a request; a pause (a sign-out's
+  included) that comes after its last part completed leaves it to be handed over,
+  checked in the pause's own write (`DownloadStore.pauseUnlessComplete`), and a
+  network-policy restart skips it. `LocalItemStore`'s deletions of items and
+  episodes also require the shared executor.
+  Activation hands over every complete record left. `DownloadStore` never writes
+  `LocalLibraryItem` or `LocalFile`. Progress is linked after the hand-off, so
+  every `DownloadManager.start()` repairs, without waiting for it, the progress
+  link of each downloaded media that isn't linked to its item, one item at a time;
+  a link a failed detach left to a deleted item isn't cleared (#846). Covers are
+  best effort (#846). Deleting a local item, or an episode, deletes in the same transaction
+  the downloads of the media it holds, complete or not, whenever they were
+  created (#826): a replacement under way is cancelled and its transfers stopped
+  without resume data, so it can't bring the media back. Downloads of other media
+  and cover-only downloads stay, and a download requested later is a new record.
+  Each `URLSessionTask.taskDescription` is `<part id>:<attempt id>`, the part's
+  `id` and its current `attemptID`, a new one for each launch (#835);
+  `taskIdentifier` is only a lookup cache. A surviving task is adopted only if it
+  carries the part's current attempt; any other, including an earlier build's
+  part-only task, is cancelled. The session delegate never writes a part's
+  destination: it stages each checked file in `Application
+  Support/Transfers/Incoming/` as `<part id>.<attempt id>` (an earlier build's
+  task's as `<part id>.legacy-<uuid>`; a taken name gets a unique suffix, so a
+  staged file is never replaced). `DownloadStore.completePart(partID:attemptID:
+  finalBytes:now:publishing:)` publishes it in the part's completion write, before
+  that write's save, only while the part exists, hasn't completed and still records
+  that attempt, on the same executor as deletions, hand-offs and a launch's new attempt
+  (`DownloadStore.startPart`), so a stale transfer can't overwrite a newer one, even
+  one whose file was checked before the new attempt was saved, and a deleted or
+  replaced download (#826) gets no file. The move and the save are not one atomic
+  step: a failed save rolls back the store, not the move, so the retry finds the file
+  already published and only saves. After a crash between the two, activation
+  recovers a part from the file at its destination when it has the expected size and
+  is newer than the transfer's start marker; a part of unknown size (which includes
+  covers, planned without a size), or one whose file's size differs from the planned
+  size because the server's file changed, downloads again instead. Publishing runs on that
+  shared executor: an audio file is a rename within the volume, while a cover's
+  publication (`DownloadedCoverPublisher`) is heavier and holds up hand-offs and
+  deletions while it runs. The delegate keeps no attempt of its own. Activation
+  publishes a running part's file staged under its current attempt, so ownership
+  (account, item and part through the part's record, and its current transfer) is
+  verified before staged bytes are used. Like a moved file, it needs the transfer's
+  start marker, which a sign-out removes for a rejected survivor's part before the
+  connection's marker goes, so that survivor's file isn't published after a lost
+  requeue and a relaunch. This is conservative: a launch clears the previous marker
+  before it saves its new attempt, so a crash between the two (or a marker that
+  couldn't be written) leaves the current attempt's staged file unpublished, and the
+  part downloads again. Any other staged file (a stale, legacy,
+  rejected or deleted download's, or one whose publication failed) stays there and
+  is never deleted, not even by the janitor; its part downloads again. A refused
+  completion changes nothing of the part's (its progress, resume data and transfer
+  marker are the current transfer's, and a superseded transfer's progress is
+  refused too), and a file that can't be published counts
+  toward the part's retries like a failed transfer, so it can't download again
+  without end. `Transfers/` is excluded from backups, like `Downloads/`. Offering
+  such files back to the listener, or reclaiming them, is #846. Requests
+  authenticate with an `Authorization` header added when the task is created or
+  resumed (never `?token=`), so only token-free paths are stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived
   original and current requests, including the `Authorization` header and custom
   headers such as `CF-Access-Client-Secret`, so storing it in the shared store

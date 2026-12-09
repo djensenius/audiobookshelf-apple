@@ -60,22 +60,33 @@ import Testing
             ])
     }
 
-    /// An episode downloading again keeps its old file, which it will replace in place.
-    @Test func deletingAnEpisodeKeepsAFileAPendingDownloadUses() async throws {
+    /// An episode downloading again when it is deleted: the download is cancelled first (#826),
+    /// its transfers stopped without their resume data, and the episode's file goes; the other
+    /// episode stays.
+    @Test func deletingAnEpisodeCancelsItsReplacement() async throws {
         let fixture = try await ManagerFixture()
         let manager = fixture.makeManager()
         let item = LibraryItemFixtures.podcast()
         try await fixture.storeDownloaded(item, episodeID: "ep_1")
         let local = try await fixture.storeDownloaded(item, episodeID: "ep_2")
         for path in Self.paths(of: local) { try write(path, fixture) }
-        _ = try await manager.enqueue(
-            item: item, episodeID: "ep_1", connectionID: fixture.connectionID, replacingExisting: true)
+        let replacement = try #require(
+            try await fixture.store.record(
+                id: Self.started(
+                    manager.enqueue(
+                        item: item, episodeID: "ep_1", connectionID: fixture.connectionID, replacingExisting: true))))
         let first = try #require(local.files.first { $0.episodeId == "ep_1" }).relativePath
+        let second = try #require(local.files.first { $0.episodeId == "ep_2" }).relativePath
 
         #expect(try await manager.deleteEpisode(itemID: local.id, episodeId: "ep_1"))
 
-        #expect(exists(first, fixture))
-        #expect(try await fixture.localItems.item(id: local.id)?.files.count == 1)
+        #expect(try await fixture.store.record(id: replacement.id) == nil)
+        #expect(
+            await fixture.engine.stopped.last
+                == FakeDownloadEngine.Stop(partIDs: replacement.parts.map(\.id), keepingResumeData: false))
+        #expect(!exists(first, fixture))
+        #expect(exists(second, fixture))
+        #expect(try await fixture.localItems.item(id: local.id)?.files.map(\.episodeId) == ["ep_2"])
     }
 
     /// The local item's cover was the only one: an episode still downloading gets it, as it
@@ -147,40 +158,56 @@ import Testing
         #expect(linker.calls.isEmpty)
     }
 
-    /// A book downloading again keeps its folder, and the files the new download replaces.
-    @Test func deletingABookKeepsTheFilesOfItsPendingReplacement() async throws {
+    /// A book downloading again when it is deleted: the download is cancelled first (#826), its
+    /// transfers stopped without their resume data, and the folder goes with every file.
+    @Test func deletingABookCancelsItsPendingReplacement() async throws {
         let fixture = try await ManagerFixture()
         let manager = fixture.makeManager()
+        let events = await manager.events()
         let item = LibraryItemFixtures.book()
         let local = try await fixture.storeDownloaded(item)
         for path in Self.paths(of: local) { try write(path, fixture) }
-        _ = try await manager.enqueue(
-            item: item, episodeID: nil, connectionID: fixture.connectionID, replacingExisting: true)
+        let replacement = try #require(
+            try await fixture.store.record(
+                id: Self.started(
+                    manager.enqueue(
+                        item: item, episodeID: nil, connectionID: fixture.connectionID, replacingExisting: true))))
 
         #expect(try await manager.deleteLocalItem(id: local.id))
 
         #expect(try await fixture.localItems.item(id: local.id) == nil)
-        #expect(Self.paths(of: local).allSatisfy { exists($0, fixture) })
-        #expect(try await fixture.store.record(key: fixture.key(item)) != nil)
+        #expect(try await fixture.store.record(key: fixture.key(item)) == nil)
+        #expect(
+            await fixture.engine.stopped.last
+                == FakeDownloadEngine.Stop(partIDs: replacement.parts.map(\.id), keepingResumeData: false))
+        #expect(!exists(local.relativeDirectory, fixture))
+        #expect(
+            await events.first {
+                if case .recordRemoved(replacement.id) = $0 { true } else { false }
+            } != nil)
     }
 
-    /// A pending file whose name starts with a combining mark still lies inside the folder.
-    @Test func deletingABookKeepsAFolderWhosePendingFileStartsWithACombiningMark() async throws {
+    /// A pending file whose name starts with a combining mark still lies inside the folder: here
+    /// a podcast episode's download, which the deleted item doesn't hold, so it stays.
+    @Test func deletingAnItemKeepsAFolderWhosePendingFileStartsWithACombiningMark() async throws {
         let fixture = try await ManagerFixture()
         let manager = fixture.makeManager()
-        // The planner drops the leading dot, so the name starts with U+0301.
-        let item = LibraryItemFixtures.book(
-            files: [.init(ino: "101", path: "/audiobooks/Dune/.\u{301}1.mp3", size: 1_000)], ebook: nil,
-            coverPath: nil)
-        let local = try await fixture.storeDownloaded(item)
-        try #require(local.files.map(\.relativePath) == ["\(local.relativeDirectory)/\u{301}1.mp3"])
+        let item = LibraryItemFixtures.podcast(coverPath: nil)
+        let local = try await fixture.storeDownloaded(item, episodeID: "ep_1")
         for path in Self.paths(of: local) { try write(path, fixture) }
-        _ = try await manager.enqueue(
-            item: item, episodeID: nil, connectionID: fixture.connectionID, replacingExisting: true)
+        // Another episode, not in the item, so it stays; its file name starts with U+0301.
+        var pending = try DownloadPlanner(locations: fixture.locations).plan(
+            item: item, episodeID: "ep_2", connectionID: fixture.connectionID, existingCoverPath: nil)
+        try #require(pending.relativeDirectory == local.relativeDirectory && pending.parts.count == 1)
+        pending.parts[0].destinationRelativePath = "\(local.relativeDirectory)/\u{301}2.mp3"
+        try await fixture.store.upsertRecord(pending)
+        try write(pending.parts[0].destinationRelativePath, fixture)
 
         #expect(try await manager.deleteLocalItem(id: local.id))
 
-        #expect(Self.paths(of: local).allSatisfy { exists($0, fixture) })
+        #expect(try await fixture.store.record(id: pending.id) != nil)
+        #expect(exists(pending.parts[0].destinationRelativePath, fixture))
+        #expect(Self.paths(of: local).allSatisfy { !exists($0, fixture) })
     }
 
     /// An episode the engine is finalising can't take a cover part, so a cancelled episode's
@@ -269,9 +296,10 @@ import Testing
         #expect(!exists(local.files[0].relativePath, fixture))
     }
 
-    /// A replacement finalised while the deletion of the item it replaces reads what is still in
-    /// use: its record, or else its new local item, keeps its files.
-    @Test func aReplacementFinalisedDuringTheCleanUpKeepsItsFiles() async throws {
+    /// A replacement settling when the item it replaces is deleted (its files already moved,
+    /// its record complete) is cancelled with the item (#826): its late hand-off finds the record
+    /// gone, so it can't make the item again, and the files go with the folder.
+    @Test func aSettlingReplacementCannotRepublishAfterTheDeletion() async throws {
         let fixture = try await ManagerFixture()
         let manager = fixture.makeManager()
         let item = LibraryItemFixtures.book()
@@ -292,10 +320,10 @@ import Testing
         fixture.releaseUsedPaths()
 
         #expect(try await deletion.value)
-        let replaced = try #require(
-            try await fixture.localItems.item(serverConnectionID: fixture.connectionID, libraryItemId: item.id))
-        #expect(replaced.id != local.id)
-        #expect(Self.paths(of: replaced).allSatisfy { exists($0, fixture) })
+        #expect(
+            try await fixture.localItems.item(serverConnectionID: fixture.connectionID, libraryItemId: item.id) == nil)
+        #expect(try await fixture.store.record(id: replacement.id) == nil)
+        #expect(!exists(local.relativeDirectory, fixture))
     }
 
     /// The server path of a deleted item's cover carries the item's `updatedAt` again; one out

@@ -2,10 +2,12 @@ import ABSCore
 import Foundation
 import SwiftData
 
-/// The only writer of `DownloadRecord` and `DownloadPart` (ADR 0003).
+/// The writer of `DownloadRecord` and `DownloadPart` (ADR 0003), apart from the transactions a
+/// `LocalItemStore` made with `init(sharingWith:)` runs in this store's context, on its
+/// executor (#835): a hand-off (`handOff(recordID:now:)`) makes a completed download's item and
+/// deletes its record, and a deletion of an item or episode deletes its downloads (#826).
 ///
-/// It never writes `LocalLibraryItem` or `LocalFile`: when a download completes, the engine
-/// calls `LocalItemStore.upsertFromDownload(_:)` and then ``deleteRecord(_:)``.
+/// It never writes `LocalLibraryItem` or `LocalFile`.
 @ModelActor public actor DownloadStore: StoreActor {
     public enum StoreError: Error, Equatable {
         /// The record's server connection doesn't exist (it was removed).
@@ -181,9 +183,8 @@ import SwiftData
         try fetchRecords(FetchDescriptor(predicate: #Predicate { $0.serverConnectionID == serverConnectionID }))
     }
 
-    /// Records whose parts have all completed. At launch these are finalised again
-    /// (`LocalItemStore.upsertFromDownload(_:)`, then ``deleteRecord(_:)``) to repair a crash
-    /// between the two steps.
+    /// Records whose parts have all completed. At launch these are handed over
+    /// (`LocalItemStore.handOff(recordID:now:)`), as their completion would have been.
     public func completedRecords() throws -> [DownloadRecordDTO] {
         let completed = DownloadPartState.completed.rawValue
         return try fetchRecords(
@@ -260,14 +261,17 @@ import SwiftData
 
     /// Records a part's progress; never changes its state. Returns `false` without writing when
     /// the part doesn't exist or is `.completed`: a late, throttled write must not lower the
-    /// byte counts of a finished file, which `LocalItemStore` uses for its size.
+    /// byte counts of a finished file, which `LocalItemStore` uses for its size. With an
+    /// `attemptID`, it also refuses unless that is still the part's current transfer
+    /// (`DownloadPart.attemptID`), so a superseded transfer can't overwrite the current one's
+    /// progress (#835).
     @discardableResult
     public func updateProgress(
-        partID: UUID, bytesWritten: Int64, expectedBytes: Int64, now: Date = .now
+        partID: UUID, attemptID: UUID? = nil, bytesWritten: Int64, expectedBytes: Int64, now: Date = .now
     ) throws -> Bool {
         try commit {
             guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil,
-                part.stateValue != .completed
+                part.stateValue != .completed, attemptID == nil || part.attemptID == attemptID
             else { return false }
             part.bytesWritten = bytesWritten
             part.expectedBytes = expectedBytes
@@ -440,16 +444,51 @@ import SwiftData
     public func completePart(partID: UUID, finalBytes: Int64, now: Date = .now) throws -> Bool {
         try commit {
             guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil else { return false }
-            part.state = DownloadPartState.completed.rawValue
-            part.bytesWritten = finalBytes
-            if part.expectedBytes <= 0 { part.expectedBytes = finalBytes }
-            part.taskIdentifier = nil
-            part.lastError = nil
-            part.lastErrorCode = nil
-            part.hasResumeData = false
-            part.record?.updatedAt = now
+            Self.markCompleted(part, finalBytes: finalBytes, now: now)
             return true
         }
+    }
+
+    /// ``completePart(partID:finalBytes:now:)`` for a file of transfer `attemptID`, which
+    /// `publishing` moves into place in the completion's write, before its save (#835): only
+    /// while the part, of a record a current build wrote, hasn't completed and `attemptID` is
+    /// still its current transfer (`DownloadPart.attemptID`). A stale or legacy transfer's file,
+    /// or one whose part was deleted or replaced meanwhile (by the shared executor's deletions
+    /// of `LocalItemStore`), is never published. The move and the save aren't one atomic step:
+    /// a failed save rolls back the store but not the move, so publishing again after it must be
+    /// harmless, and a file moved before a crash is found by the caller's next activation. An
+    /// error `publishing` throws rolls the write back and is rethrown. `publishing` runs on this
+    /// store's executor, which `LocalItemStore(sharingWith:)` shares, so it should be brief.
+    /// `finalBytes` also becomes the part's expected size: a file of another length is the
+    /// length the server declared (it changed since the download was planned). A refused
+    /// transfer changes nothing, so it can't overwrite the current transfer's progress.
+    ///
+    /// - Returns: `false`, without publishing, when it is refused.
+    @discardableResult
+    public func completePart(
+        partID: UUID, attemptID: UUID, finalBytes: Int64, now: Date = .now,
+        publishing: @Sendable () throws -> Void
+    ) throws -> Bool {
+        try commit {
+            guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil,
+                part.attemptID == attemptID, part.state != DownloadPartState.completed.rawValue
+            else { return false }
+            try publishing()
+            part.expectedBytes = finalBytes
+            Self.markCompleted(part, finalBytes: finalBytes, now: now)
+            return true
+        }
+    }
+
+    private static func markCompleted(_ part: DownloadPart, finalBytes: Int64, now: Date) {
+        part.state = DownloadPartState.completed.rawValue
+        part.bytesWritten = finalBytes
+        if part.expectedBytes <= 0 { part.expectedBytes = finalBytes }
+        part.taskIdentifier = nil
+        part.lastError = nil
+        part.lastErrorCode = nil
+        part.hasResumeData = false
+        part.record?.updatedAt = now
     }
 
     /// Sets the whole download's state. Every transition is allowed: the engine drives it
@@ -482,6 +521,25 @@ import SwiftData
         }
     }
 
+    /// Pauses a record in one of `expecting`, unless every part has completed and it isn't
+    /// paused already: a record whose last part completed after the caller read it is left for
+    /// its hand-off, which a pause would strand (#835). Completeness is checked in the same
+    /// transaction as the write. Returns whether the record is now paused.
+    @discardableResult
+    public func pauseUnlessComplete(
+        recordID id: UUID, expecting: Set<DownloadState>, now: Date = .now
+    ) throws -> Bool {
+        try commit {
+            guard let model = try fetchRecord(id: id),
+                let current = model.stateValue, expecting.contains(current),
+                current == .paused || !DownloadRecordDTO(model).isComplete
+            else { return false }
+            model.state = DownloadState.paused.rawValue
+            model.updatedAt = now
+            return true
+        }
+    }
+
     /// Deletes the record and, by cascade, its parts. Returns what was deleted, so the caller can
     /// remove resume-data blobs for its parts, or `nil` when it doesn't exist.
     @discardableResult
@@ -496,8 +554,8 @@ import SwiftData
 
     /// Deletes the record and, by cascade, its parts, in one write, unless every part has
     /// completed. Parts only ever become `.completed`, so once this deletes a record nothing can
-    /// read it as complete, and one the engine already read as complete (to finalise it into a
-    /// local item, then ``deleteRecord(_:)``) is left for it to finish.
+    /// read it as complete, and one the engine already read as complete (to hand it over to a
+    /// local item) is left for it to finish.
     public func deleteUnfinishedRecord(_ id: UUID) throws -> UnfinishedRecordDeletion {
         try commit {
             guard let model = try fetchRecord(id: id) else { return .notFound }
