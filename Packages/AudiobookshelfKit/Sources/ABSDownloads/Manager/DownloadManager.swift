@@ -89,6 +89,8 @@ public actor DownloadManager {
     /// Set by the first ``start()`` before it suspends, so overlapping calls read the engine's
     /// streams once.
     private var didStart = false
+    /// The progress-link repair ``start()`` began, which runs on while the app does.
+    private var startupRepair: Task<Void, Never>?
     private var tracked: [UUID: TrackedRecord] = [:]
     /// Records whose progress window is open: one event was just sent, so the next waits.
     private var progressWindows: [UUID: Task<Void, Never>] = [:]
@@ -168,6 +170,7 @@ public actor DownloadManager {
 
     deinit {
         for reader in readers { reader.cancel() }
+        startupRepair?.cancel()
         for window in progressWindows.values { window.cancel() }
         for subscriber in subscribers.values { subscriber.finish() }
     }
@@ -221,8 +224,67 @@ public actor DownloadManager {
             for record in records where record.isCoverOnly && record.state == .paused {
                 await cancelOrphanedRefetch(record.id)
             }
+            // Not awaited: an item another operation holds, or a slow progress store, mustn't
+            // hold up a launch or a background wake (#835). Each run repeats it. It holds the
+            // manager for one item at a time, so the manager can go away meanwhile; its deinit
+            // then cancels the rest.
+            startupRepair = Task { [weak self] in
+                guard let items = await self?.itemsToRepair() else { return }
+                for item in items {
+                    guard !Task.isCancelled, let self else { return }
+                    await self.repairProgressLinks(of: item)
+                }
+            }
         }
         try locations.prepare()
+    }
+
+    /// Waits for the progress links ``start()`` repairs, for tests.
+    func waitForStartupRepair() async {
+        await startupRepair?.value
+    }
+
+    /// The local items whose downloaded media ``start()`` links the progress of, where it isn't
+    /// linked to them. The engine hands a download over to its local item in one transaction,
+    /// but links its progress only after (``complete(_:as:)``), so a process that ends between
+    /// them leaves the media unlinked, and nothing replays the completion. The local items are
+    /// the durable record of what to link.
+    private func itemsToRepair() async -> [LocalLibraryItemDTO] {
+        guard progressLinking != nil else { return [] }
+        do {
+            return try await localItems.allItems()
+        } catch {
+            logError("Couldn't read downloads to link their progress", error)
+            return []
+        }
+    }
+
+    /// ``itemsToRepair()``'s repair of one item.
+    private func repairProgressLinks(of item: LocalLibraryItemDTO) async {
+        guard let progressLinking else { return }
+        let itemKey = Self.key(of: item)
+        let keys: [MediaKey]
+        if item.mediaType == .book {
+            keys = Self.hasDownloaded(itemKey, in: item) ? [itemKey] : []
+        } else {
+            keys = Set(item.files.compactMap(\.episodeId)).sorted().map {
+                MediaKey(
+                    serverConnectionID: itemKey.serverConnectionID, libraryItemId: itemKey.libraryItemId,
+                    episodeId: $0)
+            }
+        }
+        guard !keys.isEmpty else { return }
+        await holdingItem(itemKey) {
+            // Read again under the hold: a deletion may have removed it meanwhile.
+            guard let current = try? await localItems.item(id: item.id) else { return }
+            for key in keys where Self.hasDownloaded(key, in: current) {
+                do {
+                    try await progressLinking.repairLink(key: key, itemID: item.id)
+                } catch {
+                    logError("Couldn't link progress to a download", error)
+                }
+            }
+        }
     }
 
     /// A new stream of everything that happens from now on. Each call gets its own stream;
