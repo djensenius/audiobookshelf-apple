@@ -3256,7 +3256,9 @@ import Testing
         let partID = UUID()
         let record = try await harness.addRecord(
             parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
-        _ = try await harness.store.updatePart(partID: partID, retryCount: 5)
+        // Its retries are used up, whatever the default policy allows.
+        let policy = RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 2)
+        _ = try await harness.store.updatePart(partID: partID, retryCount: policy.maxRetries)
         let staged = harness.locations.stagedFile(partID: partID, attemptID: DownloadHarness.survivingAttempt)
         try FileManager.default.createDirectory(
             at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -3269,6 +3271,7 @@ import Testing
         let (listings, listingStarted) = AsyncStream.makeStream(of: Void.self)
         let (resumeReads, resumeReadStarted) = AsyncStream.makeStream(of: Void.self)
         let engine = harness.makeEngine(
+            retryPolicy: policy,
             readRecord: { store, id in
                 resumeReadStarted.yield()
                 return try await store.record(id: id)
@@ -3293,7 +3296,8 @@ import Testing
         }
         let timeout = Task {
             do {
-                try await Task.sleep(for: .seconds(5))
+                // Generous for a loaded machine: without the fix it never finishes.
+                try await Task.sleep(for: .seconds(20))
             } catch {
                 return
             }
