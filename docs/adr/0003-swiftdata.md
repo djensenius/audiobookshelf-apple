@@ -575,7 +575,8 @@ Model notes:
   already published and only saves. After a crash between the two, activation
   recovers a part from the file at its destination when it has the expected size and
   is newer than the transfer's start marker; a part of unknown size (which includes
-  covers, planned without a size) downloads again instead. Publishing runs on that
+  covers, planned without a size), or one whose file's size differs from the planned
+  size because the server's file changed, downloads again instead. Publishing runs on that
   shared executor: an audio file is a rename within the volume, while a cover's
   publication (`DownloadedCoverPublisher`) is heavier and holds up hand-offs and
   deletions while it runs. The delegate keeps no attempt of its own. Activation

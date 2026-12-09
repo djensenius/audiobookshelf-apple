@@ -3247,6 +3247,82 @@ import Testing
         #expect(await engine.nextRecordComplete() != nil)
     }
 
+    /// A part left running whose staged file activation finds but can't publish, with no
+    /// retries left, fails for good from activation itself: the Resume that failure replays,
+    /// pending meanwhile, reuses activation's session instead of waiting for it (#835).
+    @Test(.timeLimit(.minutes(1))) func activationFailingAStagedFileForGoodDoesNotWaitForItself() async throws {
+        let replay = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: replay) }
+        let partID = UUID()
+        let record = try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
+        _ = try await harness.store.updatePart(partID: partID, retryCount: 5)
+        let staged = harness.locations.stagedFile(partID: partID, attemptID: DownloadHarness.survivingAttempt)
+        try FileManager.default.createDirectory(
+            at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("audio-bytes".utf8).write(to: staged)
+        // A file where the book's folder goes: the staged file can't be published.
+        let blocker = harness.locations.downloadsRoot.appending(path: "li_1")
+        try FileManager.default.createDirectory(at: harness.locations.downloadsRoot, withIntermediateDirectories: true)
+        try Data().write(to: blocker)
+        let listed = StubGate()
+        let (listings, listingStarted) = AsyncStream.makeStream(of: Void.self)
+        let (resumeReads, resumeReadStarted) = AsyncStream.makeStream(of: Void.self)
+        let engine = harness.makeEngine(
+            readRecord: { store, id in
+                resumeReadStarted.yield()
+                return try await store.record(id: id)
+            },
+            listing: {
+                listingStarted.yield()
+                await withCheckedContinuation { continuation in listed.run { continuation.resume() } }
+            })
+
+        let activating = Task { await engine.activate() }
+        _ = await listings.first { _ in true }
+        let resuming = Task { try await engine.resume(recordID: record.id) }
+        _ = await resumeReads.first { _ in true }
+        listed.open()
+
+        let (finished, finishedContinuation) = AsyncStream.makeStream(of: Bool.self)
+        let completion = Task {
+            let activated = await activating.value
+            let resumed = (try? await resuming.value) ?? false
+            await engine.waitForRestart()
+            finishedContinuation.yield(activated && resumed)
+        }
+        let timeout = Task {
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                return
+            }
+            finishedContinuation.yield(false)
+        }
+        let replayFinished = await finished.first { _ in true } ?? false
+        timeout.cancel()
+        if !replayFinished {
+            activating.cancel()
+            resuming.cancel()
+            completion.cancel()
+        }
+        #expect(replayFinished)
+        guard replayFinished else { return }
+        #expect(await engine.nextPermanentFailure() != nil)
+        // The pending Resume replays the failed part, which downloads again; the unpublished
+        // staged file stays (#846).
+        await harness.waitForRequests(1)
+        let part = try #require(try await harness.store.part(id: partID))
+        #expect(part.state == .running)
+        #expect(part.retryCount == 0)
+        #expect(contents(staged) == "audio-bytes")
+        #expect(try await harness.localItems.allItems().isEmpty)
+
+        try FileManager.default.removeItem(at: blocker)
+        replay.open()
+        #expect(await engine.nextRecordComplete() != nil)
+    }
+
     @Test func unsavedRecordFailureBlocksRestartsUntilSaved() async throws {
         let gate = StubGate()
         let harness = try await DownloadHarness { _ in .status(404, body: Data(), gate: gate) }
