@@ -414,15 +414,14 @@ import Testing
         #expect(harness.requests.count == 2)
     }
 
-    /// Posts a finished file for the part, as the delegate does once it has moved it, while
-    /// the part's transfer is still running.
+    /// Posts the part's running transfer as finished, as the delegate does once it has staged
+    /// its file, while the transfer itself still runs.
     private func postMovedFile(_ partID: UUID, harness: DownloadHarness, engine: DownloadEngine) async throws {
-        try FileManager.default.createDirectory(at: harness.fileURL("li_1"), withIntermediateDirectories: true)
-        try Data("audio-bytes".utf8).write(to: harness.fileURL("li_1/1.mp3"))
-        let session = try #require(harness.session).session
-        let task = session.downloadTask(with: URLRequest(url: URL(string: harness.base)!))
-        task.taskDescription = partID.uuidString
-        await engine.delegate.post(.completed(task, .moved(bytes: 11)))
+        let task = try #require(await harness.session?.session.allTasks.first { $0.partID == partID })
+        let file = harness.locations.stagedFile(partID: partID, attemptID: try #require(task.attemptID))
+        try FileManager.default.createDirectory(at: harness.locations.incomingRoot, withIntermediateDirectories: true)
+        try Data("audio-bytes".utf8).write(to: file)
+        await engine.delegate.post(.completed(task, .staged(bytes: 11, file: file)))
     }
 
     @Test(arguments: [true, false])
@@ -449,6 +448,70 @@ import Testing
         #expect(harness.clock.sleeps == (withBackoff ? [.milliseconds(1500)] : []))
         #expect(try await harness.store.record(id: record.id) == nil)
         #expect(harness.requests.count == 1)
+    }
+
+    /// The completion's write moves an audio file into place before its save, so a failed save
+    /// rolls back the store but not the move: the file is at its destination and nothing stays
+    /// staged. The retry then completes the part without publishing again (the same file stays).
+    @Test func aCompletionSavedAfterItsFileWasPublishedDoesNotPublishAgain() async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        let record = try await harness.addRecord(parts: [partID])
+        let engine = harness.makeEngine(retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 0))
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        await harness.store.failNextCommit(with: TestError())
+
+        try await postMovedFile(partID, harness: harness, engine: engine)
+        await engine.processPendingEvents()
+
+        let destination = harness.fileURL("li_1/1.mp3")
+        let staged = {
+            (try? FileManager.default.contentsOfDirectory(
+                atPath: harness.locations.incomingRoot.path(percentEncoded: false))) ?? []
+        }
+        let fileNumber = {
+            (try? FileManager.default.attributesOfItem(atPath: destination.path(percentEncoded: false)))?[
+                .systemFileNumber]
+                as? Int
+        }
+        #expect(try await harness.store.part(id: partID)?.state == .running)
+        #expect((try? Data(contentsOf: destination)) == Data("audio-bytes".utf8))
+        #expect(staged().isEmpty)
+        let published = try #require(fileNumber())
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+        #expect(try await harness.store.record(id: record.id) == nil)
+        #expect(fileNumber() == published)
+        #expect((try? Data(contentsOf: destination)) == Data("audio-bytes".utf8))
+        #expect(staged().isEmpty)
+        #expect(harness.requests.count == 1)
+    }
+
+    /// A file that can't be published counts toward the part's retries like a failed transfer,
+    /// so the part fails for good once they are used up instead of downloading again without
+    /// end. Each finished file stays staged (#835).
+    @Test(.timeLimit(.minutes(1))) func aFileThatCantBePublishedUsesUpTheRetries() async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID])
+        // A file where the book's folder goes.
+        try FileManager.default.createDirectory(at: harness.locations.downloadsRoot, withIntermediateDirectories: true)
+        try Data().write(to: harness.locations.downloadsRoot.appending(path: "li_1"))
+        let engine = harness.makeEngine(retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 2))
+
+        await engine.start(partIDs: [partID])
+
+        #expect(await engine.nextPermanentFailure() != nil)
+        #expect(harness.requests.count == 3)
+        let part = try #require(try await harness.store.part(id: partID))
+        #expect(part.state == .failed)
+        #expect(part.retryCount == 3)
+        let staged = try FileManager.default.contentsOfDirectory(
+            atPath: harness.locations.incomingRoot.path(percentEncoded: false))
+        #expect(staged.count == 3)
     }
 
     /// A resume leaves a part whose completion is waiting to be saved alone, with its retry timer:

@@ -1,5 +1,7 @@
 import ABSCore
 import Foundation
+import SwiftData
+import Synchronization
 import Testing
 
 @testable import ABSData
@@ -66,6 +68,23 @@ import Testing
         #expect(await fixture.engine.calls == [.pause(book.id), .resume(book.id)])
         #expect(try await fixture.store.record(id: book.id)?.state == .queued)
         #expect(try await fixture.store.record(id: episode.id)?.state == .queued)
+    }
+
+    /// A downloading record whose parts have all completed is waiting for its hand-off: the
+    /// restart leaves it downloading rather than pausing it, which would strand it (#835).
+    @Test func restartLeavesACompleteDownloadingRecordToItsHandOff() async throws {
+        let fixture = try await ManagerFixture()
+        let manager = fixture.makeManager()
+        let book = try await enqueue(LibraryItemFixtures.book(), fixture, manager)
+        try await fixture.store.setState(.downloading, forRecord: book.id)
+        for part in book.parts {
+            #expect(try await fixture.store.completePart(partID: part.id, finalBytes: 11))
+        }
+
+        try await manager.restartActiveTransfers()
+
+        #expect(await fixture.engine.calls.isEmpty)
+        #expect(try await fixture.store.record(id: book.id)?.state == .downloading)
     }
 
     /// On a cold launch the engine has no session yet, so a pause can't stop a transfer that
@@ -392,6 +411,50 @@ import Testing
         #expect(try await manager.cancel(recordID: record.id) == false)
     }
 
+    /// The last part completed while the cancel had the record paused, so its hand-off was
+    /// refused. The cancel can't delete a complete record, so it resumes it, and the engine
+    /// hands it over (#835).
+    @Test func aCancelFinalisesARecordThatCompletedWhileItWasPaused() async throws {
+        let fixture = try await ManagerFixture()
+        let manager = fixture.makeManager()
+        let record = try await enqueue(LibraryItemFixtures.book(), fixture, manager)
+        try await fixture.store.setState(.downloading, forRecord: record.id)
+        let refused = Mutex<LocalItemStore.HandOff?>(nil)
+        await fixture.engine.onStop { [store = fixture.store, localItems = fixture.localItems] partIDs in
+            for partID in partIDs { _ = try? await store.completePart(partID: partID, finalBytes: 1) }
+            let handOff = try? await localItems.handOff(recordID: record.id)
+            refused.withLock { $0 = handOff }
+        }
+
+        #expect(try await manager.cancel(recordID: record.id) == false)
+
+        #expect(refused.withLock { $0 } == .notReady)
+        #expect(try await fixture.store.record(id: record.id) == nil)
+        #expect(
+            try await fixture.localItems.item(
+                serverConnectionID: record.key.serverConnectionID,
+                libraryItemId: record.key.libraryItemId) != nil)
+    }
+
+    /// A record the listener paused stays paused when its cancel finds it complete: it waits for
+    /// their resume (#835).
+    @Test func aCancelKeepsAPausedCompleteRecordPaused() async throws {
+        let fixture = try await ManagerFixture()
+        let manager = fixture.makeManager()
+        let record = try await enqueue(LibraryItemFixtures.book(), fixture, manager)
+        try await fixture.store.setState(.paused, forRecord: record.id)
+        for part in record.parts { try await fixture.store.completePart(partID: part.id, finalBytes: 1) }
+
+        #expect(try await manager.cancel(recordID: record.id) == false)
+
+        #expect(try await fixture.store.record(id: record.id)?.state == .paused)
+        #expect(
+            try await fixture.localItems.item(
+                serverConnectionID: record.key.serverConnectionID,
+                libraryItemId: record.key.libraryItemId) == nil)
+        #expect(!(await fixture.engine.calls.contains(.resume(record.id))))
+    }
+
     /// The server renamed a file in case only. On a case-insensitive volume the replacement's
     /// `chapter.mp3` is the stored `Chapter.mp3`, so cancelling the replacement keeps it (on a
     /// case-sensitive one, the replacement's own file is kept too, for the sweep).
@@ -418,8 +481,8 @@ import Testing
         #expect(exists(renamed, fixture))
     }
 
-    /// Every part completed before the cancel: the engine is finalising the record, so it's
-    /// kept, and the download completes.
+    /// Every part completed before the cancel: the engine is finalising the record, so it isn't
+    /// deleted; the cancel resumes it, which hands it over (#835), and the download completes.
     @Test func cancelLeavesARecordTheEngineIsFinalising() async throws {
         let fixture = try await ManagerFixture()
         let manager = fixture.makeManager()
@@ -431,10 +494,9 @@ import Testing
         let events = await manager.events()
 
         #expect(try await manager.cancel(recordID: record.id) == false)
-        // Its state is put back, and reported.
-        let kept = try #require(try await fixture.store.record(id: record.id))
-        #expect(kept.state == record.state)
-        #expect(await events.next { _ in true } == .recordChanged(kept))
+        #expect(await fixture.engine.calls.contains(.resume(record.id)))
+        #expect(try await fixture.store.record(id: record.id) == nil)
+        // The engine's own finalise finds it handed over.
         try await fixture.engine.finishSettling()
 
         let next = await events.next {
@@ -564,6 +626,105 @@ import Testing
         }
         let record = try #require(try await fixture.store.record(id: secondID))
         #expect(record.parts.map(\.kind) == [.audio, .cover])
+    }
+
+    /// ``DownloadManager/start()`` doesn't wait for its repair of progress links: a link held
+    /// up (by a busy progress store, or an operation holding the item) mustn't hold up a launch
+    /// or a background wake (#835). The repair still runs.
+    @Test func startDoesNotWaitForTheProgressLinkRepair() async throws {
+        let fixture = try await ManagerFixture()
+        let item = LibraryItemFixtures.book()
+        let itemID = try await fixture.storeDownloaded(item).id
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        let linker = FakeProgressLinker(recordingRepairs: true) { call in
+            if case .repair = call {
+                for await _ in held {}
+            }
+        }
+        let manager = fixture.makeManager(progressLinking: linker)
+
+        try await manager.start()
+
+        #expect(linker.calls.isEmpty)
+        release.finish()
+        await manager.waitForStartupRepair()
+        #expect(linker.calls == [.repair(fixture.key(item), itemID)])
+    }
+
+    /// The repair reads the item again once it holds it: one deleted after the repair listed
+    /// the downloads, and before it took its hold, isn't linked again (#835).
+    @Test func theProgressLinkRepairSkipsAnItemDeletedBeforeItsHold() async throws {
+        let fixture = try await ManagerFixture()
+        let item = LibraryItemFixtures.book()
+        let itemID = try await fixture.storeDownloaded(item).id
+        let linker = FakeProgressLinker(recordingRepairs: true)
+        let manager = fixture.makeManager(progressLinking: linker)
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        let (holding, holdingContinuation) = AsyncStream.makeStream(of: Void.self)
+        let deletion = Task {
+            await manager.holdingItem(fixture.key(item)) {
+                holdingContinuation.yield()
+                for await _ in held {}
+                _ = try? await fixture.localItems.deleteItem(id: itemID)
+            }
+        }
+        _ = await holding.first { _ in true }
+
+        try await manager.start()
+        #expect(await fixture.checkpoints.first { $0 == .waiting(fixture.key(item)) } != nil)
+        release.finish()
+        await deletion.value
+        await manager.waitForStartupRepair()
+
+        #expect(linker.calls.isEmpty)
+    }
+
+    /// Only downloaded media is linked: a book with only its cover isn't, and each downloaded
+    /// episode of a podcast is.
+    @Test func theProgressLinkRepairLinksEachDownloadedMedia() async throws {
+        let fixture = try await ManagerFixture()
+        // A book left with only its cover.
+        try await fixture.storeDownloaded(LibraryItemFixtures.book())
+        let context = ModelContext(fixture.container)
+        for file in try context.fetch(FetchDescriptor<LocalFile>()) {
+            context.delete(file)
+        }
+        try context.save()
+        let book = try #require(try await fixture.localItems.allItems().first)
+        try #require(book.files.isEmpty && book.coverRelativePath != nil)
+        let podcast = LibraryItemFixtures.podcast()
+        try await fixture.storeDownloaded(podcast, episodeID: "ep_1")
+        let podcastID = try await fixture.storeDownloaded(podcast, episodeID: "ep_2").id
+        let linker = FakeProgressLinker(recordingRepairs: true)
+        let manager = fixture.makeManager(progressLinking: linker)
+
+        try await manager.start()
+        await manager.waitForStartupRepair()
+
+        #expect(
+            linker.calls == [
+                .repair(fixture.key(podcast, episodeID: "ep_1"), podcastID),
+                .repair(fixture.key(podcast, episodeID: "ep_2"), podcastID),
+            ])
+    }
+
+    /// A key is downloaded as one local item at most, so the repair replaces a link to another
+    /// item (one a failed detach left) with its download's.
+    @Test func theProgressLinkRepairReplacesALinkToAnotherItem() async throws {
+        let fixture = try await ManagerFixture()
+        let item = LibraryItemFixtures.book()
+        let itemID = try await fixture.storeDownloaded(item).id
+        let progress = LocalProgressStore(modelContainer: fixture.container)
+        let linker = LocalProgressStoreLinker(store: progress)
+        try await progress.recordEdit(
+            ProgressEdit(audio: .init(currentTime: 30, duration: 600, progress: 0.05)), for: fixture.key(item))
+        try await linker.link(key: fixture.key(item), itemID: UUID())
+        let manager = fixture.makeManager(progressLinking: linker)
+
+        try await manager.start()
+        await manager.waitForStartupRepair()
+
+        #expect(try await progress.progress(for: fixture.key(item))?.localLibraryItemID == itemID)
     }
 
     @Test func linksProgressWhenARecordCompletes() async throws {

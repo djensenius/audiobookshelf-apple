@@ -32,4 +32,9 @@ public struct LocalProgressStoreLinker: LocalProgressLinking {
     public func detach(key: MediaKey) async throws {
         try await store.setLocalLibraryItemID(nil, for: key)
     }
+
+    public func repairLink(key: MediaKey, itemID: UUID) async throws {
+        guard let row = try await store.progress(for: key), row.localLibraryItemID != itemID else { return }
+        try await store.setLocalLibraryItemID(itemID, for: key)
+    }
 }
