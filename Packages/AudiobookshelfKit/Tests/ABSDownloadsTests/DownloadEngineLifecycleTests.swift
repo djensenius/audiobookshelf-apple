@@ -367,6 +367,26 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)))
     }
 
+    /// A file staged under the part's current attempt without the transfer's start marker (a
+    /// launch that couldn't write it, or one that ended between clearing the previous marker
+    /// and saving its attempt) isn't published: it stays, and the part downloads again (#835).
+    @Test func aStagedFileWithoutItsTransferMarkerDownloadsAgain() async throws {
+        let harness = try await DownloadHarness { _ in .status(200, body: Data("again-bytes".utf8)) }
+        let partID = UUID()
+        let attemptID = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: attemptID)
+        let staged = try stage("audio-bytes", partID: partID, attemptID: attemptID, harness)
+        #expect(harness.locations.transferStart(partID: partID) == nil)
+        let engine = harness.makeEngine()
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+
+        #expect(harness.requests.count == 1)
+        #expect(contents(harness.fileURL("li_1/1.mp3")) == "again-bytes")
+        #expect(contents(staged) == "audio-bytes")
+    }
+
     /// A staged file of another transfer of the part (here a stale one) isn't used: it stays,
     /// and the part downloads again (#835).
     @Test func activationKeepsAnotherAttemptsStagedFileAndDownloadsAgain() async throws {

@@ -585,7 +585,10 @@ Model notes:
   verified before staged bytes are used. Like a moved file, it needs the transfer's
   start marker, which a sign-out removes for a rejected survivor's part before the
   connection's marker goes, so that survivor's file isn't published after a lost
-  requeue and a relaunch. Any other staged file (a stale, legacy,
+  requeue and a relaunch. This is conservative: a launch clears the previous marker
+  before it saves its new attempt, so a crash between the two (or a marker that
+  couldn't be written) leaves the current attempt's staged file unpublished, and the
+  part downloads again. Any other staged file (a stale, legacy,
   rejected or deleted download's, or one whose publication failed) stays there and
   is never deleted, not even by the janitor; its part downloads again. A refused
   completion changes nothing of the part's (its progress, resume data and transfer
