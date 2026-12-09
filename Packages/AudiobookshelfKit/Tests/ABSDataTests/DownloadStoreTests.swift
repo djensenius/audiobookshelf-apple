@@ -343,10 +343,13 @@ import Testing
                 published.withLock { $0.append(a) }
             } == false)
         #expect(try await store.part(id: replaced.id)?.state == .running)
+        #expect(try await store.part(id: replaced.id)?.expectedBytes == 3_000_000_000)
         #expect(
             try await store.completePart(partID: replaced.id, attemptID: b, finalBytes: 7) {
                 published.withLock { $0.append(b) }
             })
+        // The file's size is the part's: the server's length changed since it was planned.
+        #expect(try await store.part(id: replaced.id)?.expectedBytes == 7)
 
         #expect(
             try await store.completePart(partID: finished.id, attemptID: a, finalBytes: 7) {
@@ -356,6 +359,25 @@ import Testing
             try await store.beginRunning(partID: finished.id, expecting: [.running, .queued], attempt: .begin(b))
                 == false)
         #expect(published.withLock { $0 } == [b, a])
+    }
+
+    /// Progress of a superseded transfer is refused, so it can't overwrite the current
+    /// transfer's (#835). Without an attempt, progress is recorded as before.
+    @Test func onlyThePartsCurrentAttemptRecordsProgress() async throws {
+        let (store, _) = try makeStore()
+        let part = Self.part()
+        try await store.upsertRecord(Self.record(key: key, parts: [part]), now: now)
+        let (a, b) = (UUID(), UUID())
+        try #require(try await store.beginRunning(partID: part.id, expecting: [.queued], attempt: .begin(a)))
+        try #require(try await store.beginRunning(partID: part.id, expecting: [.running], attempt: .begin(b)))
+
+        #expect(
+            try await store.updateProgress(partID: part.id, attemptID: a, bytesWritten: 9, expectedBytes: 9) == false)
+        #expect(try await store.part(id: part.id)?.bytesWritten == 0)
+        #expect(try await store.updateProgress(partID: part.id, attemptID: b, bytesWritten: 5, expectedBytes: 11))
+        #expect(try await store.part(id: part.id)?.bytesWritten == 5)
+        #expect(try await store.updateProgress(partID: part.id, bytesWritten: 6, expectedBytes: 11))
+        #expect(try await store.part(id: part.id)?.bytesWritten == 6)
     }
 
     /// A record an earlier build wrote refuses transfer writes and, reset, downloads again from

@@ -36,18 +36,20 @@ public struct DownloadLocations: Sendable {
         survivorsToStopRoot = root.appending(path: "SurvivorsToStop", directoryHint: .isDirectory)
     }
 
-    /// Creates ``downloadsRoot`` and ``resumeDataRoot`` if needed and excludes both from
-    /// backups: downloads can be fetched again, and resume data is sealed to this device's key.
-    /// Safe to call again; existing contents are kept.
+    /// Creates ``downloadsRoot``, ``resumeDataRoot`` and ``transfersRoot`` (which holds the staged
+    /// files of ``incomingRoot``) if needed and excludes them from backups: downloads can be
+    /// fetched again, resume data is sealed to this device's key, and a staged file, which may
+    /// stay until #846 offers it back, is a download too. Safe to call again; existing contents
+    /// are kept.
     ///
-    /// Both directories also get `completeUntilFirstUserAuthentication` protection, which new
+    /// The directories also get `completeUntilFirstUserAuthentication` protection, which new
     /// files inherit, so downloads play while the device is locked. Failing to set it (for
     /// example on a volume without data protection, as on many Macs) is logged, not fatal.
     ///
     /// - Throws: if a directory can't be created or excluded from backups.
     public func prepare() throws {
         let manager = FileManager.default
-        for directory in [downloadsRoot, resumeDataRoot] {
+        for directory in [downloadsRoot, resumeDataRoot, transfersRoot] {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true

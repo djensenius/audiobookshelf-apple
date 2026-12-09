@@ -1149,7 +1149,8 @@ public actor DownloadEngine {
                 await isStillRunning(part.id)
             {
                 Log.downloads.info("A download's file has already finished; completing it without a request")
-                await complete(part.id, bytes: bytes, staged: staged, attemptID: context.attemptID)
+                await complete(
+                    part.id, bytes: bytes, staged: staged, attemptID: context.attemptID, activationOwnsSession: true)
             } else {
                 await persistIdle(part.id) { _ = try await $0.queuePart(partID: part.id, expecting: [.running]) }
             }
@@ -1902,9 +1903,13 @@ public actor DownloadEngine {
         }
         if decision.persists {
             let date = now()
+            // Only for the transfer the store still records: one another start superseded
+            // leaves the current transfer's progress alone (#835).
+            let attemptID = task.attemptID
             await persist {
                 try await $0.updateProgress(
-                    partID: partID, bytesWritten: bytesWritten, expectedBytes: expected, now: date)
+                    partID: partID, attemptID: attemptID, bytesWritten: bytesWritten, expectedBytes: expected,
+                    now: date)
             }
         }
     }
@@ -1943,7 +1948,8 @@ public actor DownloadEngine {
                 return
             }
             sessionRecreations = 0
-            await complete(partID, bytes: bytes, staged: file, attemptID: attemptID)
+            await complete(
+                partID, bytes: bytes, staged: file, attemptID: attemptID, activationOwnsSession: activationOwnsSession)
             return
         }
         // A stale task's failure doesn't affect the transfer that replaced it.
@@ -2081,11 +2087,14 @@ public actor DownloadEngine {
     }
 
     /// A finished file to record: its size, where it is staged (`nil` once it is in place),
-    /// and the transfer that made it.
+    /// and the transfer that made it. `transferFailures` is the part's failure count when the
+    /// transfer finished (`failures` counts the save's failures meanwhile): a file that can't be
+    /// published is retried from it, so repeated publication failures use up the retries.
     private struct Completion {
         var bytes: Int64
         var staged: URL?
         var attemptID: UUID?
+        var transferFailures: Int?
     }
 
     /// A staged file couldn't be published; the part is retried, or fails for good when the
@@ -2098,14 +2107,16 @@ public actor DownloadEngine {
     /// (before its save), then finalises the record once every part completed. A size other
     /// than the expected one is the length the server declared (the file changed since the
     /// download was planned), so it becomes the part's expected size.
-    private func complete(_ partID: UUID, bytes: Int64, staged: URL? = nil, attemptID: UUID?) async {
+    private func complete(
+        _ partID: UUID, bytes: Int64, staged: URL? = nil, attemptID: UUID?, activationOwnsSession: Bool = false
+    ) async {
         guard contexts[partID] != nil, settling.insert(partID).inserted else { return }
         tasks[partID] = nil
         retries.removeValue(forKey: partID)?.cancel()
-        vault.delete(partID: partID)
+        unsavedCompletions[partID] = Completion(
+            bytes: bytes, staged: staged, attemptID: attemptID, transferFailures: failures[partID])
         failures[partID] = nil
-        unsavedCompletions[partID] = Completion(bytes: bytes, staged: staged, attemptID: attemptID)
-        await saveCompletion(partID)
+        await saveCompletion(partID, activationOwnsSession: activationOwnsSession)
     }
 
     /// Publishes a staged file to the part's destination: a cover through
@@ -2140,17 +2151,19 @@ public actor DownloadEngine {
     /// Saves an unsaved completion. When the store can't be written, the part stays settling,
     /// so no transfer replaces its file, and the save is retried after the ``RetryPolicy``'s
     /// delays, then on each ``activate()``.
-    private func saveCompletion(_ partID: UUID) async {
+    ///
+    /// A transfer's completion that the store refuses (its part started another transfer,
+    /// maybe in another process, completed or was deleted) changes nothing of the part's: its
+    /// progress, resume data and transfer marker belong to the current transfer (#835). Only
+    /// an accepted completion, or a current one whose file couldn't be published, deletes them.
+    private func saveCompletion(_ partID: UUID, activationOwnsSession: Bool = false) async {
         guard let context = contexts[partID], let completion = unsavedCompletions[partID] else { return }
         let bytes = completion.bytes
         let date = now()
         let completed: Bool
         do {
-            if context.expectedBytes > 0, bytes != context.expectedBytes {
-                Log.downloads.info("A file's size changed on the server since its download was planned")
-                try await store.updateProgress(partID: partID, bytesWritten: bytes, expectedBytes: bytes, now: date)
-            }
             if let attemptID = completion.attemptID {
+                // The size the server declared, if it changed, is saved in the attempt's write.
                 let (staged, destination, cover) = (completion.staged, context.destination, context.cover)
                 completed = try await store.completePart(
                     partID: partID, attemptID: attemptID, finalBytes: bytes, now: date
@@ -2158,17 +2171,27 @@ public actor DownloadEngine {
                     if let staged { try Self.publish(staged, destination: destination, cover: cover) }
                 }
             } else {
+                if context.expectedBytes > 0, bytes != context.expectedBytes {
+                    Log.downloads.info("A file's size changed on the server since its download was planned")
+                    try await store.updateProgress(
+                        partID: partID, bytesWritten: bytes, expectedBytes: bytes, now: date)
+                }
                 completed = try await store.completePart(partID: partID, finalBytes: bytes, now: date)
             }
         } catch let failure as PublishFailure {
             logError("Couldn't publish a finished download; keeping it staged", failure.underlying)
-            guard unsavedCompletions.removeValue(forKey: partID) != nil else { return }
+            guard let completion = unsavedCompletions.removeValue(forKey: partID) else { return }
             settling.remove(partID)
+            vault.delete(partID: partID)
+            // The transfer's failures still count, so a file that can't be published isn't
+            // downloaded again without end.
+            failures[partID] = completion.transferFailures
             let message = failure.underlying.localizedDescription
             if DownloadLocations.isOutOfSpace(failure.underlying) {
-                await failPermanently(partID, code: .outOfSpace, message: message)
+                await failPermanently(
+                    partID, code: .outOfSpace, message: message, activationOwnsSession: activationOwnsSession)
             } else {
-                await retry(partID, code: .fileSystem, message: message)
+                await retry(partID, code: .fileSystem, message: message, activationOwnsSession: activationOwnsSession)
             }
             return
         } catch {
@@ -2191,7 +2214,10 @@ public actor DownloadEngine {
             // Its part completed, was deleted or replaced, or started another transfer.
             Log.downloads.notice("Not publishing a finished download that is no longer current; keeping it staged")
         }
-        locations.clearTransferMarker(partID: partID)
+        if completed || completion.attemptID == nil {
+            vault.delete(partID: partID)
+            locations.clearTransferMarker(partID: partID)
+        }
         plainStartsAfterSettling.remove(partID)
         forget(partID)
         settling.remove(partID)

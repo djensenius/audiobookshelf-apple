@@ -490,6 +490,30 @@ import Testing
         #expect(harness.requests.count == 1)
     }
 
+    /// A file that can't be published counts toward the part's retries like a failed transfer,
+    /// so the part fails for good once they are used up instead of downloading again without
+    /// end. Each finished file stays staged (#835).
+    @Test(.timeLimit(.minutes(1))) func aFileThatCantBePublishedUsesUpTheRetries() async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID])
+        // A file where the book's folder goes.
+        try FileManager.default.createDirectory(at: harness.locations.downloadsRoot, withIntermediateDirectories: true)
+        try Data().write(to: harness.locations.downloadsRoot.appending(path: "li_1"))
+        let engine = harness.makeEngine(retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 2))
+
+        await engine.start(partIDs: [partID])
+
+        #expect(await engine.nextPermanentFailure() != nil)
+        #expect(harness.requests.count == 3)
+        let part = try #require(try await harness.store.part(id: partID))
+        #expect(part.state == .failed)
+        #expect(part.retryCount == 3)
+        let staged = try FileManager.default.contentsOfDirectory(
+            atPath: harness.locations.incomingRoot.path(percentEncoded: false))
+        #expect(staged.count == 3)
+    }
+
     /// A resume leaves a part whose completion is waiting to be saved alone, with its retry timer:
     /// nothing else would save it before the next activation.
     @Test func resumeKeepsTheRetryOfAnUnsavedCompletion() async throws {

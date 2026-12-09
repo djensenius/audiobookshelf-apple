@@ -261,14 +261,17 @@ import SwiftData
 
     /// Records a part's progress; never changes its state. Returns `false` without writing when
     /// the part doesn't exist or is `.completed`: a late, throttled write must not lower the
-    /// byte counts of a finished file, which `LocalItemStore` uses for its size.
+    /// byte counts of a finished file, which `LocalItemStore` uses for its size. With an
+    /// `attemptID`, it also refuses unless that is still the part's current transfer
+    /// (`DownloadPart.attemptID`), so a superseded transfer can't overwrite the current one's
+    /// progress (#835).
     @discardableResult
     public func updateProgress(
-        partID: UUID, bytesWritten: Int64, expectedBytes: Int64, now: Date = .now
+        partID: UUID, attemptID: UUID? = nil, bytesWritten: Int64, expectedBytes: Int64, now: Date = .now
     ) throws -> Bool {
         try commit {
             guard let part = try fetchPart(id: partID), part.record?.storeVersion != nil,
-                part.stateValue != .completed
+                part.stateValue != .completed, attemptID == nil || part.attemptID == attemptID
             else { return false }
             part.bytesWritten = bytesWritten
             part.expectedBytes = expectedBytes
@@ -456,6 +459,9 @@ import SwiftData
     /// harmless, and a file moved before a crash is found by the caller's next activation. An
     /// error `publishing` throws rolls the write back and is rethrown. `publishing` runs on this
     /// store's executor, which `LocalItemStore(sharingWith:)` shares, so it should be brief.
+    /// `finalBytes` also becomes the part's expected size: a file of another length is the
+    /// length the server declared (it changed since the download was planned). A refused
+    /// transfer changes nothing, so it can't overwrite the current transfer's progress.
     ///
     /// - Returns: `false`, without publishing, when it is refused.
     @discardableResult
@@ -468,6 +474,7 @@ import SwiftData
                 part.attemptID == attemptID, part.state != DownloadPartState.completed.rawValue
             else { return false }
             try publishing()
+            part.expectedBytes = finalBytes
             Self.markCompleted(part, finalBytes: finalBytes, now: now)
             return true
         }

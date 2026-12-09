@@ -583,7 +583,12 @@ Model notes:
   (account, item and part through the part's record, and its current transfer) is
   verified before staged bytes are used. Any other staged file (a stale, legacy,
   rejected or deleted download's, or one whose publication failed) stays there and
-  is never deleted, not even by the janitor; its part downloads again. Offering
+  is never deleted, not even by the janitor; its part downloads again. A refused
+  completion changes nothing of the part's (its progress, resume data and transfer
+  marker are the current transfer's, and a superseded transfer's progress is
+  refused too), and a file that can't be published counts
+  toward the part's retries like a failed transfer, so it can't download again
+  without end. `Transfers/` is excluded from backups, like `Downloads/`. Offering
   such files back to the listener, or reclaiming them, is #846. Requests
   authenticate with an `Authorization` header added when the task is created or
   resumed (never `?token=`), so only token-free paths are stored.

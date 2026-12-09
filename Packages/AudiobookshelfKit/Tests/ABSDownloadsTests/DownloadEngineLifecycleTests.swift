@@ -18,6 +18,8 @@ import Testing
         case exhaustedRetry
         case inlineRetryLaunch
         case replaySiblingLaunch
+        /// The survivor's file can't be published, with no retries left.
+        case publicationFailure
     }
 
     @Test func reattachesToSurvivingTasksAndRestartsOrphans() async throws {
@@ -286,10 +288,12 @@ import Testing
     /// The completion's write checks the attempt the store records, not the engine's copy: a
     /// file whose part started another transfer meanwhile (here written as another process
     /// would) is refused even though the engine still sees its own attempt, so it stays staged
-    /// (#835). This replaces the delegate's in-memory attempt check.
+    /// (#835). This replaces the delegate's in-memory attempt check. The refused transfer leaves
+    /// the current one's progress, resume data and transfer marker alone, even with a file of
+    /// another size than planned.
     @Test func aFileIsNotPublishedOnceTheStoreRecordsAnotherAttempt() async throws {
         let gate = StubGate()
-        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let harness = try await DownloadHarness { _ in .status(200, body: Data("longer-audio".utf8), gate: gate) }
         let partID = UUID()
         let record = try await harness.addRecord(parts: [partID])
         let engine = harness.makeEngine()
@@ -298,14 +302,25 @@ import Testing
         let attemptID = try #require(await harness.session?.session.allTasks.first?.attemptID)
         #expect(
             try await harness.store.beginRunning(partID: partID, expecting: [.running], attempt: .begin(UUID())))
+        #expect(try await harness.store.updateProgress(partID: partID, bytesWritten: 5, expectedBytes: 11))
+        let blob = harness.vault.fileURL(partID: partID)
+        try FileManager.default.createDirectory(
+            at: blob.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("other-attempt".utf8).write(to: blob)
+        let marker = try #require(harness.locations.transferStart(partID: partID))
 
         gate.open()
         await harness.waitForCompletions(1)
         await engine.processPendingEvents()
 
         #expect(!harness.fileExists("li_1/1.mp3"))
-        #expect(contents(harness.locations.stagedFile(partID: partID, attemptID: attemptID)) == "audio-bytes")
-        #expect(try await harness.store.part(id: partID)?.state == .running)
+        #expect(contents(harness.locations.stagedFile(partID: partID, attemptID: attemptID)) == "longer-audio")
+        let part = try #require(try await harness.store.part(id: partID))
+        #expect(part.state == .running)
+        #expect(part.bytesWritten == 5)
+        #expect(part.expectedBytes == 11)
+        #expect(contents(blob) == "other-attempt")
+        #expect(harness.locations.transferStart(partID: partID) == marker)
         #expect(try await harness.localItems.allItems().isEmpty)
         #expect(try await harness.store.record(id: record.id) != nil)
     }
@@ -3107,11 +3122,14 @@ import Testing
         let counter = PathCounter()
         let isInlineRetryLaunch = scenario == .inlineRetryLaunch
         let isReplaySiblingLaunch = scenario == .replaySiblingLaunch
+        let isPublicationFailure = scenario == .publicationFailure
         let harness = try await DownloadHarness { request in
             let count = counter.next(request)
             if request.url?.path().contains("/file/1/") == true {
                 let status = isReplaySiblingLaunch ? 404 : 500
-                return count == 1 ? .status(status, body: Data(), gate: survivorGate) : .status(200, gate: replay)
+                guard count == 1 else { return .status(200, gate: replay) }
+                return isPublicationFailure
+                    ? .status(200, gate: survivorGate) : .status(status, body: Data(), gate: survivorGate)
             }
             return .status(200, gate: never)
         }
@@ -3120,7 +3138,14 @@ import Testing
         let parts = isInlineRetryLaunch ? [failing] : [failing, sibling]
         let record = try await harness.addRecord(
             parts: parts, state: .downloading, attemptID: DownloadHarness.survivingAttempt)
-        let failingRetryCount = isInlineRetryLaunch ? 3 : scenario == .exhaustedRetry ? 5 : 0
+        let failingRetryCount = isInlineRetryLaunch ? 3 : scenario == .exhaustedRetry || isPublicationFailure ? 5 : 0
+        // A file where the book's folder goes: no file of it can be published.
+        let blocker = harness.locations.downloadsRoot.appending(path: "li_1")
+        if isPublicationFailure {
+            try FileManager.default.createDirectory(
+                at: harness.locations.downloadsRoot, withIntermediateDirectories: true)
+            try Data().write(to: blocker)
+        }
         _ = try await harness.store.updatePart(partID: failing, retryCount: failingRetryCount)
         if isReplaySiblingLaunch {
             _ = try await harness.store.updatePart(partID: sibling, retryCount: 5)
@@ -3216,6 +3241,7 @@ import Testing
         #expect(harness.requestCount(file: 1) >= 2)
         #expect(harness.requestCount(file: 2) == 1)
 
+        if isPublicationFailure { try FileManager.default.removeItem(at: blocker) }
         replay.open()
         never.open()
         #expect(await engine.nextRecordComplete() != nil)
