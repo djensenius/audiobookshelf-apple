@@ -32,14 +32,16 @@ import Testing
         }
         let running = UUID()
         let orphan = UUID()
-        let record = try await harness.addRecord(parts: [running, orphan], state: .downloading, partState: .running)
+        let record = try await harness.addRecord(
+            parts: [running, orphan], state: .downloading, partState: .running,
+            attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         // What a previous launch left in the session: the running part's transfer and one the
         // engine doesn't know.
         let engine = harness.makeEngine(prepare: { stub in
             var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
             request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-            stub.leaveTask(request, description: running.uuidString)
+            stub.leaveTask(request, description: DownloadHarness.survivorDescription(running))
             stub.leaveTask(URLRequest(url: URL(string: base + "/unknown")!), description: "not a part")
         })
 
@@ -65,11 +67,11 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        let record = try await harness.addRecord(parts: [partID])
+        let record = try await harness.addRecord(parts: [partID], attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         let engine = harness.makeEngine(prepare: { stub in
             let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
-            stub.leaveTask(URLRequest(url: url), description: partID.uuidString)
+            stub.leaveTask(URLRequest(url: url), description: DownloadHarness.survivorDescription(partID))
         })
 
         #expect(await engine.attachSurvivingTransfers())
@@ -78,11 +80,325 @@ import Testing
         #expect(try await harness.store.record(id: record.id)?.state == .downloading)
     }
 
+    /// Two transfers of one part survive a relaunch: only the one of the attempt the store
+    /// records is adopted, whichever comes first, so the stale one can't overwrite its file (#835).
+    @Test(arguments: [true, false])
+    func aStaleSurvivorCannotOverwriteTheCurrentAttempt(staleFirst: Bool) async throws {
+        let harness = try await DownloadHarness {
+            .status(200, body: Data(($0.authorization == "Bearer stale" ? "stale-bytes" : "fresh-bytes").utf8))
+        }
+        let partID = UUID()
+        let current = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: current)
+        let base = harness.base
+        let engine = harness.makeEngine(prepare: { stub in
+            let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
+            var stale = URLRequest(url: url)
+            stale.setValue("Bearer stale", forHTTPHeaderField: "Authorization")
+            var fresh = URLRequest(url: url)
+            fresh.setValue("Bearer fresh", forHTTPHeaderField: "Authorization")
+            let survivors = [
+                (stale, "\(partID.uuidString):\(UUID().uuidString)"),
+                (fresh, "\(partID.uuidString):\(current.uuidString)"),
+            ]
+            for (request, description) in staleFirst ? survivors : survivors.reversed() {
+                stub.leaveTask(request, description: description)
+            }
+        })
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+        await harness.waitForCompletions(2)
+        await engine.processPendingEvents()
+
+        #expect(try Data(contentsOf: harness.fileURL("li_1/1.mp3")) == Data("fresh-bytes".utf8))
+    }
+
+    /// A legacy survivor carries no attempt, so it isn't adopted: its part downloads again.
+    @Test func aLegacySurvivorIsNotAdoptedAndItsPartDownloadsAgain() async throws {
+        let never = StubGate()
+        defer { never.open() }
+        let harness = try await DownloadHarness {
+            $0.authorization == "Bearer previous" ? .status(200, gate: never) : .status(200)
+        }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: UUID())
+        let base = harness.base
+        let engine = harness.makeEngine(prepare: { stub in
+            var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
+            request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
+            stub.leaveTask(request, description: partID.uuidString)
+        })
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+
+        let survivor = try #require(harness.session?.leftovers.withLock { $0.first })
+        #expect(survivor.state != .running)
+        #expect(harness.credentials.calls == [nil])
+    }
+
+    /// A stale survivor that finished before the relaunch listed its tasks is adopted from its
+    /// completion while the activation runs. Deciding it doesn't hold its part, so the
+    /// activation still adopts the current attempt's survivor, or queues the part when there is
+    /// none (#835).
+    @Test(arguments: [true, false])
+    func aStaleSurvivorBeingDecidedDoesNotHoldItsPart(withCurrentSurvivor: Bool) async throws {
+        let gate = StubGate()
+        defer { gate.open() }
+        let harness = try await DownloadHarness {
+            switch $0.authorization {
+            case "Bearer stale": .failure()
+            case "Bearer fresh": .status(200, body: Data("fresh-bytes".utf8), gate: gate)
+            default: .status(200, body: Data("again-bytes".utf8))
+            }
+        }
+        let partID = UUID()
+        let current = UUID()
+        let stale = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: current)
+        let (deciding, decidingContinuation) = AsyncStream.makeStream(of: Void.self)
+        let release = StubGate()
+        defer { release.open() }
+        let base = harness.base
+        let engine = harness.makeEngine(
+            decidingAdoption: { _, attemptID in
+                guard attemptID == stale else { return }
+                decidingContinuation.yield()
+                await withCheckedContinuation { continuation in release.run { continuation.resume() } }
+            },
+            listing: { _ = await deciding.first { _ in true } },
+            prepare: { stub in
+                let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
+                var staleRequest = URLRequest(url: url)
+                staleRequest.setValue("Bearer stale", forHTTPHeaderField: "Authorization")
+                stub.leaveTask(staleRequest, description: "\(partID.uuidString):\(stale.uuidString)")
+                // It ends before the tasks are listed, so its completion adopts it.
+                let deadline = Date.now.addingTimeInterval(10)
+                while stub.leftovers.withLock({ $0[0].state }) != .completed, Date.now < deadline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                if withCurrentSurvivor {
+                    var fresh = URLRequest(url: url)
+                    fresh.setValue("Bearer fresh", forHTTPHeaderField: "Authorization")
+                    stub.leaveTask(fresh, description: "\(partID.uuidString):\(current.uuidString)")
+                }
+            })
+
+        #expect(await engine.activate())
+
+        let part = try #require(try await harness.store.part(id: partID))
+        if withCurrentSurvivor {
+            let survivor = try #require(harness.session?.leftovers.withLock { $0.last })
+            try #require(survivor.state == .running)
+            #expect(part.attemptID == current)
+        } else {
+            try #require(part.state == .queued)
+        }
+        release.open()
+        gate.open()
+        #expect(await engine.nextRecordComplete() != nil)
+        let expected = withCurrentSurvivor ? "fresh-bytes" : "again-bytes"
+        #expect(try Data(contentsOf: harness.fileURL("li_1/1.mp3")) == Data(expected.utf8))
+    }
+
+    /// When its part can't be read, a survivor the part's context doesn't have as its current
+    /// attempt is cancelled without keeping its resume data, and its part downloads again (#835).
+    @Test func aStaleSurvivorKeepsNoResumeDataWhenItsPartCannotBeRead() async throws {
+        let never = StubGate()
+        defer { never.open() }
+        let harness = try await DownloadHarness {
+            $0.authorization == "Bearer stale" ? .status(200, gate: never) : .status(200)
+        }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: UUID())
+        await harness.store.failNextPartRead(with: TestError())
+        let cancels = Mutex(0)
+        let base = harness.base
+        let engine = harness.makeEngine(
+            cancel: { task in
+                cancels.withLock { $0 += 1 }
+                task.cancel()
+                return Data("stale-resume".utf8)
+            },
+            prepare: { stub in
+                var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
+                request.setValue("Bearer stale", forHTTPHeaderField: "Authorization")
+                stub.leaveTask(request, description: "\(partID.uuidString):\(UUID().uuidString)")
+            })
+
+        #expect(await engine.activate())
+
+        #expect(cancels.withLock { $0 } == 0)
+        #expect(
+            !FileManager.default.fileExists(atPath: harness.vault.fileURL(partID: partID).path(percentEncoded: false)))
+        #expect(await engine.nextRecordComplete() != nil)
+    }
+
+    /// A launch tells the delegate its attempt as soon as it saves it, so a task of the previous
+    /// attempt moves no file while the new task is prepared (#835).
+    @Test func aLaunchTellsTheDelegateItsAttemptBeforePreparingItsTask() async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let partID = UUID()
+        let previous = UUID()
+        try await harness.addRecord(parts: [partID], attemptID: previous)
+        let seen = Mutex<(target: UUID?, stored: UUID?)?>(nil)
+        let store = harness.store
+        harness.credentials.hook.withLock {
+            $0 = { [harness] in
+                let target = harness.delegates.withLock { $0.first }?.target(for: partID)?.attemptID
+                let stored = try? await store.part(id: partID)?.attemptID
+                seen.withLock { if $0 == nil { $0 = (target, stored) } }
+            }
+        }
+        let engine = harness.makeEngine()
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+
+        let (target, stored) = try #require(seen.withLock { $0 })
+        #expect(stored != nil)
+        #expect(stored != previous)
+        #expect(target == stored)
+    }
+
+    /// A retry invalidates the failed attempt in the delegate before it waits to save the new
+    /// one, so a task of the old attempt moves no file while the new attempt is saved (#835).
+    @Test func aRetryInvalidatesThePreviousAttemptBeforeSavingTheNext() async throws {
+        let requests = Mutex(0)
+        let harness = try await DownloadHarness { _ in
+            requests.withLock {
+                $0 += 1
+                return $0 == 1 ? .failure() : .status(200)
+            }
+        }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID])
+        let seen = Mutex<[(target: UUID?, stored: UUID?)]>([])
+        let store = harness.store
+        let engine = harness.makeEngine(
+            retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 1),
+            beginningAttempt: { [harness] id in
+                let target = harness.delegates.withLock { $0.first }?.target(for: id)?.attemptID
+                let stored = try? await store.part(id: id)?.attemptID
+                seen.withLock { $0.append((target, stored)) }
+            })
+
+        #expect(await engine.activate())
+        #expect(await engine.nextRecordComplete() != nil)
+
+        let launches = seen.withLock { $0 }
+        try #require(launches.count == 2)
+        let retry = launches[1]
+        #expect(retry.stored != nil)
+        #expect(retry.target == nil)
+    }
+
+    /// A launch stopped after its attempt was saved, but before it went on, leaves the part to the
+    /// launch that replaced it: it doesn't install its obsolete attempt over the newer one's, so
+    /// the newer transfer's file completes the part without downloading again (#835).
+    @Test func aStoppedLaunchDoesNotReplaceTheAttemptOfTheNext() async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        try await harness.addRecord(parts: [partID])
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = StubGate()
+        let calls = Mutex(0)
+        defer {
+            releaseFirst.open()
+            gate.open()
+        }
+        let engine = harness.makeEngine(
+            startedAttempt: { _ in
+                guard
+                    calls.withLock({ calls in
+                        defer { calls += 1 }; return calls == 0
+                    })
+                else { return }
+                startedContinuation.yield()
+                await withCheckedContinuation { continuation in releaseFirst.run { continuation.resume() } }
+            })
+
+        let first = Task { await engine.start(partIDs: [partID]) }
+        _ = await started.first { _ in true }
+        await engine.stop(partIDs: [partID], keepingResumeData: false)
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        let attemptID = try #require(await harness.session?.session.allTasks.first?.attemptID)
+        releaseFirst.open()
+        await first.value
+
+        #expect(harness.delegates.withLock { $0.first }?.target(for: partID)?.attemptID == attemptID)
+        #expect(try await harness.store.part(id: partID)?.attemptID == attemptID)
+        gate.open()
+        #expect(await engine.nextRecordComplete() != nil)
+        #expect(harness.requests.count == 1)
+    }
+
+    /// A current-attempt survivor isn't adopted while a launch of its part is recording a new
+    /// attempt: that launch replaces it, so its part isn't left running without a transfer, or
+    /// with a stale one (#835).
+    @Test func aSurvivorIsNotAdoptedWhileALaunchHoldsItsPart() async throws {
+        let harness = try await DownloadHarness {
+            $0.authorization == "Bearer survivor" ? .failure() : .status(200, body: Data("again-bytes".utf8))
+        }
+        let partID = UUID()
+        let current = UUID()
+        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running, attemptID: current)
+        let (deciding, decidingContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (beginning, beginningContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseAdoption = StubGate()
+        let releaseLaunch = StubGate()
+        defer {
+            releaseAdoption.open()
+            releaseLaunch.open()
+        }
+        let base = harness.base
+        let engine = harness.makeEngine(
+            decidingAdoption: { _, attemptID in
+                guard attemptID == current else { return }
+                decidingContinuation.yield()
+                await withCheckedContinuation { continuation in releaseAdoption.run { continuation.resume() } }
+            },
+            beginningAttempt: { _ in
+                beginningContinuation.yield()
+                await withCheckedContinuation { continuation in releaseLaunch.run { continuation.resume() } }
+            },
+            listing: { _ = await deciding.first { _ in true } },
+            prepare: { stub in
+                var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
+                request.setValue("Bearer survivor", forHTTPHeaderField: "Authorization")
+                stub.leaveTask(request, description: "\(partID.uuidString):\(current.uuidString)")
+                // It ends before the tasks are listed, so its completion adopts it.
+                let deadline = Date.now.addingTimeInterval(10)
+                while stub.leftovers.withLock({ $0[0].state }) != .completed, Date.now < deadline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            })
+
+        // The survivor's adoption is held; with no transfer, the activation queues its part.
+        #expect(await engine.activate())
+        let start = Task { await engine.start(partIDs: [partID]) }
+        _ = await beginning.first { _ in true }
+        releaseAdoption.open()
+        await engine.processPendingEvents()
+
+        let part = try #require(try await harness.store.part(id: partID))
+        try #require(part.state == .queued)
+        #expect(part.attemptID == current)
+        releaseLaunch.open()
+        await start.value
+        #expect(await engine.nextRecordComplete() != nil)
+        #expect(try Data(contentsOf: harness.fileURL("li_1/1.mp3")) == Data("again-bytes".utf8))
+    }
+
     @Test func failedReadCreatesNoSessionAndRetries() async throws {
         let gate = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let reads = Mutex(0)
         let base = harness.base
         let engine = harness.makeEngine(
@@ -97,7 +413,7 @@ import Testing
             prepare: { stub in
                 var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
                 request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-                stub.leaveTask(request, description: partID.uuidString)
+                stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
             })
 
         #expect(await engine.activate() == false)
@@ -568,12 +884,13 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         let engine = harness.makeEngine(prepare: { stub in
             var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
             request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-            stub.leaveTask(request, description: partID.uuidString)
+            stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
         })
 
         #expect(await engine.quiesce(connectionID: harness.connectionID))
@@ -606,7 +923,8 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         try harness.vault.seal(Data("resume".utf8), partID: partID, credentialTag: Data("previous".utf8))
         _ = try await harness.store.updatePart(partID: partID, hasResumeData: true)
         let blob = harness.vault.fileURL(partID: partID).path(percentEncoded: false)
@@ -625,7 +943,7 @@ import Testing
             prepare: { stub in
                 var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
                 request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-                stub.leaveTask(request, description: partID.uuidString)
+                stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
             })
 
         #expect(await engine.quiesce(connectionID: harness.connectionID) == false)
@@ -655,7 +973,8 @@ import Testing
             request.authorization == "Bearer previous" ? .status(200) : .status(200, gate: never)
         }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let reads = Mutex(0)
         let base = harness.base
         let engine = harness.makeEngine(
@@ -670,7 +989,7 @@ import Testing
             prepare: { stub in
                 var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
                 request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-                stub.leaveTask(request, description: partID.uuidString)
+                stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
                 // Finished before the engine lists the session's tasks, so only its completion
                 // reaches the engine.
                 let deadline = Date.now.addingTimeInterval(10)
@@ -698,7 +1017,8 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         try harness.vault.seal(Data("resume".utf8), partID: partID, credentialTag: Data("previous".utf8))
         _ = try await harness.store.updatePart(partID: partID, hasResumeData: true)
         let blob = harness.vault.fileURL(partID: partID).path(percentEncoded: false)
@@ -714,7 +1034,7 @@ import Testing
             prepare: { stub in
                 var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
                 request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-                stub.leaveTask(request, description: partID.uuidString)
+                stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
             })
         #expect(await relaunched.activate())
 
@@ -757,7 +1077,8 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         try harness.locations.markSurvivorsToStop(connectionID: harness.connectionID)
         let markers = harness.locations.survivorsToStopRoot.path(percentEncoded: false)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: markers)
@@ -766,7 +1087,7 @@ import Testing
         let engine = harness.makeEngine(prepare: { stub in
             var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
             request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-            stub.leaveTask(request, description: partID.uuidString)
+            stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
         })
 
         #expect(await engine.activate() == false)
@@ -1450,7 +1771,8 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let (reading, readingReached) = AsyncStream.makeStream(of: Void.self)
         let release = StubGate()
         let reads = Mutex(0)
@@ -1472,7 +1794,7 @@ import Testing
             prepare: { stub in
                 var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
                 request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-                stub.leaveTask(request, description: partID.uuidString)
+                stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
             })
         // The quiesce's own wait for the session: the activation reads the downloads.
         let quiesce = Task { await engine.quiesce(connectionID: harness.connectionID) }
@@ -1492,7 +1814,8 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let adoptions = Mutex(0)
         let base = harness.base
         let engine = harness.makeEngine(
@@ -1500,7 +1823,7 @@ import Testing
             prepare: { stub in
                 var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
                 request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-                stub.leaveTask(request, description: partID.uuidString)
+                stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
             })
         let (pausing, pausingReached) = AsyncStream.makeStream(of: Void.self)
         let release = StubGate()
@@ -1872,7 +2195,7 @@ import Testing
         #expect(try await harness.store.part(id: partID)?.state == .running)
         await harness.waitForRequests(2)
         let task = try #require(
-            await harness.session?.session.allTasks.first { $0.taskDescription == partID.uuidString })
+            await harness.session?.session.allTasks.first { $0.partID == partID })
         #expect(task.state == .running)
 
         resumed.open()
@@ -1924,7 +2247,7 @@ import Testing
         // The failure has saved A as failed, but has not registered B's stop yet.
         #expect(try await engine.resume(recordID: record.id))
         let siblingTask = try #require(
-            await harness.session?.session.allTasks.first { $0.taskDescription == sibling.uuidString })
+            await harness.session?.session.allTasks.first { $0.partID == sibling })
         #expect(siblingTask.state == .running)
 
         seams.release()
@@ -2115,7 +2438,7 @@ import Testing
         #expect(failingPart.retryCount == 0)
         #expect(try await harness.store.part(id: sibling)?.state == .running)
         let siblingTasks = await harness.session?.session.allTasks.filter {
-            $0.taskDescription == sibling.uuidString && ($0.state == .running || $0.state == .suspended)
+            $0.partID == sibling && ($0.state == .running || $0.state == .suspended)
         }
         #expect(siblingTasks?.count == 1)
 
@@ -2491,7 +2814,7 @@ import Testing
         try #require(try await harness.store.part(id: failing)?.state == .running)
         #expect(try await harness.store.record(id: record.id)?.state == .downloading)
         let task = try #require(
-            await harness.session?.session.allTasks.first { $0.taskDescription == failing.uuidString })
+            await harness.session?.session.allTasks.first { $0.partID == failing })
         #expect(task.state == .running)
         later.open()
         await harness.waitForCompletions(3)
@@ -2517,11 +2840,12 @@ import Testing
         let never = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: never) }
         let partID = UUID()
-        let record = try await harness.addRecord(parts: [partID], state: state, partState: .running)
+        let record = try await harness.addRecord(
+            parts: [partID], state: state, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         let engine = harness.makeEngine(prepare: { stub in
             let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
-            stub.leaveTask(URLRequest(url: url), description: partID.uuidString)
+            stub.leaveTask(URLRequest(url: url), description: DownloadHarness.survivorDescription(partID))
         })
 
         #expect(await engine.activate())
@@ -2543,7 +2867,8 @@ import Testing
     ) async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
         let partID = UUID()
-        let record = try await harness.addRecord(parts: [partID], state: state, partState: .running)
+        let record = try await harness.addRecord(
+            parts: [partID], state: state, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         // The leftover finishes at once: before, during or after the adoption's store write; or,
         // with `finishesFirst`, before the engine lists its tasks.
@@ -2555,7 +2880,7 @@ import Testing
             listing: listing,
             prepare: { stub in
                 let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
-                stub.leaveTask(URLRequest(url: url), description: partID.uuidString)
+                stub.leaveTask(URLRequest(url: url), description: DownloadHarness.survivorDescription(partID))
             })
 
         #expect(await engine.activate())
@@ -2575,7 +2900,8 @@ import Testing
     func stoppedSurvivorsFileDoesNotCompleteItsPart(state: DownloadState) async throws {
         let harness = try await DownloadHarness { _ in .status(200) }
         let partID = UUID()
-        let record = try await harness.addRecord(parts: [partID], state: state, partState: .running)
+        let record = try await harness.addRecord(
+            parts: [partID], state: state, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         try harness.locations.markTransferStart(partID: partID)
         let base = harness.base
         let box = Mutex<DownloadEngine?>(nil)
@@ -2587,7 +2913,7 @@ import Testing
             },
             prepare: { stub in
                 let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
-                stub.leaveTask(URLRequest(url: url), description: partID.uuidString)
+                stub.leaveTask(URLRequest(url: url), description: DownloadHarness.survivorDescription(partID))
             })
         box.withLock { $0 = engine }
 
@@ -2607,12 +2933,13 @@ import Testing
             $0.authorization == "Bearer previous" ? .status(200, gate: never) : .status(200)
         }
         let partID = UUID()
-        try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         let engine = harness.makeEngine(prepare: { stub in
             var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
             request.setValue("Bearer previous", forHTTPHeaderField: "Authorization")
-            stub.leaveTask(request, description: partID.uuidString)
+            stub.leaveTask(request, description: DownloadHarness.survivorDescription(partID))
         })
         // The adoption's `beginRunning` fails.
         await harness.store.failNextCommit(with: TestError())
@@ -2635,7 +2962,8 @@ import Testing
             return withResumeData ? .failure(resumeData: Data("resume".utf8)) : .status(404, body: Data())
         }
         let partID = UUID()
-        let record = try await harness.addRecord(parts: [partID], state: .paused, partState: .running)
+        let record = try await harness.addRecord(
+            parts: [partID], state: .paused, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         // The leftover fails before the engine lists its tasks. Its request is the one a launch
         // would make, so its resume data stays valid.
@@ -2645,7 +2973,7 @@ import Testing
                 var request = URLRequest(url: URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!)
                 request.setValue("Bearer token-1", forHTTPHeaderField: "Authorization")
                 let task = stub.downloadTask(with: request)
-                task.taskDescription = partID.uuidString
+                task.taskDescription = DownloadHarness.survivorDescription(partID)
                 task.resume()
             })
 
@@ -2668,14 +2996,15 @@ import Testing
     @Test func survivorFailingWhileTasksAreListedStaysFailed() async throws {
         let harness = try await DownloadHarness { _ in .status(404, body: Data()) }
         let partID = UUID()
-        let record = try await harness.addRecord(parts: [partID], state: .downloading, partState: .running)
+        let record = try await harness.addRecord(
+            parts: [partID], state: .downloading, partState: .running, attemptID: DownloadHarness.survivingAttempt)
         let base = harness.base
         let listed = StubGate()
         let engine = harness.makeEngine(
             listing: { await withCheckedContinuation { continuation in listed.run { continuation.resume() } } },
             prepare: { stub in
                 let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
-                stub.leaveTask(URLRequest(url: url), description: partID.uuidString)
+                stub.leaveTask(URLRequest(url: url), description: DownloadHarness.survivorDescription(partID))
             })
 
         let activating = Task { await engine.activate() }
@@ -2715,7 +3044,8 @@ import Testing
         let failing = UUID()
         let sibling = UUID()
         let parts = isInlineRetryLaunch ? [failing] : [failing, sibling]
-        let record = try await harness.addRecord(parts: parts, state: .downloading)
+        let record = try await harness.addRecord(
+            parts: parts, state: .downloading, attemptID: DownloadHarness.survivingAttempt)
         let failingRetryCount = isInlineRetryLaunch ? 3 : scenario == .exhaustedRetry ? 5 : 0
         _ = try await harness.store.updatePart(partID: failing, retryCount: failingRetryCount)
         if isReplaySiblingLaunch {
@@ -2742,7 +3072,7 @@ import Testing
             },
             prepare: { stub in
                 let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
-                stub.leaveTask(URLRequest(url: url), description: failing.uuidString)
+                stub.leaveTask(URLRequest(url: url), description: DownloadHarness.survivorDescription(failing))
             })
 
         // A background wake waits before it decides the survivor's adoption.
@@ -3367,7 +3697,7 @@ import Testing
         #expect(clock.sleeps == 0)
         #expect(harness.sessions.withLock { $0.count } == 2)
         let session = try #require(harness.session).session
-        let task = try #require(await session.allTasks.first { $0.taskDescription == partID.uuidString })
+        let task = try #require(await session.allTasks.first { $0.partID == partID })
         #expect(task.state == .running)
         #expect(task.earliestBeginDate != nil)
         #expect(try await harness.store.part(id: partID)?.state == .running)

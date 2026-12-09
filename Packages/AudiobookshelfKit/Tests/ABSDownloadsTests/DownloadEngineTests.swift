@@ -544,7 +544,7 @@ import Testing
         await wake.value
 
         let session = try #require(harness.session).session
-        let task = try #require(await session.allTasks.first { $0.taskDescription == partID.uuidString })
+        let task = try #require(await session.allTasks.first { $0.partID == partID })
         #expect(task.state == .running)
         if status == 503 {
             let begins = try #require(task.earliestBeginDate)
@@ -557,6 +557,8 @@ import Testing
         #expect(part.state == .running)
         #expect(part.taskIdentifier == task.taskIdentifier)
         #expect(harness.credentials.calls.count == 2)
+        let attempt = try #require(task.attemptID)
+        #expect(part.attemptID == attempt)
 
         if delayRetryRequest {
             _ = await retryStarted.first { _ in true }
@@ -570,7 +572,7 @@ import Testing
                 let url = URL(string: base + DownloadRequests.filePath(itemID: "li_1", ino: "1"))!
                 var request = URLRequest(url: url)
                 request.setValue("true", forHTTPHeaderField: "X-Test-Relaunch")
-                stub.leaveTask(request, description: partID.uuidString)
+                stub.leaveTask(request, description: "\(partID.uuidString):\(attempt.uuidString)")
             })
         #expect(await relaunched.activate())
         #expect(await relaunched.nextRecordComplete() != nil)

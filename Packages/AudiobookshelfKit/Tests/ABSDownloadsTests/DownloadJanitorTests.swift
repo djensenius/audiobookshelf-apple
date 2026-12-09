@@ -224,6 +224,30 @@ import Testing
         #expect(exists(orphan, fixture))
     }
 
+    /// After a store is moved aside, the downloads on disk are kept until the listener decides,
+    /// even when that can't be checked; once the decision is recorded the sweep runs again.
+    @Test func keepsDownloadsWhileTheirDecisionIsPending() async throws {
+        let fixture = try await ManagerFixture()
+        let orphan = "\(fixture.connectionID.uuidString)/li_gone/old.mp3"
+        try write(orphan, fixture)
+        try age(fixture)
+        let pending = Mutex<Result<Bool, TestError>>(.success(true))
+        let janitor = DownloadJanitor(
+            manager: fixture.makeManager(), connections: fixture.connections, storeLocation: .appGroup,
+            now: { Self.now }, downloadsAwaitDecision: { try pending.withLock { $0 }.get() }, beforeRead: nil)
+
+        #expect(await janitor.sweep() == SweepReport(outcome: .skipped(.awaitingDownloadsDecision)))
+        #expect(exists(orphan, fixture))
+        pending.withLock { $0 = .failure(TestError()) }
+        #expect(await janitor.sweep() == SweepReport(outcome: .skipped(.awaitingDownloadsDecision)))
+        #expect(exists(orphan, fixture))
+
+        pending.withLock { $0 = .success(false) }
+        let report = await janitor.sweep()
+        #expect(report.outcome == .completed)
+        #expect(report.removedFiles == [orphan])
+    }
+
     // MARK: - Races
 
     /// A download of an item the snapshot doesn't know, enqueued while the sweep reads the

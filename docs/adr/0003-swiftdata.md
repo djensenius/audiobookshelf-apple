@@ -538,9 +538,16 @@ Model notes:
   `DownloadStore.deleteRecord(_:)`. `DownloadStore` never writes
   `LocalLibraryItem` or `LocalFile`. A crash between the two steps is repaired at
   launch by running the same sequence for records whose parts are all
-  `completed`. Each
-  `URLSessionTask.taskDescription` is the part's `id`; `taskIdentifier` is only a
-  lookup cache. Requests authenticate with an `Authorization` header added when the
+  `completed`, except a record an earlier build wrote (see `SchemaV2` below). Each
+  `URLSessionTask.taskDescription` is `<part id>:<attempt id>`, the part's `id`
+  and its current `attemptID`, a new one for each launch (#835); `taskIdentifier`
+  is only a lookup cache. A surviving task is adopted only if it carries the
+  part's current attempt; any other, including an earlier build's part-only task,
+  is cancelled, and the session delegate moves a file only for a task of the
+  part's current attempt, so a stale transfer can't overwrite a newer one: a
+  launch invalidates the previous attempt before saving its new one, and the
+  delegate checks the attempt and moves the file under a per-part lock that attempt
+  changes also take. Requests authenticate with an `Authorization` header added when the
   task is created or resumed (never `?token=`), so only token-free paths are
   stored.
 - **Resume data is never stored raw.** URLSession resume data embeds the archived
@@ -689,12 +696,32 @@ Model notes:
   declares every model as a nested type. Module-level typealiases
   (`public typealias LocalMediaProgress = SchemaV1.LocalMediaProgress`) point at
   the current version; code outside `ABSData/Schema/` uses only the typealiases.
-- `enum ABSMigrationPlan: SchemaMigrationPlan` lists `[SchemaV1.self]` with no
-  stages.
-- `SchemaV1` may be edited freely until the first TestFlight build that creates a
-  store ships. After that, **any** change to a stored property, attribute option,
-  relationship, `#Unique` or `#Index` adds `SchemaV2` (a full copy of the models)
-  and a migration stage. Old `SchemaVn` files are frozen, never deleted.
+- `enum ABSMigrationPlan: SchemaMigrationPlan` lists every shipped shape, oldest
+  first, then `SchemaV1` and `SchemaV2`. `SchemaV1` was edited in place by seven
+  merges while the plan had no stages, so stores on disk have seven shapes, all
+  recorded as 1.0.0. Once the plan has a stage, SwiftData opens only a store whose
+  entity hashes match a listed schema (otherwise Core Data 134504,
+  `unknownDataStoreSchema`). The frozen shapes live in `SchemaV1History.swift`,
+  chained to `SchemaV1` by lightweight stages and pinned by their entity hashes
+  (#835).
+- A shipped schema is never edited. **Any** change to a stored property,
+  attribute option, relationship, `#Unique` or `#Index` adds a new `SchemaVn` (a
+  full copy of the models) and a migration stage. Old `SchemaVn` files are frozen,
+  never deleted.
+- `SchemaV2` (2.0.0, #835) adds `DownloadRecord.storeVersion` (2 when this build
+  wrote the record) and `DownloadPart.attemptID` (the transfer a part's surviving
+  task must carry to be adopted), both optional, so the V1 → V2 stage is
+  lightweight. A record migrated from V1 (`storeVersion == nil`) has an unknown
+  state: no earlier build recorded which transfer moved a file. The download
+  engine's activation first resets each such record to download again
+  (`DownloadStore.resetLegacyRecords(now:)`): every part queued without progress,
+  resume data or attempt, a downloading record queued, a paused or failed one kept
+  as it is. Nothing is finalised from it, no survivor is adopted for it, and its
+  files are replaced in place, never deleted. Until the reset, transfer writes
+  refuse it; a deletion still discards it. An older build's process still running
+  after the upgrade can write the store after the stage; the owner accepted that
+  risk (#835): its new records are reset at the next activation, and anything else
+  it changes isn't guarded.
 - Use `.lightweight` for additive changes: a new optional or defaulted property, a
   new model, an index change, or a rename with `originalName:`. Use `.custom` when
   data must be transformed, for example deduplicating rows before adding a
@@ -703,28 +730,38 @@ Model notes:
   structs only gain optional fields (decoded with `decodeIfPresent`), never rename
   or retype keys, and bump `snapshotVersion`. An incompatible change becomes a new
   attribute in a new schema version with a `.custom` stage.
-- **Downgrades.** Opening a store written by a newer version that only added
-  optional attributes succeeds: Core Data's inferred migration drops the new
-  columns and keeps the rows (tested in #36). An incompatible store (an unrelated
-  or non-additive newer schema, or a corrupt file) fails with
-  `SwiftDataError.loadIssueModelContainer`, not `.backwardMigration`.
+- **Downgrades.** With a staged plan, a store written by a newer version matches
+  no listed schema, even if it only added optional attributes, and fails with
+  `SwiftDataError.unknownDataStoreSchema`; so does an unrelated store. A corrupt
+  file fails with `SwiftDataError.loadIssueModelContainer`. The owner decided
+  (#835) that such a store is moved aside and kept, a fresh store is created, and
+  the app re-syncs from the server.
 - **Recovery.** Only a writing process recovers, and only on confirmed damage. When
   the load fails, `DataStack` resets the store only if its first 16 bytes are
   readable and aren't the SQLite header, or if every error in the Core Data chain
   (`NSUnderlyingErrorKey`, `NSDetailedErrors`) is on an allow-list: SQLite error 11
-  or 26, or an incompatibility code (134100, 134110, 134130, 134140), optionally
-  under a top-level 259. Any other error anywhere (timeouts, busy, locked, I/O,
+  or 26, or an incompatibility code (134100, 134130, 134140), optionally
+  under a top-level 259; or if the store is SQLite and SwiftData reports
+  `unknownDataStoreSchema`. A failed migration stage (134110) can hide a transient
+  write failure, so it is rethrown and the store, still migratable, is kept for
+  the next launch. Any other error anywhere (timeouts, busy, locked, I/O,
   full, permission, POSIX, unknown codes) means the store may be intact. Anything
   else, including an unreadable file (protected data while the device is locked),
   is rethrown and the store left alone. A reset logs a fault and moves the store,
-  then `-wal` and `-shm`, into `Broken/<store file>/<epoch>-<uuid>/`, keeping only
-  the newest copy. Archives are scoped to their store by path, so resuming and
-  pruning never touch another store's. An `INCOMPLETE` marker is written first and removed last; the next open
+  then `-wal` and `-shm`, into `Broken/<store file>/<epoch>-<uuid>/`. Every copy is
+  kept; a moved store is never deleted. Archives are scoped to their store by path,
+  so resuming never touches another store's. An `INCOMPLETE` marker is written first and removed last; the next open
   finishes any marked move (moving the store's fixed file set, never trusting the
   marker's contents) before opening. Only `ENOENT` confirms a missing marker or
   file; if `Broken/` or a marker can't be checked, the open fails and nothing is
-  moved or pruned. Pruning is skipped while any copy is incomplete. Downloaded files that are no longer referenced are removed
-  by the orphan sweep in #73 (P4-02). The server still holds synced progress.
+  moved. A move aside first writes `<store file>.downloads-pending` next to the
+  store (also when finishing an interrupted move): the fresh store refers to none
+  of the downloaded files, so while it exists (or can't be checked) the orphan
+  sweep from #73 (P4-02) and the download engine's resume-data sweep both skip
+  entirely, keeping every file; the engine's skipped sweep stays pending, so its
+  next activation sweeps once the marker is gone. The listener is to decide whether to keep or
+  delete them (#835; the prompt is #846). `DataStack.resolveDownloadsDecision()`
+  removes it. The server still holds synced progress.
 
 ### Store location and container
 
