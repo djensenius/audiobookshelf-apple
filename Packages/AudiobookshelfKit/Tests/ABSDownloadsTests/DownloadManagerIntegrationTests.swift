@@ -1,6 +1,7 @@
 import ABSAPI
 import ABSCore
 import Foundation
+import SwiftData
 import Synchronization
 import Testing
 
@@ -15,6 +16,83 @@ import Testing
         "103": Data(repeating: 3, count: 3_000), "201": Data(repeating: 4, count: 4_000),
     ]
     static let cover = Data("jpeg-bytes".utf8)
+
+    /// Seeds the actual V1 schema, then activates the real engine over it: an earlier build's
+    /// downloads, complete or not, download again (#835). Neither is handed over from its
+    /// unknown state, the legacy survivor (it has no attempt) is neither adopted nor allowed to
+    /// move its file, and no file is deleted: the complete one's media stays until replaced.
+    @Test func migratedLegacyRecordsDownloadAgainKeepingTheirFiles() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "migration-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "downloads.store")
+        let connectionID = UUID()
+        let completeID = UUID()
+        let incompleteID = UUID()
+        let survivingPartID = UUID()
+        do {
+            let schema = Schema(versionedSchema: SchemaV1.self)
+            let container = try ModelContainer(
+                for: schema, configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)])
+            let context = ModelContext(container)
+            context.insert(
+                SchemaV1.ServerConnectionRecord(
+                    id: connectionID, address: "https://legacy.stub.test", userId: "reader", username: "reader",
+                    authMethod: .local))
+            for (recordID, itemID, partID, partState) in [
+                (completeID, "legacy_complete", UUID(), DownloadPartState.completed),
+                (incompleteID, "legacy_incomplete", survivingPartID, DownloadPartState.running),
+            ] {
+                let part = SchemaV1.DownloadPart(
+                    id: partID, kind: .audio, serverPath: "/api/items/\(itemID)/file/1/download",
+                    filename: "1.mp3", mimeType: "audio/mpeg", expectedBytes: 11,
+                    bytesWritten: partState == .completed ? 11 : 0,
+                    destinationRelativePath: "\(itemID)/1.mp3", state: partState)
+                context.insert(
+                    SchemaV1.DownloadRecord(
+                        id: recordID, key: MediaKey(serverConnectionID: connectionID, libraryItemId: itemID).rawValue,
+                        serverConnectionID: connectionID, libraryItemId: itemID, mediaType: .book,
+                        title: itemID, state: .downloading, relativeDirectory: itemID,
+                        media: LocalMediaSnapshot(metadata: .init(title: itemID)), parts: [part]))
+            }
+            try context.save()
+        }
+
+        let gate = StubGate()
+        defer { gate.open() }
+        let harness = try await DownloadHarness(storeLocation: .url(url)) { request in
+            request.url?.path().hasSuffix("/legacy-survivor") == true
+                ? .status(200, body: Data("stale-bytes".utf8)) : .status(200, gate: gate)
+        }
+        try harness.locations.prepare()
+        try FileManager.default.createDirectory(
+            at: harness.fileURL("legacy_complete"), withIntermediateDirectories: true)
+        let body = Data("audio-bytes".utf8)
+        try body.write(to: harness.fileURL("legacy_complete/1.mp3"))
+        let base = harness.base
+        let engine = harness.makeEngine(
+            listing: { await harness.waitForCompletions(1) },
+            prepare: { session in
+                let request = URLRequest(url: URL(string: base + "/legacy-survivor")!)
+                session.leaveTask(request, description: survivingPartID.uuidString)
+            })
+
+        #expect(await engine.activate())
+        await engine.waitForRestart()
+
+        #expect(
+            try await harness.localItems.item(serverConnectionID: connectionID, libraryItemId: "legacy_complete") == nil
+        )
+        for recordID in [completeID, incompleteID] {
+            let record = try #require(try await harness.store.record(id: recordID))
+            #expect(!record.isLegacy)
+            #expect(record.state == .downloading)
+            #expect(record.parts.allSatisfy { $0.state == .running && $0.attemptID != nil && $0.bytesWritten == 0 })
+            #expect(await engine.hasTransfer(record.parts[0].id))
+        }
+        #expect(!harness.fileExists("legacy_incomplete/1.mp3"))
+        #expect(try Data(contentsOf: harness.fileURL("legacy_complete/1.mp3")) == body)
+    }
 
     @Test func aQueuedBookBecomesALocalItem() async throws {
         let harness = try await DownloadHarness { request in

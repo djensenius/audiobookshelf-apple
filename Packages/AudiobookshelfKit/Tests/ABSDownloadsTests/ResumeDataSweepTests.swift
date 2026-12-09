@@ -1,5 +1,6 @@
 import ABSAPI
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ABSDownloads
@@ -76,6 +77,49 @@ import Testing
             partIDs.allSatisfy {
                 FileManager.default.fileExists(atPath: harness.vault.fileURL(partID: $0).path(percentEncoded: false))
             })
+    }
+
+    /// After a store reset (`DataStack.downloadsAwaitDecision()`), the blobs belong to the store
+    /// that was moved aside, so the fresh store's empty list doesn't sweep them; nor does a
+    /// marker that can't be read (#835).
+    @Test(arguments: [false, true])
+    func aStoreResetKeepsEveryBlob(markerUnreadable: Bool) async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let orphan = UUID()
+        try harness.vault.seal(Data("resume".utf8), partID: orphan, credentialTag: Data("tag".utf8))
+        let engine = harness.makeEngine(downloadsAwaitDecision: {
+            if markerUnreadable { throw TestError() }
+            return true
+        })
+
+        #expect(await engine.activate())
+
+        #expect(
+            FileManager.default.fileExists(atPath: harness.vault.fileURL(partID: orphan).path(percentEncoded: false)))
+    }
+
+    /// A sweep skipped for a store reset stays pending: the session outlives it, so once the
+    /// marker is cleared (or becomes readable) the same engine's next activation sweeps (#835).
+    @Test(arguments: [false, true])
+    func aSkippedSweepRunsOnceTheDecisionIsMade(markerUnreadable: Bool) async throws {
+        let harness = try await DownloadHarness { _ in .status(200) }
+        let orphan = UUID()
+        try harness.vault.seal(Data("resume".utf8), partID: orphan, credentialTag: Data("tag".utf8))
+        let blob = harness.vault.fileURL(partID: orphan).path(percentEncoded: false)
+        let awaiting = Mutex(true)
+        let engine = harness.makeEngine(downloadsAwaitDecision: {
+            guard awaiting.withLock({ $0 }) else { return false }
+            if markerUnreadable { throw TestError() }
+            return true
+        })
+
+        #expect(await engine.activate())
+        try #require(FileManager.default.fileExists(atPath: blob))
+        awaiting.withLock { $0 = false }
+        await engine.deactivate()
+        #expect(await engine.activate())
+
+        #expect(!FileManager.default.fileExists(atPath: blob))
     }
 
     /// The session outlives a failed sweep, so the same engine's next activation sweeps again.

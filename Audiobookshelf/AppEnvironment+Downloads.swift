@@ -63,7 +63,8 @@ struct AppDownloads {
             store: store, localItems: localItems,
             credentials: credentials,
             vault: ResumeDataVault(directory: locations.resumeDataRoot),
-            sweepsOrphanedResumeData: dataStack.resolvedLocation == .appGroup, locations: locations,
+            sweepsOrphanedResumeData: dataStack.resolvedLocation == .appGroup,
+            downloadsAwaitDecision: { try dataStack.downloadsAwaitDecision() }, locations: locations,
             networkAccess: networkAccess.provider, makeSession: makeSession,
             makeForegroundSession: makeForegroundSession, preflight: preflight)
         let manager = DownloadManager(

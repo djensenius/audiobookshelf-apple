@@ -75,11 +75,26 @@ extension URLSessionTask {
     /// The `taskDescription` prefix of a task in the engine's foreground session (#467).
     static let foregroundPrefix = "foreground:"
 
-    /// The part ID the engine stores in `taskDescription`, after ``foregroundPrefix`` for a
-    /// foreground task.
+    /// The part ID the engine stores in `taskDescription`, optionally followed by `:` and an
+    /// attempt ID, after ``foregroundPrefix`` for a foreground task. A part-only description is
+    /// a legacy task, which an earlier build created.
     var partID: UUID? {
+        guard let fields = descriptionFields,
+            fields.count == 1 || (fields.count == 2 && UUID(uuidString: String(fields[1])) != nil)
+        else { return nil }
+        return UUID(uuidString: String(fields[0]))
+    }
+
+    /// The transfer the task is for (`DownloadPart.attemptID`); `nil` for a legacy task.
+    var attemptID: UUID? {
+        guard partID != nil, let fields = descriptionFields, fields.count == 2 else { return nil }
+        return UUID(uuidString: String(fields[1]))
+    }
+
+    private var descriptionFields: [Substring]? {
         guard let description = taskDescription else { return nil }
-        return UUID(uuidString: isForeground ? String(description.dropFirst(Self.foregroundPrefix.count)) : description)
+        let payload = isForeground ? description.dropFirst(Self.foregroundPrefix.count) : description[...]
+        return payload.split(separator: ":", omittingEmptySubsequences: false)
     }
 
     /// Whether the task belongs to the engine's foreground session.
@@ -98,29 +113,72 @@ extension URLSessionTask {
 /// system deletes it when the callback returns) and forwards everything else, in order, to
 /// the engine through ``events``. It outlives sessions: a recreated session gets the same one.
 final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
-    /// Where a part's file goes, its size when known, and the most it may have.
+    /// Where a part's file goes, its size when known, the most it may have, and the attempt
+    /// whose file it is.
     struct Target: Sendable {
         var destination: URL
         var expectedBytes: Int64
         var maxBytes: Int64? = nil
         var cover: DownloadedCoverPublisher.Destination? = nil
+        /// The part's current transfer (`DownloadPart.attemptID`): only a task of it moves a
+        /// file, so a surviving task of another attempt or an earlier build can't overwrite the
+        /// part's file (#835). `nil` (a part not yet started since a reset, or whose launch is
+        /// saving a new attempt) moves none.
+        var attemptID: UUID?
     }
 
     let events: AsyncStream<DownloadSessionEvent>
     private let continuation: AsyncStream<DownloadSessionEvent>.Continuation
     private let targets = Mutex<[UUID: Target]>([:])
+    /// Each part's guard: ``finish(_:location:)`` holds it from reading the target to the end of
+    /// the move, and ``setTarget(_:for:)`` and ``setAttempt(_:for:)`` take it, so an attempt
+    /// change waits for a move of the previous attempt that already passed its checks, and no
+    /// such move starts after it (#835). Always taken before `targets`, never while holding it;
+    /// kept for the delegate's life, so two callers never hold different guards of one part.
+    private let partGuards = Mutex<[UUID: PartGuard]>([:])
     private let finished = Mutex<[Int: DownloadTaskResult]>([:])
     /// The tasks whose redirect off their origin was refused, by ``URLSessionTask/key``.
     private let refusedRedirects = Mutex<Set<Int>>([])
+    /// Called (tests only) with the part's ID once a file passed its checks, just before it is
+    /// moved.
+    private let beforeMoving: (@Sendable (UUID) -> Void)?
 
-    override init() {
+    init(beforeMoving: (@Sendable (UUID) -> Void)? = nil) {
+        self.beforeMoving = beforeMoving
         (events, continuation) = AsyncStream.makeStream()
         super.init()
     }
 
-    /// Where a finished file for `partID` goes; set before its task can finish.
+    private final class PartGuard: Sendable {
+        let lock = Mutex(())
+    }
+
+    private func partGuard(_ partID: UUID) -> PartGuard {
+        partGuards.withLock { guards in
+            if let existing = guards[partID] { return existing }
+            let created = PartGuard()
+            guards[partID] = created
+            return created
+        }
+    }
+
+    /// Where a finished file for `partID` goes; set before its task can finish. Waits for a move
+    /// of `partID`'s file under way.
     func setTarget(_ target: Target?, for partID: UUID) {
-        targets.withLock { $0[partID] = target }
+        partGuard(partID).lock.withLock { _ in targets.withLock { $0[partID] = target } }
+    }
+
+    /// Records `partID`'s attempt: `nil` once a launch begins, before it saves its new attempt,
+    /// so a task of the previous one moves no file from then on, and the new one once saved
+    /// (#835). Waits for a move of `partID`'s file under way, which passed its checks under the
+    /// previous attempt, so none ends after the change.
+    func setAttempt(_ attemptID: UUID?, for partID: UUID) {
+        partGuard(partID).lock.withLock { _ in targets.withLock { $0[partID]?.attemptID = attemptID } }
+    }
+
+    /// Where a finished file for `partID` goes (tests only).
+    func target(for partID: UUID) -> Target? {
+        targets.withLock { $0[partID] }
     }
 
     func post(_ event: DownloadSessionEvent) {
@@ -170,7 +228,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
 
     /// Checks the response, then moves the file. A body that isn't the file (see
     /// ``classify(response:task:)``, empty, or the wrong size) never reaches the media
-    /// location, nor does one over the target's `maxBytes`.
+    /// location, nor does one over the target's `maxBytes`, nor one of a task that isn't the
+    /// target's attempt (``Target/attemptID``). The part's guard is held from reading the target
+    /// to the end of the move, so the attempt can't change in between.
     ///
     /// The file must have the length the server declared, or for a 200 the planned size (the
     /// file changed since the download was planned, or the server compressed it). After a 206
@@ -179,8 +239,19 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
     /// length for a part of unknown size is accepted when it isn't empty.
     func finish(_ task: URLSessionTask, location: URL) -> DownloadTaskResult {
         if let rejected = Self.classify(response: task.response, task: task) { return rejected }
-        guard let partID = task.partID, let target = targets.withLock({ $0[partID] }) else {
+        guard let partID = task.partID else {
             return .moveFailed("The download has no destination.", isOutOfSpace: false)
+        }
+        return partGuard(partID).lock.withLock { _ in finish(task, partID: partID, location: location) }
+    }
+
+    /// ``finish(_:location:)`` under `partID`'s guard.
+    private func finish(_ task: URLSessionTask, partID: UUID, location: URL) -> DownloadTaskResult {
+        guard let target = targets.withLock({ $0[partID] }) else {
+            return .moveFailed("The download has no destination.", isOutOfSpace: false)
+        }
+        guard let attemptID = task.attemptID, attemptID == target.attemptID else {
+            return .moveFailed("The download is another attempt's.", isOutOfSpace: false)
         }
         let size = DownloadLocations.fileSize(at: location) ?? task.countOfBytesReceived
         guard size > 0 else { return .failed(DownloadTransferFailure(URLError(.zeroByteResource))) }
@@ -192,6 +263,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
         } else if size != declared, size != planned, declared != nil || planned != nil {
             return .sizeMismatch(expected: planned ?? declared ?? 0, actual: size)
         }
+        beforeMoving?(partID)
         do {
             if let cover = target.cover {
                 try DownloadedCoverPublisher().publish(at: location, to: cover)
