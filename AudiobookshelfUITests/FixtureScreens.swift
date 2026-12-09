@@ -389,7 +389,10 @@ extension XCTestCase {
         guard !tab.isHittable else { return }
         let selected = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' AND selected == true")).firstMatch
-        XCTAssertTrue(selected.exists && selected.isHittable, "The tab bar is hidden")
+        XCTAssertTrue(
+            selected.exists && selected.isHittable,
+            "The tab bar is hidden; target: \(tab.debugDescription); selected: \(selected.debugDescription)\n\(app.debugDescription)"
+        )
         selected.press()
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: tab)
         XCTAssertEqual(
