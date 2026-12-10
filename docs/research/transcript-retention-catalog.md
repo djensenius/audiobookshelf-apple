@@ -1,0 +1,47 @@
+# Transcript retention catalog boundary
+
+This private metadata primitive is **not logout protection**. It is not connected to
+credentials, sign-in, readers, transcript storage, deletion or a user interface. It does
+not delete files or change authentication. Future integration must bind every transition
+to the accepted credential operation, deny delivery immediately on retirement/recovery,
+coordinate actual readers and writers, retire the separate epoch journal, and retry
+cleanup independently of sign-in and playback.
+
+The account key is the first 128 bits of SHA-256 over a length-delimited normalized
+`ServerAddress.description` and server user ID, matching the existing `ServerLogin`
+natural key even after a connection row is removed. Changing server addresses changes the
+key, as it does for existing connections. This is a collision-resistant pseudonym, not
+encryption or authentication; a guessable server/user pair may be guessed from its hash.
+Random epoch UUIDs must not be reused. The reservation nonce is deterministically
+derived from the account and epoch; it is opaque metadata, not a secret.
+
+One protected journal contains account-to-current-epoch pointers and permanent
+epoch-to-account retirement markers. Replacement compares the exact previous pointer and
+requires its marker. Retirement compares the current pointer and writes the marker in one
+transaction. Activation also requires an observation of the empty or retired state at
+the current catalog revision; an observation taken before retirement cannot authorize
+reentry afterward. A stale retirement cannot affect a replacement. A pending cleanup page
+enumerates markers even after the connection row disappears. Explicit cleanup completion
+records a separate marker and never removes the retirement marker. The caller must only
+record completion after positively proving the exact old epoch drained and its data
+deleted; this primitive cannot establish that proof. A failed or ambiguous operation
+must not be treated as success. Pages are bounded and tied to a recovery generation and
+revision; mutation requires restarting enumeration. An active pointer does not prove that
+the separate epoch journal or any candidate exists; later integration must establish that
+authority independently before exposing data.
+
+The catalog must only be created when the caller can positively establish it is new.
+Missing, locked, corrupt or busy authority is not an empty catalog. Reconstruction and
+ambiguous writes require recovery. A returned snapshot is not a reader lease: callers
+must revalidate and coordinate actual delivery and credential transitions. Recovery can
+settle either side of an interrupted write; the caller must inspect the recovered state.
+Neither hash detects malicious modification or rollback of a complete valid file.
+
+The journal owns its advisory filesystem lock for the catalog owner's lifetime and
+serializes its own filesystem operations. It never waits for transcript writers/readers,
+credential operations or network work. The test-only fault hooks must not be used for
+arbitrary callbacks in production. A stalled filesystem can stall the entire catalog;
+future integration must not wait for it on sign-in or playback. The journal's private
+container, protection, backup-exclusion, bounded-buffer, sync and process-crash limits
+are described in [transcript-retention-journal.md](transcript-retention-journal.md).
+Simulator metadata checks do not prove physical-device protection or power-loss durability.

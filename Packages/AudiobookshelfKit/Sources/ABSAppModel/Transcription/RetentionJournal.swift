@@ -37,7 +37,11 @@ actor RetentionJournal {
     }
 
     struct Token: Equatable, Sendable {
-        fileprivate let generation: UUID
+        let generation: UUID
+
+        fileprivate init(generation: UUID) {
+            self.generation = generation
+        }
     }
 
     struct Ticket: Equatable, Sendable {
@@ -81,12 +85,12 @@ actor RetentionJournal {
         case indeterminate
     }
 
-    private let reservation: Reservation
+    let reservation: Reservation
     private let directory: Int32
     private let lock: Int32
     private let directoryURL: URL
     private let hooks: Hooks
-    private var generation: UUID?
+    private(set) var generation: UUID?
 
     /// The production root is in the app's private container, not the App Group. The alternate
     /// parent is internal solely for isolated tests. Never recreate an existing epoch on failure.
@@ -287,7 +291,13 @@ actor RetentionJournal {
         }
     }
 
-    private func read() throws -> JournalFormat.OpenFile {
+    // Actor-isolated transaction support for the catalog extension. These do not return
+    // Sendable descriptors or invoke callers; the extension must close each verified file.
+    func invalidateGeneration() {
+        generation = nil
+    }
+
+    func read() throws -> JournalFormat.OpenFile {
         let fd = try JournalFiles.openProtected(directory: directory, directoryURL: directoryURL, name: "state")
         do {
             // Settle a previous rename before treating its contents as authority. An error is
@@ -301,7 +311,7 @@ actor RetentionJournal {
         }
     }
 
-    private func replace(
+    func replace(
         _ old: JournalFormat.OpenFile, header: JournalFormat.Header, change: JournalFormat.Entry?
     ) -> Bool {
         do {
