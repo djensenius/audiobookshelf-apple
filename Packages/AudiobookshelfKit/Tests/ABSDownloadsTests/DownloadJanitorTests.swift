@@ -117,6 +117,10 @@ import Testing
         for id in [goneID, recentID] { try fixture.locations.markTransferStart(partID: id) }
         let other = fixture.locations.transfersRoot.appending(path: "notes.txt")
         try Data().write(to: other)
+        // A gone part's staged file is kept for #846, never swept (#835).
+        let staged = fixture.locations.stagedFile(partID: goneID, attemptID: UUID())
+        try FileManager.default.createDirectory(at: fixture.locations.incomingRoot, withIntermediateDirectories: true)
+        try Data("audio-bytes".utf8).write(to: staged)
         try age(fixture)
         try FileManager.default.setAttributes(
             [.modificationDate: Self.now.addingTimeInterval(-60)],
@@ -130,6 +134,7 @@ import Testing
         #expect(fixture.locations.transferStart(partID: goneID) == nil)
         #expect(fixture.locations.transferStart(partID: recentID) != nil)
         #expect(FileManager.default.fileExists(atPath: other.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)))
     }
 
     /// A part that exists, in any state, keeps its marker however old: the engine reads it to

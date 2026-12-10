@@ -49,7 +49,7 @@ import Testing
         // Running it again changes nothing.
         try locations.prepare()
 
-        for directory in [locations.downloadsRoot, locations.resumeDataRoot] {
+        for directory in [locations.downloadsRoot, locations.resumeDataRoot, locations.transfersRoot] {
             // A fresh URL, so no cached values are read.
             let values = try URL(filePath: directory.path(percentEncoded: false))
                 .resourceValues(forKeys: [.isDirectoryKey, .isExcludedFromBackupKey])

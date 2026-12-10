@@ -52,7 +52,7 @@ struct AppDownloads {
     ) -> AppDownloads {
         let locations = DownloadLocations(root: root)
         let store = DownloadStore(modelContainer: dataStack.container)
-        let localItems = LocalItemStore(modelContainer: dataStack.container)
+        let localItems = LocalItemStore(sharingWith: store)
         // One instance for the engine and the controller, so the controller knows when metered
         // access was handed out.
         let networkAccess = DownloadNetworkAccess(defaults: settings.defaults)

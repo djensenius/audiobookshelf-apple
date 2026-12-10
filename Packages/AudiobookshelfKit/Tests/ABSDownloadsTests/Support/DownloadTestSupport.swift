@@ -270,7 +270,7 @@ final class DownloadHarness: Sendable {
             authMethod: .local, serverVersion: "2.26.0")
         connectionID = connection.id
         store = DownloadStore(modelContainer: container)
-        localItems = LocalItemStore(modelContainer: container)
+        localItems = LocalItemStore(sharingWith: store)
         credentials = FakeCredentials(baseURL: URL(string: "https://\(host)/abs")!, customHeaders: customHeaders)
         let (stream, continuation) = AsyncStream.makeStream(of: URLRequest.self)
         requestStream = stream
@@ -326,6 +326,8 @@ final class DownloadHarness: Sendable {
     ///     a previous launch would.
     ///   - listing: awaited before the session lists its tasks.
     func makeEngine(
+        store: DownloadStore? = nil,
+        localItems: LocalItemStore? = nil,
         retryPolicy: RetryPolicy = .default,
         clock: (any Clock<Duration>)? = nil,
         registry: DownloadEngineRegistry? = nil,
@@ -342,7 +344,7 @@ final class DownloadHarness: Sendable {
         startedAttempt: (@Sendable (UUID) async -> Void)? = nil,
         listing: (@Sendable () async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
-        afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)? = nil,
+        beforeHandingOff: (@Sendable (UUID) async -> Void)? = nil,
         launchContinued: (@Sendable (UUID) async -> Void)? = nil,
         beforeSavingRunning: (@Sendable (UUID) async -> Void)? = nil,
         beforeRequeueingInactive: (@Sendable (UUID) async -> Void)? = nil,
@@ -360,7 +362,8 @@ final class DownloadHarness: Sendable {
             factory = { ListingSession(base: stubFactory($0), listing: listing) }
         }
         return DownloadEngine(
-            store: store, localItems: localItems, credentials: credentials, vault: vault,
+            store: store ?? self.store, localItems: localItems ?? self.localItems, credentials: credentials,
+            vault: vault,
             sweepsOrphanedResumeData: sweepsOrphanedResumeData, downloadsAwaitDecision: downloadsAwaitDecision,
             locations: locations,
             retryPolicy: retryPolicy, networkAccess: { NetworkAccess(policy: .always) }, clock: clock ?? self.clock,
@@ -375,7 +378,7 @@ final class DownloadHarness: Sendable {
             adoptionStarted: adoptionStarted, decidingAdoption: decidingAdoption, beginningAttempt: beginningAttempt,
             startedAttempt: startedAttempt,
             beforeClearingResumeFlag: beforeClearingResumeFlag,
-            afterUpsertingLocalItem: afterUpsertingLocalItem, launchContinued: launchContinued,
+            beforeHandingOff: beforeHandingOff, launchContinued: launchContinued,
             beforeSavingRunning: beforeSavingRunning, beforeRequeueingInactive: beforeRequeueingInactive,
             waitingForRunningSave: waitingForRunningSave,
             preflight: preflight)
