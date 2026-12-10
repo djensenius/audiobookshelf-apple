@@ -61,6 +61,21 @@ private func routerInBookLibrary() -> Router {
 
     // MARK: Selecting a tab
 
+    @Test func searchResetPredicateMatchesSelectionPolicy() {
+        let router = routerInBookLibrary()
+        for current in AppTab.allCases {
+            for destination in AppTab.allCases {
+                router.selectedTab = current
+                router[path: .search] = [.item(id: "li_1")]
+                let resets = destination == .search && current != .search
+                #expect(router.selectionResetsSearch(destination) == resets)
+                router.selectFromTabControl(destination)
+                #expect(router.selectedTab == destination)
+                #expect(router[path: .search] == (resets ? [] : [.item(id: "li_1")]))
+            }
+        }
+    }
+
     @Test func tabCommandSelectsItsTabKeepingPathsAndDismissingTheFullPlayer() {
         let router = routerInBookLibrary()
         router[path: .library] = [.item(id: "li_1")]
@@ -79,6 +94,54 @@ private func routerInBookLibrary() -> Router {
         #expect(router[path: .downloads] == [.downloadQueue])
         #expect(router[path: .library] == [.item(id: "li_1")])
         #expect(router.libraryID == "books")
+    }
+
+    @Test func selectingSearchFromAnotherTabClearsOnlySearch() {
+        let router = routerInBookLibrary()
+        router[path: .home] = [.item(id: "li_1")]
+        router[path: .search] = [.item(id: "li_1")]
+        router[path: .library] = [.item(id: "li_2")]
+
+        router.selectFromTabControl(.search)
+        #expect(router.selectedTab == .search)
+        #expect(router[path: .search].isEmpty)
+        #expect(router[path: .home] == [.item(id: "li_1")])
+        #expect(router[path: .library] == [.item(id: "li_2")])
+
+        router[path: .search] = [.item(id: "li_1")]
+        router.selectFromTabControl(.search)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        GoCommand.search.perform(in: router)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        router.selectFromTabControl(.home)
+        #expect(router[path: .home] == [.item(id: "li_1")])
+        #expect(router[path: .search] == [.item(id: "li_1")])
+
+        router.isFullPlayerPresented = true
+        GoCommand.search.perform(in: router)
+        #expect(router.selectedTab == .search)
+        #expect(!router.isFullPlayerPresented)
+        #expect(router[path: .search].isEmpty)
+        #expect(router[path: .home] == [.item(id: "li_1")])
+    }
+
+    @Test func programmaticSelectionAndRestorationKeepSearchDetail() {
+        let router = routerInBookLibrary()
+        router[path: .search] = [.item(id: "li_1")]
+        router.selectedTab = .search
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        let snapshot = router.snapshot
+        router.selectedTab = .home
+        router.snapshot = snapshot
+        #expect(router.selectedTab == .search)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        router.open(DeepLink(.item(id: "li_2", episodeID: nil)))
+        #expect(router.selectedTab == .library)
+        #expect(router[path: .search] == [.item(id: "li_1")])
+        router.open(DeepLink(.search(query: "pride")))
+        #expect(router.selectedTab == .search)
+        #expect(router[path: .search].isEmpty)
+        #expect(router.pendingSearchQuery == "pride")
     }
 
     @Test func libraryCommandKeepsTheCompactSection() {
