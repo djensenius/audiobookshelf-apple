@@ -46,7 +46,15 @@ struct SceneRouterHost: View {
     var body: some View {
         Group {
             if navigation.isRestored {
-                MainTabView(router: navigation.router, player: player)
+                #if DEBUG
+                    if FixtureServer.isEnabled && ProcessInfo.processInfo.arguments.contains("-ABSTabSelectionProbe") {
+                        TabSelectionProbe(router: navigation.router, player: player)
+                    } else {
+                        MainTabView(router: navigation.router, player: player)
+                    }
+                #else
+                    MainTabView(router: navigation.router, player: player)
+                #endif
             } else {
                 LoadingView()
             }

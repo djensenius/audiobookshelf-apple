@@ -64,12 +64,16 @@ The iPad job creates a regular-width iPad simulator (`abs-ui-ipad-<run>-<attempt
 13-inch (M5), also always deleted), builds for testing on its own runner (`mise run test:ui`
 with `ABS_UI_ACTION=build-for-testing`, wrapped in `scripts/with-runner-diagnostics.sh`), then
 runs the same script with `ABS_UI_ACTION=test-without-building` for focused tests:
-`MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the Duo is compact, so it never
-reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes; and
+`FixtureNavigationDiagnosticsTests`, to check the hidden-tab failure diagnostics (#865);
+`MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the compact Duo never
+reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes;
 `PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext` (below), which the Duo
-skips; and `SearchNavigationTests`, to cover search's stack and an author destination
-in regular width as well as on the Duo. The iPad accessibility audits pass but still flake at AX5
-(#705), so they don't run there.
+skips; `SearchNavigationTests`, to cover search's stack and an author destination;
+`SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch`, to check the Search-root
+policy in regular width as well as on the Duo; and
+`SearchTabSelectionTests/testRegularToCompactRepair`, to check Search history when the probe changes
+SwiftUI's size class from regular to compact. The iPad accessibility audits pass but still flake at
+AX5 (#705), so they don't run there.
 On CI `ChapterHighlightTests` runs only on the Duo, in its Chapters sheet: its iPad half, the
 details pane in landscape, hasn't run on CI's runner yet. Separate runners avoid carrying the
 iPhone's simulator state and memory load into the iPad leg, but don't establish the cause of the
@@ -179,6 +183,10 @@ Add `-ABSConnectionState <state>` (`connecting`, `offline`, `serverUnreachable`,
 A fixture launch has no realtime socket, so the indicator is otherwise hidden. Only the indicator
 changes: the network, the connection banner and the replies don't. Only fixture launches read it
 (`FixtureServer.connectionStateArgument`).
+
+Add `-ABSTabSelectionProbe` to show fixture-only controls for programmatic tab selection,
+restoration and deep links. With it, `-ABSTabRegularProbe` lets the controls switch the SwiftUI
+horizontal size class from regular to compact; it does not resize or fold the device.
 
 The replies are the `fixture-*` files in `Audiobookshelf/Fixtures/Resources/`: status, ping,
 login and authorize, `/api/me`, the libraries, the library with its filter data, the

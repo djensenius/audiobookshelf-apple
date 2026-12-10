@@ -274,6 +274,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("-only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchNavigationTests", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testRegularToCompactRepair", step)
         upload = self.step(ipad, "Upload the iPad UI test results")
         self.assertIn("steps.ipad-ui-tests.outcome == 'failure' || steps.ipad-retry-evidence.outcome == 'failure'",
                       upload)
