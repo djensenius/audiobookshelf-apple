@@ -758,7 +758,7 @@ select.select([int(os.environ["COMMAND_CONTROL_FD"])], [], [], 60)
         descendant_command.chmod(0o700)
         signal_command = binaries / "signal-command"
         signal_command.write_text(f"#!{sys.executable}\n" + r'''
-import os, select, signal, subprocess
+import os, select, signal, subprocess, time
 from pathlib import Path
 
 stopped = False
@@ -804,6 +804,13 @@ try:
 except subprocess.TimeoutExpired:
     child.kill()
     child.wait(timeout=5)
+release = os.environ.get("COMMAND_EXIT_RELEASE_FILE")
+if release:
+    deadline = time.monotonic() + 10
+    while not Path(release).exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("command exit was not released")
+        time.sleep(0.01)
 ''')
         signal_command.chmod(0o700)
         sleeper = binaries / "sleep"
@@ -840,6 +847,7 @@ if select.select([int(os.environ["SAMPLER_CONTROL_FD"])], [], [], 60)[0]:
                         DESCENDANT_SIGNAL_FILE=str(self.root / "descendant-signal"),
                         PUBLICATION_HELD_FILE=str(self.root / "publication-held"),
                         PUBLICATION_RELEASE_FILE=str(self.root / "publication-release"),
+                        COMMAND_EXIT_RELEASE_FILE="",
                         SIGNAL_FILE=str(self.root / "signal"))
 
     def test_a_failed_collector_doesnt_replace_the_wrapped_command_status(self):
@@ -947,14 +955,44 @@ exit 0
                         time.sleep(0.01)
 
     def test_leader_only_signal_does_not_pass_descendant_assertion(self):
+        # Hold the command until cleanup starts its second communicate. Killing the
+        # wrapper before that call therefore necessarily orphans the command.
+        command_release = self.root / "command-exit-release"
+        self.env["COMMAND_EXIT_RELEASE_FILE"] = str(command_release)
+        cleanup = self.cleanup_signal_fixture
+        kills = []
+
+        def observe_cleanup(process, release, done_fd):
+            communicate = process.communicate
+            kill = process.kill
+            calls = 0
+
+            def release_on_second_communicate(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    command_release.touch()
+                return communicate(*args, **kwargs)
+
+            def record_kill():
+                kills.append(command_release.exists())
+                kill()
+
+            with mock.patch.object(process, "communicate", side_effect=release_on_second_communicate), \
+                 mock.patch.object(process, "kill", side_effect=record_kill):
+                cleanup(process, release, done_fd)
+
         source = (ROOT / "scripts/with-runner-diagnostics.sh").read_text()
         original = 'kill -s "$signal" -- "-$command_pid"'
         self.assertIn(original, source)
         wrapper = self.root / "leader-only-wrapper"
         wrapper.write_text(source.replace(original, 'kill -s "$signal" -- "$command_pid"', 1))
         wrapper.chmod(0o700)
-        with self.assertRaisesRegex(AssertionError, "descendant did not receive"):
-            self.exercise_signal(signal.SIGTERM, 143, wrapper=wrapper)
+        with mock.patch.object(self, "cleanup_signal_fixture", side_effect=observe_cleanup):
+            with self.assertRaisesRegex(AssertionError, "descendant did not receive"):
+                self.exercise_signal(signal.SIGTERM, 143, wrapper=wrapper)
+        self.assertTrue(command_release.exists())
+        self.assertEqual(kills, [])
         self.assertEqual((self.root / "signal").read_text(), "terminated")
         self.assertFalse((self.root / "descendant-signal").exists())
         for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file):
@@ -991,9 +1029,14 @@ exit 0
                 process.communicate(timeout=2)
             except subprocess.TimeoutExpired:
                 self.stop_fixture_controls()
-                if process.poll() is None:
-                    process.kill()
-                process.communicate(timeout=5)
+                try:
+                    # Let the command reap its child and the wrapper reap the command
+                    # before falling back to killing a stuck wrapper.
+                    process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=5)
             self.stop_fixture_controls()
             if not select.select([done_fd], [], [], 5)[0] or os.read(done_fd, 1) != b"":
                 raise TimeoutError("fixture processes did not close their ownership pipe")
