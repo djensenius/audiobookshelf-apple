@@ -62,15 +62,18 @@ extension RetentionJournal {
             }
             let reservation = RetentionCatalog.reservation(account: account.id, epoch: epoch)
             var retired: UUID?
+            var completed: UUID?
             try JournalFormat.forEach(in: old) { entry in
                 if entry.scope.episode == nil, entry.candidate == epoch, entry.scope.item != account.id {
                     throw OpenError.unavailable
                 }
                 if entry.scope == catalogRetirementScope(epoch) {
                     retired = entry.candidate
+                } else if entry.scope == catalogCompletionScope(epoch) {
+                    completed = entry.candidate
                 }
             }
-            guard retired == nil || retired == account.id else {
+            guard (retired == nil || retired == account.id), (completed == nil || completed == retired) else {
                 invalidateGeneration()
                 return .unavailable
             }
@@ -106,19 +109,12 @@ extension RetentionJournal {
             guard current == previous?.epoch else { return .rejected }
             if let previous {
                 guard previous == RetentionCatalog.reservation(account: account.id, epoch: previous.epoch),
-                    try JournalFormat.find(catalogRetirementScope(previous.epoch), in: old) == account.id
+                    try catalogEpoch(previous.epoch, in: old).retired == account.id
                 else { return .rejected }
             }
             guard epoch != RetentionCatalog.journalReservation.epoch else { return .rejected }
-            var used = false
-            try JournalFormat.forEach(in: old) { entry in
-                if (entry.scope.episode == nil && entry.candidate == epoch)
-                    || (entry.scope.episode == RetentionCatalog.retirementTag && entry.scope.item == epoch)
-                {
-                    used = true
-                }
-            }
-            guard !used else { return .rejected }
+            let proposed = try catalogEpoch(epoch, in: old)
+            guard proposed.owner == nil, proposed.retired == nil else { return .rejected }
             let reservation = RetentionCatalog.reservation(account: account.id, epoch: epoch)
             var header = old.header
             header.revision = UUID()
@@ -145,15 +141,17 @@ extension RetentionJournal {
             guard old.header.generation == token.generation, old.header.state == .active else {
                 return .rejected
             }
-            let scope = catalogRetirementScope(reservation.epoch)
-            if let existing = try JournalFormat.find(scope, in: old) {
+            let epoch = try catalogEpoch(reservation.epoch, in: old)
+            if let existing = epoch.retired {
                 return existing == reservation.account ? .value(()) : .rejected
             }
-            guard try JournalFormat.find(catalogAccountScope(reservation.account), in: old) == reservation.epoch
-            else { return .rejected }
+            guard epoch.owner == reservation.account else { return .rejected }
             var header = old.header
             header.revision = UUID()
-            guard replace(old, header: header, change: .init(scope: scope, candidate: reservation.account))
+            guard
+                replace(
+                    old, header: header,
+                    change: .init(scope: catalogRetirementScope(reservation.epoch), candidate: reservation.account))
             else {
                 return .indeterminate
             }
@@ -174,14 +172,11 @@ extension RetentionJournal {
         do {
             let old = try read()
             defer { close(old.fd) }
-            guard old.header.generation == token.generation, old.header.state == .active,
-                try JournalFormat.find(catalogRetirementScope(reservation.epoch), in: old)
-                    == reservation.account
-            else { return .rejected }
+            guard old.header.generation == token.generation, old.header.state == .active else { return .rejected }
+            let epoch = try catalogEpoch(reservation.epoch, in: old)
+            guard epoch.retired == reservation.account else { return .rejected }
             let scope = catalogCompletionScope(reservation.epoch)
-            if let existing = try JournalFormat.find(scope, in: old) {
-                return existing == reservation.account ? .value(()) : .unavailable
-            }
+            if epoch.completed != nil { return .value(()) }
             var header = old.header
             header.revision = UUID()
             guard replace(old, header: header, change: .init(scope: scope, candidate: reservation.account))
@@ -220,10 +215,16 @@ extension RetentionJournal {
             }
             let more = found.count > limit
             if more { found.removeLast() }
-            let epochs = Set(found.map(\.scope.item))
+            guard !found.contains(where: { $0.scope.item == RetentionCatalog.journalReservation.epoch }) else {
+                throw OpenError.unavailable
+            }
+            let owners = Dictionary(uniqueKeysWithValues: found.map { ($0.scope.item, $0.candidate) })
             var completions: [UUID: UUID] = [:]
             try JournalFormat.forEach(in: old) { entry in
-                if entry.scope.episode == RetentionCatalog.completionTag, epochs.contains(entry.scope.item) {
+                if entry.scope.episode == nil, let owner = owners[entry.candidate], entry.scope.item != owner {
+                    throw OpenError.unavailable
+                }
+                if entry.scope.episode == RetentionCatalog.completionTag, owners[entry.scope.item] != nil {
                     completions[entry.scope.item] = entry.candidate
                 }
             }
@@ -277,12 +278,15 @@ extension RetentionJournal {
             if more { found.removeLast() }
             let epochs = Set(found.map(\.candidate))
             var retirements: [UUID: UUID] = [:]
+            var completions: [UUID: UUID] = [:]
             var seenEpochs: Set<UUID> = []
             try JournalFormat.forEach(in: old) { entry in
                 if entry.scope.episode == nil, epochs.contains(entry.candidate) {
                     guard seenEpochs.insert(entry.candidate).inserted else { throw OpenError.unavailable }
                 } else if entry.scope.episode == RetentionCatalog.retirementTag, epochs.contains(entry.scope.item) {
                     retirements[entry.scope.item] = entry.candidate
+                } else if entry.scope.episode == RetentionCatalog.completionTag, epochs.contains(entry.scope.item) {
+                    completions[entry.scope.item] = entry.candidate
                 }
             }
             var active: [Reservation] = []
@@ -294,7 +298,8 @@ extension RetentionJournal {
                     return .unavailable
                 }
                 let retired = retirements[epoch]
-                guard retired == nil || retired == account else {
+                let completion = completions[epoch]
+                guard (retired == nil || retired == account), (completion == nil || completion == retired) else {
                     invalidateGeneration()
                     return .unavailable
                 }
@@ -324,6 +329,33 @@ extension RetentionJournal {
 
     private func catalogCompletionScope(_ epoch: UUID) -> Scope {
         Scope(item: epoch, episode: RetentionCatalog.completionTag)
+    }
+
+    private struct CatalogEpoch {
+        var owner: UUID?
+        var retired: UUID?
+        var completed: UUID?
+    }
+
+    /// Old retired epochs can have no current pointer after re-entry. Any pointer that remains
+    /// must be unique and agree with the tombstone; completion must agree with that tombstone.
+    private func catalogEpoch(_ epoch: UUID, in file: JournalFormat.OpenFile) throws -> CatalogEpoch {
+        guard epoch != RetentionCatalog.journalReservation.epoch else { throw OpenError.unavailable }
+        var result = CatalogEpoch()
+        try JournalFormat.forEach(in: file) { entry in
+            if entry.scope.episode == nil, entry.candidate == epoch {
+                guard result.owner == nil else { throw OpenError.unavailable }
+                result.owner = entry.scope.item
+            } else if entry.scope == catalogRetirementScope(epoch) {
+                result.retired = entry.candidate
+            } else if entry.scope == catalogCompletionScope(epoch) {
+                result.completed = entry.candidate
+            }
+        }
+        guard result.owner == nil || result.retired == nil || result.owner == result.retired,
+            result.completed == nil || result.completed == result.retired
+        else { throw OpenError.unavailable }
+        return result
     }
 }
 

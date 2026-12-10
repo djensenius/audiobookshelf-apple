@@ -69,11 +69,15 @@ private final class CatalogFault: Sendable {
         UUID(uuidString: String(format: "00000000-0000-0000-0000-%012X", number))!
     }
 
-    // Install generated, correctly checksummed records into the locked test catalog.
-    private func install(_ entries: [JournalFormat.Entry], parent: URL) throws {
-        let state = parent.appendingPathComponent("TranscriptRetention")
+    private func stateURL(_ parent: URL) -> URL {
+        parent.appendingPathComponent("TranscriptRetention")
             .appendingPathComponent(Catalog.journalReservation.epoch.uuidString)
             .appendingPathComponent("state")
+    }
+
+    // Install generated, correctly checksummed records into the locked test catalog.
+    private func install(_ entries: [JournalFormat.Entry], parent: URL) throws {
+        let state = stateURL(parent)
         let original = try Data(contentsOf: state)
         let headerSize = JournalFormat.encode(
             .init(reservation: Catalog.journalReservation, generation: UUID(), revision: UUID(), state: .active)
@@ -227,6 +231,181 @@ private final class CatalogFault: Sendable {
         let last = try #require(second.next)
         #expect(catalogUnavailable(await catalog.active(token: token, after: last, limit: 1)))
         #expect(catalogRejected(await catalog.active(token: token)))
+    }
+
+    @Test(
+        arguments: [
+            "retire", "retireExisting", "retireWrongOwner", "pending", "pendingWrongOwner",
+            "cleanup", "cleanupExisting", "cleanupWrongOwner",
+        ])
+    func retirementWorkRejectsAmbiguousOwners(operation: String) async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let account = identifier(1)
+        let other = identifier(2)
+        let epoch = identifier(1000)
+        let reservation = Catalog.reservation(account: account, epoch: epoch)
+        var entries: [JournalFormat.Entry] = [
+            .init(scope: .init(item: other, episode: nil), candidate: epoch)
+        ]
+        if !operation.hasSuffix("WrongOwner") {
+            entries.append(.init(scope: .init(item: account, episode: nil), candidate: epoch))
+        }
+        if operation != "retire" {
+            entries.append(.init(scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account))
+        }
+        if operation == "cleanupExisting" {
+            entries.append(.init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: account))
+        }
+        try install(entries, parent: parent)
+        let before = try Data(contentsOf: stateURL(parent))
+        switch operation {
+        case "retire", "retireExisting", "retireWrongOwner":
+            #expect(catalogUnavailable(await catalog.retire(reservation, token: token)))
+        case "pending", "pendingWrongOwner":
+            #expect(catalogUnavailable(await catalog.pending(token: token)))
+        default:
+            #expect(catalogUnavailable(await catalog.cleanupCompleted(reservation, token: token)))
+        }
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+        #expect(catalogRejected(await catalog.pending(token: token)))
+    }
+
+    @Test func pendingChecksOwnershipBeyondTheCurrentPage() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let scans = Mutex(0)
+        var hooks = RetentionJournal.Hooks()
+        hooks.scan = { scans.withLock { $0 += 1 } }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        let token = try catalogValue(await catalog.recover())
+        let account = identifier(1)
+        let other = identifier(2)
+        let first = identifier(1000)
+        let second = identifier(1001)
+        try install(
+            [
+                .init(scope: .init(item: account, episode: nil), candidate: second),
+                .init(scope: .init(item: other, episode: nil), candidate: second),
+                .init(scope: .init(item: first, episode: Catalog.retirementTag), candidate: account),
+                .init(scope: .init(item: second, episode: Catalog.retirementTag), candidate: account),
+            ], parent: parent)
+        scans.withLock { $0 = 0 }
+        let page = try catalogValue(await catalog.pending(token: token, limit: 1))
+        #expect(scans.withLock { $0 } <= 4)
+        #expect(page.reservations == [Catalog.reservation(account: account, epoch: first)])
+        let cursor = try #require(page.next)
+        #expect(catalogUnavailable(await catalog.pending(token: token, after: cursor, limit: 1)))
+        #expect(catalogRejected(await catalog.pending(token: token)))
+    }
+
+    @Test func mismatchedCompletionInvalidatesTokenBeforeAnyFurtherMutation() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let account = identifier(1)
+        let epoch = identifier(1000)
+        let reservation = Catalog.reservation(account: account, epoch: epoch)
+        let unrelated = try self.account("mutation")
+        let observed = try catalogValue(await catalog.current(unrelated, token: token))
+        try install(
+            [
+                .init(scope: .init(item: account, episode: nil), candidate: epoch),
+                .init(scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account),
+                .init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: identifier(2)),
+            ], parent: parent)
+        let before = try Data(contentsOf: stateURL(parent))
+        #expect(catalogUnavailable(await catalog.cleanupCompleted(reservation, token: token)))
+        #expect(catalogRejected(await catalog.activate(unrelated, replacing: nil, observed: observed)))
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+    }
+
+    @Test func orphanCompletionCannotBeTurnedIntoRetirement() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let account = identifier(1)
+        let epoch = identifier(1000)
+        try install(
+            [
+                .init(scope: .init(item: account, episode: nil), candidate: epoch),
+                .init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: account),
+            ], parent: parent)
+        let before = try Data(contentsOf: stateURL(parent))
+        #expect(
+            catalogUnavailable(await catalog.retire(Catalog.reservation(account: account, epoch: epoch), token: token)))
+        #expect(catalogRejected(await catalog.pending(token: token)))
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+    }
+
+    @Test func replacementRejectsAnAmbiguouslyOwnedPreviousEpoch() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let account = try account("replace")
+        let other = identifier(2)
+        let epoch = identifier(1000)
+        let previous = Catalog.reservation(account: account.id, epoch: epoch)
+        let entries: [JournalFormat.Entry] = [
+            .init(scope: .init(item: account.id, episode: nil), candidate: epoch),
+            .init(scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account.id),
+        ]
+        try install(entries, parent: parent)
+        let observed = try catalogValue(await catalog.current(account, token: token))
+        // Preserve the revision to exercise a stale observation against synthetic corruption.
+        try install(entries + [.init(scope: .init(item: other, episode: nil), candidate: epoch)], parent: parent)
+        let before = try Data(contentsOf: stateURL(parent))
+        #expect(catalogUnavailable(await catalog.activate(account, replacing: previous, observed: observed)))
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+        #expect(catalogRejected(await catalog.current(account, token: token)))
+    }
+
+    @Test func activationDoesNotReuseAnOrphanCompletionEpoch() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let journal = try RetentionJournal(reservation: Catalog.journalReservation, create: true, parent: parent)
+        let (token, _) = try catalogValue(await journal.recover())
+        _ = try catalogValue(await journal.admit(token))
+        let account = try account("new")
+        let observed = try catalogValue(await journal.catalogCurrent(account, token: token))
+        let epoch = identifier(1000)
+        try install(
+            [.init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: account.id)], parent: parent)
+        let before = try Data(contentsOf: stateURL(parent))
+        #expect(
+            catalogUnavailable(await journal.catalogActivate(account, replacing: nil, epoch: epoch, observed: observed))
+        )
+        #expect(catalogRejected(await journal.catalogCurrent(account, token: token)))
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+    }
+
+    @Test(arguments: ["currentOrphan", "activeOrphan", "currentMismatch", "activeMismatch"])
+    func discoveryRejectsInconsistentCompletion(operation: String) async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let account = try account("completion")
+        let epoch = identifier(1000)
+        var entries: [JournalFormat.Entry] = [
+            .init(scope: .init(item: account.id, episode: nil), candidate: epoch),
+            .init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: identifier(2)),
+        ]
+        if operation.hasSuffix("Mismatch") {
+            entries.append(.init(scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account.id))
+        }
+        try install(entries, parent: parent)
+        if operation.hasPrefix("current") {
+            #expect(catalogUnavailable(await catalog.current(account, token: token)))
+        } else {
+            #expect(catalogUnavailable(await catalog.active(token: token)))
+        }
+        #expect(catalogRejected(await catalog.pending(token: token)))
     }
 
     @Test(arguments: ["completion", "retirement", "duplicateEpoch", "reservedEpoch", "pendingTag", "activeTag"])
