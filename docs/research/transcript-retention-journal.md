@@ -71,8 +71,8 @@ any write, sync, or rename is indeterminate and does not authorize exposure; the
 successful recovery settles the visible state before advancing its generation.
 Tests kill a generated-data child process at several write boundaries and reopen the
 real files. CI's `mise run test:kit` (also part of `mise run test`) runs all 12
-process-crash checks via its `test:kit:retention-crash` dependency before the normal
-package suite. This demonstrates process-death recovery, not physical power-loss
+process-crash checks and 12 catalog process-crash checks via its `test:kit:retention-crash`
+dependency before the normal package suite. This demonstrates process-death recovery, not physical power-loss
 durability. The directory sync and the device/filesystem's behavior are platform
 dependent; neither a successful syscall nor a simulator run proves a drive honored
 power-loss ordering. If a valid older file reappears after a hardware rollback, this

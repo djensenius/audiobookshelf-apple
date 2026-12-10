@@ -7,8 +7,9 @@ to the accepted credential operation, deny delivery immediately on retirement/re
 coordinate actual readers and writers, retire the separate epoch journal, and retry
 cleanup independently of sign-in and playback.
 
-The account key is the first 128 bits of SHA-256 over a length-delimited normalized
-`ServerAddress.description` and server user ID, matching the existing `ServerLogin`
+The account key is the first 128 bits of SHA-256 over a length-delimited
+`ServerAddress.description` and server user ID, each in Unicode canonical precomposition,
+matching Swift `String` canonical-equivalence semantics in the existing `ServerLogin`
 natural key even after a connection row is removed. Changing server addresses changes the
 key, as it does for existing connections. This is a collision-resistant pseudonym, not
 encryption or authentication; a guessable server/user pair may be guessed from its hash.
@@ -30,6 +31,22 @@ revision; mutation requires restarting enumeration. An active pointer does not p
 the separate epoch journal or any candidate exists; later integration must establish that
 authority independently before exposing data.
 
+Active-pointer pages permit bounded discovery of possible orphaned work after a connection
+row disappears. They exclude pointers with retirement markers; pending-retirement pages
+are separate. Either enumeration can return an empty page with a continuation. A mutation
+invalidates its cursor, so restart and revalidate each result rather than combining scans
+as an atomic snapshot. Enumeration cannot find an epoch never recorded in the catalog or
+repair lost catalog authority. In particular, `.empty` is not positive credential
+authority, and a missing or unreadable credential is not proof of logout or safe deletion.
+Future integration needs a durable accepted-credential-to-epoch relationship and an
+explicit recoverable retirement intent before credential removal, plus reconciliation
+against positive authority; until then discovered active pointers are not deletion work.
+
+Catalog retirement also does not retire the separate epoch journal: its earlier tokens
+and tickets can remain valid. Future integration must immediately fence admission,
+selection and delivery, retire that journal and revoke or drain readers before cleanup.
+This primitive alone cannot establish that ordering or make an interrupted logout safe.
+
 The catalog must only be created when the caller can positively establish it is new.
 Missing, locked, corrupt or busy authority is not an empty catalog. Reconstruction and
 ambiguous writes require recovery. A returned snapshot is not a reader lease: callers
@@ -45,3 +62,6 @@ future integration must not wait for it on sign-in or playback. The journal's pr
 container, protection, backup-exclusion, bounded-buffer, sync and process-crash limits
 are described in [transcript-retention-journal.md](transcript-retention-journal.md).
 Simulator metadata checks do not prove physical-device protection or power-loss durability.
+CI's `test:kit:retention-crash` also kills generated-data catalog children at four
+transaction points for activation, retirement and cleanup completion and reopens them.
+These are process-death controls, not physical-device or power-loss tests.

@@ -95,6 +95,7 @@ private final class CatalogFault: Sendable {
         #expect(catalogRejected(await journal.catalogRetire(reservation, token: token)))
         #expect(catalogRejected(await journal.catalogCleanupCompleted(reservation, token: token)))
         #expect(catalogRejected(await journal.catalogPending(token: token, after: nil, limit: 1)))
+        #expect(catalogRejected(await journal.catalogActive(token: token, after: nil, limit: 1)))
         _ = try catalogValue(await journal.retire(token, expected: .active(revision)))
     }
 
@@ -105,6 +106,31 @@ private final class CatalogFault: Sendable {
         let differentServer = Catalog.Account(
             address: try #require(ServerAddress("https://other.invalid/abs")), userID: "u")
         #expect(a != differentServer)
+    }
+
+    @Test func canonicallyEquivalentUserIDsShareRetirementWithoutMergingDistinctKeys() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let composed = try account("caf\u{00E9}")
+        let decomposed = try account("cafe\u{0301}")
+        #expect("caf\u{00E9}" == "cafe\u{0301}")
+        #expect(composed == decomposed)
+        #expect(composed != (try account("caf\u{00C9}")))
+        #expect(composed != (try account("cafe")))
+        #expect((try account("\u{FB01}")) != (try account("fi")))
+        #expect((try account("\u{AC00}")) == (try account("\u{1100}\u{1161}")))
+        let composedAddress = try #require(ServerAddress("https://example.invalid/\u{00E9}"))
+        let decomposedAddress = try #require(ServerAddress("https://example.invalid/e\u{0301}"))
+        #expect(composedAddress.description != decomposedAddress.description)
+        #expect(
+            Catalog.Account(address: composedAddress, userID: "u")
+                != Catalog.Account(address: decomposedAddress, userID: "u"))
+        let first = try catalogValue(await attempt(catalog, composed, replacing: nil, token: token))
+        #expect(try catalogValue(await catalog.current(decomposed, token: token)).state == .active(first))
+        _ = try catalogValue(await catalog.retire(first, token: token))
+        #expect(try catalogValue(await catalog.current(decomposed, token: token)).state == .retired(first))
     }
 
     @Test func retirementReentryAndIndependentAccountsPersist() async throws {
@@ -244,6 +270,42 @@ private final class CatalogFault: Sendable {
             catalogRejected(
                 await catalog.cleanupCompleted(
                     .init(account: first.account, epoch: first.epoch, nonce: UUID()), token: token)))
+    }
+
+    @Test func activeDiscoveryIsBoundedFencedAndExcludesRetiredAccounts() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        var catalog: Catalog? = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await #require(catalog).recover())
+        let a = try account("a")
+        let b = try account("b")
+        let c = try account("c")
+        #expect(try catalogRejected(await #require(catalog).active(token: token, limit: 0)))
+        let first = try catalogValue(await attempt(#require(catalog), a, replacing: nil, token: token))
+        let second = try catalogValue(await attempt(#require(catalog), b, replacing: nil, token: token))
+        let third = try catalogValue(await attempt(#require(catalog), c, replacing: nil, token: token))
+        _ = try catalogValue(await #require(catalog).retire(second, token: token))
+        var cursor: Catalog.ActiveCursor?
+        var discovered: [Catalog.Reservation] = []
+        repeat {
+            let page = try catalogValue(await #require(catalog).active(token: token, after: cursor, limit: 1))
+            discovered.append(contentsOf: page.reservations)
+            cursor = page.next
+        } while cursor != nil
+        #expect(Set(discovered.map(\.epoch)) == Set([first.epoch, third.epoch]))
+        let page = try catalogValue(await #require(catalog).active(token: token, limit: 1))
+        let stale = try #require(page.next)
+        _ = try catalogValue(await #require(catalog).retire(first, token: token))
+        #expect(try catalogRejected(await #require(catalog).active(token: token, after: stale, limit: 1)))
+        catalog = nil
+        catalog = try Catalog(create: false, parent: parent)
+        let recovered = try catalogValue(await #require(catalog).recover())
+        #expect(try catalogRejected(await #require(catalog).active(token: token)))
+        #expect(try catalogRejected(await #require(catalog).active(token: recovered, after: stale, limit: 1)))
+        let pageAfterReopen = try catalogValue(await #require(catalog).active(token: recovered))
+        #expect(pageAfterReopen.reservations == [third])
+        let pending = try catalogValue(await #require(catalog).pending(token: recovered))
+        #expect(Set(pending.reservations.map(\.epoch)) == Set([first.epoch, second.epoch]))
     }
 
     @Test func missingBusyAndCorruptAuthorityFailClosed() async throws {

@@ -1,9 +1,10 @@
+import ABSCore
 import Darwin
 import Foundation
 import Synchronization
 
-/// Standalone generated-data process-death check. Compile with the two journal source files;
-/// the child exits inside the real write path, and the parent reopens through a new executor.
+/// Standalone generated-data process-death checks; each child exits inside the real write path,
+/// and its parent reopens through a new executor.
 @main
 struct RetentionJournalCrashCheck {
     private struct Failure: Error {
@@ -16,13 +17,21 @@ struct RetentionJournalCrashCheck {
     }
 
     static func main() async throws {
-        if CommandLine.arguments.count > 1 {
+        if CommandLine.arguments.dropFirst().first == "catalog" {
+            try await catalogChild()
+        } else if CommandLine.arguments.count > 1 {
             try await child()
         } else {
             for operation in ["reserve", "select", "retire"] {
                 for point in ["written", "fileSynced", "renamed", "directorySynced"] {
                     try await check(operation: operation, point: point)
                     print("PASS process crash \(operation) \(point)")
+                }
+            }
+            for operation in ["activate", "retire", "cleanup"] {
+                for point in ["written", "fileSynced", "renamed", "directorySynced"] {
+                    try await checkCatalog(operation: operation, point: point)
+                    print("PASS catalog process crash \(operation) \(point)")
                 }
             }
         }
@@ -80,6 +89,118 @@ struct RetentionJournalCrashCheck {
                 throw Failure(message: "pre-crash ticket remained valid")
             }
         }
+        try await verifyJournal(
+            journal, operation: operation, afterRename: afterRename, authority: authority, token: token,
+            scope: scope, old: old, replacement: replacement, parent: parent, reservation: reservation)
+    }
+
+    private static func generatedAccount(_ userID: String) throws -> RetentionCatalog.Account {
+        guard let address = ServerAddress("https://catalog-crash.invalid/generated") else {
+            throw Failure(message: "invalid generated address")
+        }
+        return RetentionCatalog.Account(address: address, userID: userID)
+    }
+
+    private static func prepareCatalog(
+        parent: URL, account: RetentionCatalog.Account, operation: String
+    ) async throws -> RetentionJournal.Reservation {
+        let catalog = try RetentionCatalog(create: true, parent: parent)
+        let token = try value(await catalog.recover())
+        let initial = try value(await catalog.current(account, token: token))
+        let reservation = try value(await catalog.activate(account, replacing: nil, observed: initial))
+        if operation != "retire" {
+            _ = try value(await catalog.retire(reservation, token: token))
+        }
+        // No epoch files, readers or writers exist in this generated cleanup fixture.
+        return reservation
+    }
+
+    private static func checkCatalog(operation: String, point: String) async throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("retention-catalog-crash-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let user = UUID().uuidString
+        let account = try generatedAccount(user)
+        let previous = try await prepareCatalog(parent: parent, account: account, operation: operation)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        process.arguments = [
+            "catalog", operation, point, parent.path, user, previous.account.uuidString,
+            previous.epoch.uuidString, previous.nonce.uuidString,
+        ]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationReason == .exit, process.terminationStatus == 79 else {
+            throw Failure(message: "catalog child did not exit at \(operation) \(point)")
+        }
+        let catalog = try RetentionCatalog(create: false, parent: parent)
+        let token = try value(await catalog.recover())
+        let state = try value(await catalog.current(account, token: token)).state
+        let pending = try value(await catalog.pending(token: token)).reservations
+        let active = try value(await catalog.active(token: token)).reservations
+        let afterRename = point == "renamed" || point == "directorySynced"
+        switch operation {
+        case "activate":
+            guard pending == [previous] else { throw Failure(message: "activation lost retirement work") }
+            if afterRename {
+                guard case .active(let next) = state, next.account == previous.account, next != previous,
+                    active == [next]
+                else {
+                    throw Failure(message: "replacement missing after rename")
+                }
+            } else if state != .retired(previous) || !active.isEmpty {
+                throw Failure(message: "uncommitted replacement became active")
+            }
+        case "retire":
+            guard state == (afterRename ? .retired(previous) : .active(previous)),
+                pending == (afterRename ? [previous] : []), active == (afterRename ? [] : [previous])
+            else { throw Failure(message: "incorrect recovered retirement") }
+        case "cleanup":
+            guard state == .retired(previous), pending == (afterRename ? [] : [previous]), active.isEmpty else {
+                throw Failure(message: "incorrect recovered cleanup completion")
+            }
+        default:
+            throw Failure(message: "invalid catalog operation")
+        }
+        let directory = parent.appendingPathComponent("TranscriptRetention")
+            .appendingPathComponent(RetentionCatalog.journalReservation.epoch.uuidString)
+        guard
+            try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                .allSatisfy({ !$0.hasPrefix(".pending-") })
+        else { throw Failure(message: "catalog abandoned staging was not removed") }
+    }
+
+    private static func catalogChild() async throws {
+        let args = CommandLine.arguments
+        guard args.count == 9, let accountID = UUID(uuidString: args[6]),
+            let epoch = UUID(uuidString: args[7]), let nonce = UUID(uuidString: args[8])
+        else { throw Failure(message: "invalid generated catalog arguments") }
+        let previous = RetentionJournal.Reservation(account: accountID, epoch: epoch, nonce: nonce)
+        let account = try generatedAccount(args[5])
+        let armed = Mutex(false)
+        let hooks = RetentionJournal.Hooks { point, _ in
+            if armed.withLock({ $0 }), String(describing: point) == args[3] { _exit(79) }
+        }
+        let catalog = try RetentionCatalog(create: false, parent: URL(fileURLWithPath: args[4]), hooks: hooks)
+        let token = try value(await catalog.recover())
+        let observed = try value(await catalog.current(account, token: token))
+        armed.withLock { $0 = true }
+        switch args[2] {
+        case "activate": _ = await catalog.activate(account, replacing: previous, observed: observed)
+        case "retire": _ = await catalog.retire(previous, token: token)
+        case "cleanup": _ = await catalog.cleanupCompleted(previous, token: token)
+        default: throw Failure(message: "invalid generated catalog operation")
+        }
+        throw Failure(message: "catalog fault point was not reached")
+    }
+
+    private static func verifyJournal(
+        _ journal: RetentionJournal, operation: String, afterRename: Bool, authority: RetentionJournal.Authority,
+        token: RetentionJournal.Token, scope: RetentionJournal.Scope, old: UUID, replacement: UUID, parent: URL,
+        reservation: RetentionJournal.Reservation
+    ) async throws {
         if operation == "reserve" {
             guard authority == .reserved else { throw Failure(message: "reservation missing") }
         } else if operation == "retire", afterRename {

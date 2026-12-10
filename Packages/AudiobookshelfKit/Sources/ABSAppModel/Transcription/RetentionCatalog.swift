@@ -18,11 +18,11 @@ struct RetentionCatalog: Sendable {
         /// Matches the existing server-login natural key, not a connection-row UUID.
         init(address: ServerAddress, userID: String) {
             var hash = SHA256()
-            let addressBytes = Data(address.description.utf8)
+            let addressBytes = Data(address.description.precomposedStringWithCanonicalMapping.utf8)
             var length = UInt64(addressBytes.count).bigEndian
             withUnsafeBytes(of: &length) { hash.update(bufferPointer: $0) }
             hash.update(data: addressBytes)
-            hash.update(data: Data(userID.utf8))
+            hash.update(data: Data(userID.precomposedStringWithCanonicalMapping.utf8))
             id = Self.uuid(Array(hash.finalize().prefix(16)))
         }
 
@@ -236,6 +236,59 @@ extension RetentionJournal {
         }
     }
 
+    func catalogActive(token: Token, after cursor: RetentionCatalog.ActiveCursor?, limit: Int)
+        -> Result<RetentionCatalog.ActivePage>
+    {
+        guard reservation == RetentionCatalog.journalReservation, generation == token.generation,
+            (1...128).contains(limit), cursor == nil || cursor?.token == token
+        else { return .rejected }
+        do {
+            let old = try read()
+            defer { close(old.fd) }
+            guard old.header.generation == token.generation, old.header.state == .active,
+                let revision = old.header.revision, cursor == nil || cursor?.revision == revision
+            else { return .rejected }
+            var found: [JournalFormat.Entry] = []
+            try JournalFormat.forEach(in: old) { entry in
+                guard
+                    entry.scope.episode == nil || entry.scope.episode == RetentionCatalog.retirementTag
+                        || entry.scope.episode == RetentionCatalog.completionTag
+                else { throw OpenError.unavailable }
+                guard entry.scope.episode == nil else { return }
+                if let cursor, !JournalFormat.less(catalogAccountScope(cursor.after), entry.scope) { return }
+                if found.count <= limit { found.append(entry) }
+            }
+            let more = found.count > limit
+            if more { found.removeLast() }
+            var active: [Reservation] = []
+            for entry in found {
+                let account = entry.scope.item
+                let epoch = entry.candidate
+                guard epoch != RetentionCatalog.journalReservation.epoch else {
+                    invalidateGeneration()
+                    return .unavailable
+                }
+                let retired = try JournalFormat.find(catalogRetirementScope(epoch), in: old)
+                guard retired == nil || retired == account else {
+                    invalidateGeneration()
+                    return .unavailable
+                }
+                if retired == nil {
+                    active.append(RetentionCatalog.reservation(account: account, epoch: epoch))
+                }
+            }
+            let next =
+                more
+                ? found.last.map {
+                    RetentionCatalog.ActiveCursor(token: token, revision: revision, after: $0.scope.item)
+                } : nil
+            return .value(.init(reservations: active, next: next))
+        } catch {
+            invalidateGeneration()
+            return .unavailable
+        }
+    }
+
     private func catalogAccountScope(_ account: UUID) -> Scope {
         Scope(item: account, episode: nil)
     }
@@ -259,6 +312,17 @@ extension RetentionCatalog {
     struct Page: Sendable {
         let reservations: [Reservation]
         let next: Cursor?
+    }
+
+    struct ActiveCursor: Sendable {
+        fileprivate let token: Token
+        fileprivate let revision: UUID
+        fileprivate let after: UUID
+    }
+
+    struct ActivePage: Sendable {
+        let reservations: [Reservation]
+        let next: ActiveCursor?
     }
 
     enum AccountState: Equatable, Sendable {
@@ -343,6 +407,11 @@ extension RetentionCatalog {
     /// Pages are generation- and revision-bound; a concurrent mutation requires restarting.
     func pending(token: Token, after: Cursor? = nil, limit: Int = 32) async -> Result<Page> {
         await journal.catalogPending(token: token, after: after, limit: limit)
+    }
+
+    /// Discovery only, not evidence that a credential is present or an orphan is safe to retire.
+    func active(token: Token, after: ActiveCursor? = nil, limit: Int = 32) async -> Result<ActivePage> {
+        await journal.catalogActive(token: token, after: after, limit: limit)
     }
 
     static func reservation(account: UUID, epoch: UUID) -> Reservation {
