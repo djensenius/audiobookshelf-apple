@@ -380,7 +380,7 @@ import Testing
         // Holds the event loop on the first record's finalisation until the second transfer has
         // finished, so its completion is still waiting when the app goes to the background.
         let engine = harness.makeEngine(
-            afterUpsertingLocalItem: { recordID in
+            beforeHandingOff: { recordID in
                 guard recordID == record.id, let engine = current.withLock({ $0 }) else { return }
                 gate.open()
                 await harness.waitForCompletions(2)

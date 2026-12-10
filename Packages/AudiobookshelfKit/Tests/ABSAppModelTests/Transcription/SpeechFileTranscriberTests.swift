@@ -961,4 +961,229 @@ import Testing
         #expect(await fake.finishExited)
         #expect(await fake.afterStartCancels >= 1)
     }
+
+    actor CoarseSession: SpeechFileSession {
+        let events: [TranscriptEvent]
+        let pulls = TimedTranscriptValidatorTests.Pulls()
+        let failFinish: Bool
+        let failStream: Bool
+        private(set) var cancelled = false
+
+        init(_ events: [TranscriptEvent], failFinish: Bool = false, failStream: Bool = false) {
+            self.events = events
+            self.failFinish = failFinish
+            self.failStream = failStream
+        }
+
+        func start() async throws {}
+        func finish() async throws { if failFinish { throw Failure.finish } }
+        func cancel() async { cancelled = true }
+        func collect(limits: TranscriptValidationLimits) async throws -> [TimedTranscriptRun] {
+            try await TimedTranscriptValidator.collect(
+                TimedTranscriptValidatorTests.FakeEvents(events: events), limits: limits)
+        }
+        func stream(
+            limits: TranscriptValidationLimits, maxRunBytes: Int,
+            sink: @escaping @Sendable (TimedTranscriptRun) async throws -> Void
+        ) async throws {
+            try await TimedTranscriptValidator.stream(
+                TimedTranscriptValidatorTests.TrackedEvents(events: events, pulls: pulls),
+                limits: limits, maxRunBytes: maxRunBytes, sink: sink)
+            if failStream { throw Failure.collector }
+        }
+    }
+
+    @Test func coarseGroupsPreserveBytesChainsAdjacencyGapsAndTrackBounds() async throws {
+        let limits = TranscriptValidationLimits(duration: 10, results: 3, events: 30, runs: 20, utf8Bytes: 100)
+        let events: [TranscriptEvent] = [
+            .result(isFinal: true), .run(text: "e", start: 0, end: 2),
+            .run(text: "\u{301}", start: 1, end: 3),
+            .result(isFinal: true), .run(text: "😀 ", start: 2.5, end: 4),
+            .run(text: "a", start: 4, end: 5), .run(text: " b", start: 6, end: 10), .completed,
+        ]
+        let received = ReceivedRuns()
+        try await SpeechSessionRunner.streamCoarse(CoarseSession(events), limits: limits, maxGroupBytes: 10) {
+            await received.add($0)
+        }
+        let runs = await received.runs
+        #expect(runs.map(\.start) == [0, 4, 6])
+        #expect(runs.map(\.end) == [4, 5, 10])
+        #expect(Array(runs.flatMap { $0.text.utf8 }) == Array("e\u{301}😀 a b".utf8))
+
+        // A new call is a new track: time may restart at zero and must not merge with the last.
+        let track = CoarseSession([.result(isFinal: true), .run(text: "z", start: 0, end: 1), .completed])
+        try await SpeechSessionRunner.streamCoarse(track, limits: limits, maxGroupBytes: 10) {
+            await received.add($0)
+        }
+        #expect(await received.runs.last == TimedTranscriptRun(text: "z", start: 0, end: 1))
+    }
+
+    @Test func coarseGroupCapDoesNotBecomeTotalQuota() async throws {
+        let limits = TranscriptValidationLimits(duration: 100, results: 2, events: 200, runs: 100, utf8Bytes: 200)
+        var chain: [TranscriptEvent] = [.result(isFinal: true)]
+        for i in 0..<20 {
+            chain.append(.run(text: "é", start: Double(i) / 2, end: Double(i) / 2 + 1))
+        }
+        chain.append(.completed)
+        let received = ReceivedRuns()
+        await #expect(throws: SpeechCoarseGroupError.groupLimitExceeded) {
+            try await SpeechSessionRunner.streamCoarse(CoarseSession(chain), limits: limits, maxGroupBytes: 10) {
+                await received.add($0)
+            }
+        }
+        #expect(await received.runs.isEmpty)
+        var separate: [TranscriptEvent] = [.result(isFinal: true)]
+        for i in 0..<20 {
+            separate.append(.run(text: "é", start: Double(i), end: Double(i + 1)))
+        }
+        separate.append(.completed)
+        try await SpeechSessionRunner.streamCoarse(CoarseSession(separate), limits: limits, maxGroupBytes: 2) {
+            await received.add($0)
+        }
+        #expect(await received.runs.count == 20)
+        await #expect(throws: TranscriptValidationError.limitExceeded) {
+            try await SpeechSessionRunner.streamCoarse(
+                CoarseSession([.result(isFinal: true), .run(text: "😀", start: 0, end: 1), .completed]),
+                limits: limits, maxGroupBytes: 3
+            ) { _ in }
+        }
+    }
+
+    @Test func coarseRejectsInvalidOrderAndTimesAndNeverCompletesOnFailure() async {
+        let badRuns: [[TranscriptEvent]] = [
+            [.run(text: "b", start: 0, end: 1)],
+            [.run(text: "b", start: 0.5, end: 1.5)],
+            [.run(text: "b", start: 2, end: 5)],
+            [.run(text: "b", start: .nan, end: 3)],
+        ]
+        for tail in badRuns {
+            let fake = CoarseSession([.result(isFinal: true), .run(text: "a", start: 1, end: 2)] + tail + [.completed])
+            await #expect(throws: TranscriptValidationError.invalidTimestamp) {
+                try await SpeechSessionRunner.streamCoarse(fake, limits: validation, maxGroupBytes: 4) { _ in }
+            }
+        }
+        let fake = CoarseSession(
+            [.result(isFinal: true), .run(text: "a", start: 0, end: 1), .completed], failFinish: true)
+        let received = ReceivedRuns()
+        await #expect(throws: Failure.finish) {
+            try await SpeechSessionRunner.streamCoarse(fake, limits: validation, maxGroupBytes: 4) {
+                await received.add($0)
+            }
+        }
+        #expect(await received.runs.isEmpty)
+        let interrupted = CoarseSession(
+            [
+                .result(isFinal: true), .run(text: "a", start: 0, end: 1),
+                .run(text: "b", start: 1, end: 2), .completed,
+            ], failStream: true)
+        await #expect(throws: Failure.collector) {
+            try await SpeechSessionRunner.streamCoarse(interrupted, limits: validation, maxGroupBytes: 4) {
+                await received.add($0)
+            }
+        }
+        // Only provisional output escaped; no successful return permits its publication.
+        #expect(await received.runs == [TimedTranscriptRun(text: "a", start: 0, end: 1)])
+    }
+
+    @Test func coarseBackpressureSinkFailureAndCancellation() async throws {
+        let events: [TranscriptEvent] = [
+            .result(isFinal: true), .run(text: "a", start: 0, end: 1),
+            .run(text: "b", start: 1, end: 2), .run(text: "c", start: 2, end: 3), .completed,
+        ]
+        let fake = CoarseSession(events)
+        let entered = Gate()
+        let release = Gate()
+        let task = Task {
+            try await SpeechSessionRunner.streamCoarse(fake, limits: validation, maxGroupBytes: 4) { _ in
+                await entered.open()
+                await release.wait()
+            }
+        }
+        #expect(await waitUntil { await entered.opened() })
+        #expect(await fake.pulls.count == 3)
+        await release.open()
+        try await task.value
+
+        let failing = CoarseSession(events)
+        await #expect(throws: Failure.collector) {
+            try await SpeechSessionRunner.streamCoarse(failing, limits: validation, maxGroupBytes: 4) { _ in
+                throw Failure.collector
+            }
+        }
+        #expect(await failing.cancelled)
+        let cancelling = CoarseSession(events)
+        let blocked = Gate()
+        let cancelled = Task {
+            try await SpeechSessionRunner.streamCoarse(cancelling, limits: validation, maxGroupBytes: 4) { _ in
+                await blocked.open()
+                try await Task.sleep(for: .seconds(30))
+            }
+        }
+        #expect(await waitUntil { await blocked.opened() })
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(await cancelling.cancelled)
+    }
+
+    @Test func finalCoarseSinkCancellationWinsOverSinkError() async {
+        let fake = CoarseSession([.result(isFinal: true), .run(text: "a", start: 0, end: 1), .completed])
+        let entered = Gate()
+        let release = Gate()
+        let task = Task {
+            try await SpeechSessionRunner.streamCoarse(fake, limits: validation, maxGroupBytes: 4) { _ in
+                await entered.open()
+                await release.wait()
+                throw Failure.collector
+            }
+        }
+        #expect(await waitUntil { await entered.opened() })
+        task.cancel()
+        await release.open()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let failing = CoarseSession([.result(isFinal: true), .run(text: "a", start: 0, end: 1), .completed])
+        await #expect(throws: Failure.collector) {
+            try await SpeechSessionRunner.streamCoarse(failing, limits: validation, maxGroupBytes: 4) { _ in
+                throw Failure.collector
+            }
+        }
+    }
+
+    @Test func finalCoarseSinkReturningAfterCancellationStillThrows() async {
+        let fake = CoarseSession([.result(isFinal: true), .run(text: "a", start: 0, end: 1), .completed])
+        let entered = Gate()
+        let release = Gate()
+        let returned = Gate()
+        let task = Task {
+            try await SpeechSessionRunner.streamCoarse(fake, limits: validation, maxGroupBytes: 4) { _ in
+                await entered.open()
+                await release.wait()
+                await returned.open()
+            }
+        }
+        #expect(await waitUntil { await entered.opened() })
+        task.cancel()
+        await release.open()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await returned.opened())
+    }
+
+    @Test func coarseMergeReachingCapExactlySucceedsAndOneMoreByteFails() async throws {
+        let limits = TranscriptValidationLimits(duration: 4, results: 3, events: 10, runs: 3, utf8Bytes: 20)
+        let received = ReceivedRuns()
+        let exact = CoarseSession([
+            .result(isFinal: true), .run(text: "ab", start: 0, end: 2), .run(text: "cd", start: 1, end: 3), .completed,
+        ])
+        try await SpeechSessionRunner.streamCoarse(exact, limits: limits, maxGroupBytes: 4) { await received.add($0) }
+        #expect(await received.runs == [TimedTranscriptRun(text: "abcd", start: 0, end: 3)])
+
+        let over = CoarseSession([
+            .result(isFinal: true), .run(text: "ab", start: 0, end: 2), .run(text: "cde", start: 1, end: 3), .completed,
+        ])
+        await #expect(throws: SpeechCoarseGroupError.groupLimitExceeded) {
+            try await SpeechSessionRunner.streamCoarse(over, limits: limits, maxGroupBytes: 4) {
+                await received.add($0)
+            }
+        }
+        #expect(await received.runs.count == 1)
+    }
 }

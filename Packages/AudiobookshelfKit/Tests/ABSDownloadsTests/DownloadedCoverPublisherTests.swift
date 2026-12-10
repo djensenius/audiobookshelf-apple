@@ -224,7 +224,8 @@ import Testing
                     DownloadPartDTO(
                         id: partID, kind: .cover, serverPath: DownloadRequests.coverPath(itemID: "li_1", updatedAt: 0),
                         filename: "cover.jpg", mimeType: "image/jpeg", expectedBytes: 0, bytesWritten: 0,
-                        destinationRelativePath: "li_1/cover.jpg", state: .queued)
+                        destinationRelativePath: "li_1/cover.jpg", state: .queued,
+                        attemptID: DownloadHarness.survivingAttempt)
                 ]))
         let base = harness.base
         let engine = harness.makeEngine(
@@ -233,7 +234,7 @@ import Testing
             prepare: { stub in
                 if restored {
                     let url = URL(string: base + DownloadRequests.coverPath(itemID: "li_1", updatedAt: 0))!
-                    stub.leaveTask(URLRequest(url: url), description: partID.uuidString)
+                    stub.leaveTask(URLRequest(url: url), description: DownloadHarness.survivorDescription(partID))
                 }
             })
         if restored {

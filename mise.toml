@@ -108,8 +108,29 @@ run = "xcodebuild build -project Audiobookshelf.xcodeproj -scheme Audiobookshelf
 
 [tasks."test:kit"]
 description = "Run AudiobookshelfKit package tests"
+depends = ["test:kit:retention-crash"]
 env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode.app/Contents/Developer') }}" }
 run = "swift test --package-path Packages/AudiobookshelfKit --scratch-path .build/swiftpm"
+
+[tasks."test:kit:retention-crash"]
+description = "Test generated retention journal process crashes and reopen (no simulator)"
+env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode.app/Contents/Developer') }}" }
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/abs-retention-crash.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+xcrun swiftc -j 2 -swift-version 6 -strict-concurrency=complete -parse-as-library \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournal.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournalFiles.swift \
+  scripts/retention-journal-crash-check.swift -o "$scratch/retention-crash"
+"$scratch/retention-crash"
+"""
+
+[tasks."test:kit:retention-ios"]
+description = "Opt-in generated retention journal protection check on an owned iOS simulator"
+env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode.app/Contents/Developer') }}" }
+run = "bash scripts/retention-journal-ios-check.sh"
 
 [tasks."test:kit:slow"]
 description = "Run slow AudiobookshelfKit tests (OSLogStore integration)"
@@ -208,7 +229,7 @@ esac
 """
 
 [tasks."test:ui:runner"]
-description = "Fake-CLI regressions for CI's UI-test retry (scripts/ui-test-ci.sh) and test:ui's arguments (no Xcode or simulator)"
+description = "Fake-CLI regressions for CI's UI-test retry (scripts/ui-test-ci.sh), test:ui's arguments and ci.yml's test:app failure report (scripts/test-app-failures.py) (no Xcode or simulator)"
 run = "python3 scripts/ui-test-ci-tests.py"
 
 [tasks."privacy:check"]

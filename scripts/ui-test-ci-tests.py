@@ -3,11 +3,13 @@
 
 Runs scripts/ui-test-ci.sh with fake `mise` and `xcrun` commands, scripts/ui-test-results.py on
 result trees shaped like xcresulttool 0.5.0's (Xcode 27.2), test:ui's script from mise.toml,
-and workflow gate/build scripts with fake commands, in owned temporary directories. No Xcode,
+workflow gate/build scripts with fake commands, and ci.yml's test:app failure report
+(scripts/test-app-failures.py, #856), in owned temporary directories. No Xcode,
 simulator or build is needed; included in mise lint:repo on Linux and macOS.
 """
 
 import contextlib
+import importlib.util
 import io
 import itertools
 import json
@@ -29,6 +31,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = runpy.run_path(str(ROOT / "scripts/ui-test-results.py"))
+IPAD_EVIDENCE = runpy.run_path(str(ROOT / "scripts/ui-test-ipad-evidence.py"))
 BUNDLE = "AudiobookshelfUITests"
 LIMITS = ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "600",
           "-maximum-test-execution-time-allowance", "600"]
@@ -113,6 +116,15 @@ def timed_out(name):
     # Stopped by the time allowance: no repetition, as the runner ended.
     return case(name, "Failed", [{"nodeType": "Failure Message",
                                   "name": "Test exceeded execution time allowance of 10 minutes"}])
+
+
+def diagnostic_case(children=None, result="Expected Failure"):
+    if children is None:
+        children = [
+            {"nodeType": "Expected Failure", "name": "The connect screen has no selected tab: connect.address"},
+            {"nodeType": "Expected Failure", "name": "The connect screen has no selected tab: tab.library"},
+        ]
+    return case("testMissingSelectedTabReportsHierarchy()", result, children)
 
 
 def suite(name, *cases, result=None):
@@ -258,14 +270,25 @@ class WorkflowTests(unittest.TestCase):
         step = self.step(ipad, "UI tests on the iPad simulator (regular width)")
         self.assertIn("timeout-minutes: 35", step)
         self.assertIn("ABS_UI_ACTION: test-without-building", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/FixtureNavigationDiagnosticsTests", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchNavigationTests", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchTabSelectionTests/testRegularToCompactRepair", step)
         upload = self.step(ipad, "Upload the iPad UI test results")
-        self.assertIn("if: failure() && steps.ipad-ui-tests.outcome == 'failure'", upload)
+        self.assertIn("steps.ipad-ui-tests.outcome == 'failure' || steps.ipad-retry-evidence.outcome == 'failure'",
+                      upload)
         self.assertIn("name: ui-tests-ipad-attempt-${{ github.run_attempt }}", upload)
+        inspect = self.step(ipad, "Inspect iPad retry evidence")
+        self.assertIn("!cancelled() && steps.ipad-ui-tests.outcome == 'success'", inspect)
+        self.assertIn("python3 scripts/ui-test-ipad-evidence.py", inspect)
+        retry = self.step(ipad, "Upload iPad retry evidence")
+        self.assertIn("!cancelled() && steps.ipad-retry-evidence.outputs.upload == 'true'", retry)
+        self.assertIn("path: ${{ steps.ipad-retry-evidence.outputs.path }}", retry)
+        self.assertIn("name: ui-tests-ipad-retry-attempt-${{ github.run_attempt }}", retry)
+        self.assertIn("retention-days: 7", retry)
+        self.assertIn("if-no-files-found: error", retry)
 
     def test_aggregate_runs_fail_closed_and_only_accepts_both_successes(self):
         job = self.job("ui-tests")
@@ -390,6 +413,146 @@ class ResultTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, re.escape(message)):
                     self.verify_passed(tree, retried_now)
 
+    def test_diagnostic_retry_requires_both_named_synthetic_failures(self):
+        test = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy"
+        valid = diagnostic_case()
+        warning = {"nodeType": "Runtime Warning", "name": "A runtime warning"}
+        for node in (valid, diagnostic_case(valid["children"], "Passed"),
+                     diagnostic_case(valid["children"] + [warning])):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.verify_passed(report(suite("FixtureNavigationDiagnosticsTests", node)), [test])
+            self.assertIn(f"Passed when run again: {test}()", output.getvalue())
+
+        invalid = [
+            diagnostic_case([]),
+            diagnostic_case([], "Passed"),
+            case("testMissingSelectedTabReportsHierarchy()", "Passed"),
+            diagnostic_case(valid["children"][:1]),
+            diagnostic_case(valid["children"][:1], "Passed"),
+            diagnostic_case([valid["children"][0], valid["children"][0]]),
+            diagnostic_case(valid["children"] + [{"nodeType": "Failure Message", "name": "unexpected"}]),
+            diagnostic_case(valid["children"] + [{"nodeType": "Failure Message", "name": "unexpected"}], "Passed"),
+            diagnostic_case(valid["children"] + [{"nodeType": "Runtime Warning", "result": "Failed"}]),
+            diagnostic_case(valid["children"], "Skipped"),
+            diagnostic_case(valid["children"], "Failed"),
+        ]
+        for node in invalid:
+            with self.subTest(node=node), self.assertRaisesRegex(ValueError, "Not passed when run again"):
+                self.verify_passed(report(suite("FixtureNavigationDiagnosticsTests", node)), [test])
+        other = f"{BUNDLE}/OtherTests/testMissingSelectedTabReportsHierarchy"
+        with self.assertRaisesRegex(ValueError, "Not passed when run again"):
+            self.verify_passed(report(suite("OtherTests", valid)), [other])
+
+
+class IPadRetryEvidenceTests(unittest.TestCase):
+    inspect = staticmethod(IPAD_EVIDENCE["inspect"])
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="ipad-retry-evidence.")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.bundle = self.root / ".build/ui-tests/first.xcresult"
+        self.bundle.mkdir(parents=True)
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        xcrun = binaries / "xcrun"
+        xcrun.write_text(f"#!{sys.executable}\n" + FAKE_XCRUN)
+        xcrun.chmod(0o700)
+        self.output = self.root / "output"
+        self.output.touch()
+        self.env = dict(os.environ, CASE_ROOT=str(self.root), GITHUB_OUTPUT=str(self.output),
+                        PATH=str(binaries) + os.pathsep + os.environ["PATH"])
+
+    def tree(self, *tests):
+        return report(suite("FixtureNavigationDiagnosticsTests", diagnostic_case()),
+                      suite("MiniPlayerTests", *tests))
+
+    def run_evidence(self, first, retried=None, expected=0):
+        (self.bundle / "tests.json").write_text(json.dumps(first))
+        if retried is not None:
+            bundle = self.bundle.parent / "retried.xcresult"
+            bundle.mkdir()
+            (bundle / "tests.json").write_text(json.dumps(retried))
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/ui-test-ipad-evidence.py")],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result
+
+    def test_only_real_repetitions_trigger_retry_artifacts(self):
+        clean = self.tree(case("testMini()"))
+        self.assertEqual(self.inspect(clean), ([], []))
+        result = self.run_evidence(clean)
+        self.assertIn("No iPad UI test retry", result.stdout)
+        self.assertEqual(self.output.read_text(), "")
+
+        repeated = self.tree(passed_on_retry("testMini()"))
+        name = f"{BUNDLE}/MiniPlayerTests/testMini()"
+        self.assertEqual(self.inspect(repeated), ([name], []))
+        result = self.run_evidence(repeated)
+        self.assertIn("iPad UI retry evidence: .build/ui-tests/first.xcresult", result.stdout)
+        self.assertEqual(self.output.read_text(), "upload=true\npath=.build/ui-tests/first.xcresult\n")
+
+    def test_separate_retry_keeps_first_bundle(self):
+        first = self.tree(failed_twice("testMini()"))
+        again = report(suite("MiniPlayerTests", case("testMini()")))
+        result = self.run_evidence(first, again)
+        self.assertIn("Passed when run again:", result.stdout)
+        self.assertEqual(self.output.read_text(), "upload=true\npath=.build/ui-tests/first.xcresult\n")
+
+    def test_separate_diagnostic_retry_requires_real_expected_failures(self):
+        name = "testMissingSelectedTabReportsHierarchy()"
+        first = report(suite("FixtureNavigationDiagnosticsTests", failed_twice(name)))
+        again = report(suite("FixtureNavigationDiagnosticsTests", diagnostic_case()))
+        repeated, failed = self.inspect(first, again)
+        self.assertEqual(repeated, failed)
+        invalid = report(suite("FixtureNavigationDiagnosticsTests", case(name, "Passed")))
+        with self.assertRaisesRegex(ValueError, "Not passed when run again"):
+            self.inspect(first, invalid)
+
+    def test_incomplete_or_failed_evidence_fails_closed(self):
+        diagnostic = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy()"
+        invalid = report(suite("FixtureNavigationDiagnosticsTests",
+                               case("testMissingSelectedTabReportsHierarchy()", "Passed")))
+        failed = report(suite("FixtureNavigationDiagnosticsTests",
+                              diagnostic_case([repetition("First Run", "Failed"),
+                                               repetition("Retry 1", "Expected Failure")], "Failed")))
+        malformed = self.tree(case("testMini()", "Passed", [repetition("Retry 1", "Passed")]))
+        missing_repetitions = self.tree(case("testMini()", "Passed", details="Passed after 1 retry"))
+        contradictory = self.tree(case("testMini()", "Passed",
+                                       [repetition("First Run", "Failed"), repetition("Retry 1", "Failed")]))
+        hidden_failure = self.tree(case("testMini()", "Passed", [{"nodeType": "Failure Message", "name": "failed"}]))
+        unknown = self.tree(case("testMini()", "Passed", [{"nodeType": "Unknown", "name": "unknown"}]))
+        for tree in (invalid, failed, malformed, missing_repetitions, contradictory, hidden_failure, unknown,
+                     report(suite("MiniPlayerTests", case("testMini()")))):
+            with self.subTest(tree=tree), self.assertRaises(ValueError):
+                self.inspect(tree)
+        self.assertIn(diagnostic, RESULTS["test_cases"](failed))
+        result = self.run_evidence(failed, expected=1)
+        self.assertIn("xcodebuild succeeded but its result bundle reports failed tests", result.stderr)
+        self.assertEqual(self.output.read_text(), "")
+
+    def test_unreadable_bundle_fails_closed(self):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/ui-test-ipad-evidence.py")],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("iPad retry evidence unavailable", result.stderr)
+        self.assertEqual(self.output.read_text(), "")
+
+    def test_oversized_bundle_uploads_bounded_failure_messages(self):
+        with (self.bundle / "large").open("wb") as file:
+            file.truncate(100 * 1024 * 1024 + 1)
+        result = self.run_evidence(self.tree(passed_on_retry("testMini()")))
+        self.assertIn("without attachments", result.stdout)
+        self.assertEqual(self.output.read_text(), "upload=true\npath=.build/ui-retry-evidence/summary.json\n")
+        summary = json.loads((self.root / ".build/ui-retry-evidence/summary.json").read_text())
+        self.assertEqual(summary["tests"][0]["issues"], ["Timed out while evaluating UI query"])
+
+    def test_symlinked_bundle_content_fails_closed(self):
+        (self.bundle / "link").symlink_to(self.root)
+        result = self.run_evidence(self.tree(passed_on_retry("testMini()")), expected=1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(self.output.read_text(), "")
+
 
 class ScriptTests(unittest.TestCase):
     def setUp(self):
@@ -465,6 +628,18 @@ class ScriptTests(unittest.TestCase):
             {"exit": 65, "tests": tree}, {"exit": 0, "selected": selected(tree)},
             {"exit": 65, "tests": report(suite("FailingTests", timed_out("testOne()")))},
         ], 65)
+
+    def test_diagnostic_failure_then_verified_expected_failures_passes(self):
+        name = "testMissingSelectedTabReportsHierarchy()"
+        test = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/{name[:-2]}"
+        first = report(suite("FixtureNavigationDiagnosticsTests", failed_twice(name)))
+        again = report(suite("FixtureNavigationDiagnosticsTests", diagnostic_case()))
+        self.env["GITHUB_ACTIONS"] = "true"
+        result = self.run_script([
+            {"exit": 65, "tests": first}, {"exit": 0, "selected": selected(first)}, {"exit": 0, "tests": again},
+        ], 0)
+        self.assertIn(f"Passed when run again: {test}()", result.stdout)
+        self.assertIn(f"Failed, then passed when run again: {test}", result.stdout)
 
     def test_a_run_again_that_exits_0_without_passing_each_test_fails_the_step(self):
         tree = first_run(failed_twice("testOne()"), failed_twice("testTwo()"))
@@ -974,6 +1149,287 @@ class TestUITaskTests(unittest.TestCase):
                                   "-only-testing:AudiobookshelfUITests",
                                   "-destination", "platform=iOS Simulator,id=IPAD-UDID", "CODE_SIGNING_ALLOWED=NO"]])
         self.assertEqual(built[0][1:], tested[0][1:])
+
+
+# `xcrun xcresulttool get test-results tests|build-results --path <bundle> --compact --schema-version
+# 0.5.0` for scripts/test-app-failures.py: prints the bundle's tests.json, or its build.json (a
+# bundle with tests.json but no build.json built without errors), or fails as for no bundle.
+FAKE_APP_XCRUN = r"""
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[-2:] == ["--schema-version", "0.5.0"], args
+if args[:4] == ["xcresulttool", "get", "test-results", "tests"]:
+    rest, name = args[4:-2], "tests.json"
+else:
+    assert args[:3] == ["xcresulttool", "get", "build-results"], args
+    rest, name = args[3:-2], "build.json"
+assert rest[0] == "--path" and rest[2:] == ["--compact"], args
+bundle = Path(rest[1])
+if (bundle / name).exists():
+    sys.stdout.write((bundle / name).read_text())
+elif name == "build.json" and (bundle / "tests.json").exists():
+    sys.stdout.write('{"errors": []}')
+else:
+    sys.exit("error: not a result bundle")
+"""
+
+
+def load_app_failures():
+    """The script as a module, so a test can lower its limits; without writing scripts/__pycache__."""
+    spec = importlib.util.spec_from_file_location("test_app_failures", ROOT / "scripts/test-app-failures.py")
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        spec.loader.exec_module(module)
+    return module
+
+
+class AppTestFailureTests(unittest.TestCase):
+    """ci.yml reports and uploads a failed test:app run's results, and only then (#856)."""
+
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+
+    def step(self, name):
+        match = re.search(rf"(?ms)^      - name: {re.escape(name)}\n(.*?)(?=^      - name: |\Z)", self.workflow)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
+
+    def test_the_workflow_reports_and_uploads_only_a_failed_test_app_run(self):
+        test = self.step("Test app on macOS")
+        self.assertIn("        id: test-app\n", test)
+        self.assertIn("rm -rf .build/test-app .build/test-app-results\n", test)
+        self.assertIn("mise run test:app -- -resultBundlePath .build/test-app/Tests.xcresult\n", test)
+        report = self.step("Report the failed app tests")
+        upload = self.step("Upload the app test results")
+        for step in (report, upload):
+            self.assertIn("        if: failure() && steps.test-app.outcome == 'failure'\n", step)
+        self.assertIn("python3 scripts/test-app-failures.py .build/test-app/Tests.xcresult "
+                      ".build/test-app-results\n", report)
+        self.assertLess(self.workflow.index("- name: Test app on macOS"),
+                        self.workflow.index("- name: Report the failed app tests"))
+        self.assertLess(self.workflow.index("- name: Report the failed app tests"),
+                        self.workflow.index("- name: Upload the app test results"))
+        # Pinned to a full commit, the same one ui-tests.yml uses.
+        pin = re.search(r"uses: (actions/upload-artifact@[0-9a-f]{40}) # v\S+\n", upload)
+        self.assertIsNotNone(pin, upload)
+        self.assertIn(pin.group(0), (ROOT / ".github/workflows/ui-tests.yml").read_text())
+        self.assertIn("name: test-app-attempt-${{ github.run_attempt }}\n", upload)
+        self.assertIn("path: .build/test-app-results/\n", upload)
+        self.assertIn("retention-days: 7\n", upload)
+        # Nothing else in the job uploads, so a passing run uploads nothing.
+        self.assertEqual(self.workflow.count("actions/upload-artifact@"), 1)
+
+    @unittest.skipUnless(shutil.which("mise"), "needs mise")
+    def test_test_app_passes_extra_arguments_to_xcodebuild(self):
+        """ci.yml's -resultBundlePath reaches xcodebuild through the real `mise run test:app --`."""
+        with tempfile.TemporaryDirectory(prefix="test-app-task.") as directory:
+            root = Path(directory)
+            shutil.copy(ROOT / "mise.toml", root / "mise.toml")
+            (root / "xcodebuild").write_text(f"#!{sys.executable}\n" + FAKE_XCODEBUILD)
+            (root / "xcodebuild").chmod(0o700)
+            env = dict(os.environ, CASE_ROOT=str(root), PATH=str(root) + os.pathsep + os.environ["PATH"],
+                       MISE_TRUSTED_CONFIG_PATHS=str(root), MISE_TASK_RUN_AUTO_INSTALL="false")
+            result = subprocess.run(["mise", "run", "test:app", "--", "-resultBundlePath",
+                                     ".build/test app/Tests.xcresult"],
+                                    env=env, cwd=root, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = [json.loads(line) for line in (root / "xcodebuild.jsonl").read_text().splitlines()]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ["test", "-project"])
+        self.assertIn("-skip-testing:AudiobookshelfUITests", calls[0])
+        self.assertEqual(calls[0][-2:], ["-resultBundlePath", ".build/test app/Tests.xcresult"])
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="test-app-failures.")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        (binaries / "xcrun").write_text(f"#!{sys.executable}\n" + FAKE_APP_XCRUN)
+        (binaries / "xcrun").chmod(0o700)
+        self.summary = self.root / "summary.md"
+        patcher = mock.patch.dict(os.environ, {"PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+                                               "GITHUB_STEP_SUMMARY": str(self.summary)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.module = load_app_failures()
+        self.bundle = self.root / "test-app/Tests.xcresult"
+        self.out = self.root / "results"
+
+    def run_report(self, tests=None, build=None):
+        if tests is not None or build is not None:
+            self.bundle.mkdir(parents=True)
+        if tests is not None:
+            (self.bundle / "tests.json").write_text(tests if isinstance(tests, str) else json.dumps(tests))
+        if build is not None:
+            (self.bundle / "build.json").write_text(json.dumps(build))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = self.module.main([str(self.bundle), str(self.out)])
+        self.assertEqual(status, 0)
+        return output.getvalue()
+
+    def assert_commands_stopped(self, log, markdown):
+        """The log has `markdown` between ::stop-commands::<token> and ::<token>::, and no other command."""
+        match = re.fullmatch(r"((?:::warning::[^\n]*\n)*)::stop-commands::([0-9a-f]{32})\n(.*)::\2::\n",
+                             log, re.S)
+        self.assertIsNotNone(match, log)
+        self.assertEqual(match.group(3), markdown)
+
+    def unit_tests(self, *suites):
+        tree = report(*suites, bundle="AudiobookshelfTests")
+        tree["testNodes"][0]["children"][0]["nodeType"] = "Unit test bundle"
+        return tree
+
+    def swift_testing_failure(self):
+        arguments = {"nodeType": "Arguments", "name": "value: 2", "result": "Failed", "children": [
+            {"nodeType": "Failure Message", "name": "Expectation failed: (count → 1) == 2"}]}
+        parameterized = case("parameterized(value:)", "Failed", [arguments])
+        flaky = case("testFlaky()", "Failed", [repetition("First Run", "Failed", "first ``` fence"),
+                                               repetition("Retry 1", "Failed", "second")])
+        return self.unit_tests(suite("PlayerTests", parameterized, case("passes()")), suite("OtherTests", flaky))
+
+    def test_each_failed_tests_issues_go_to_the_log_summary_and_artifact(self):
+        log = self.run_report(self.swift_testing_failure())
+        markdown = (self.out / "failures.md").read_text()
+        self.assert_commands_stopped(log, markdown)
+        self.assertEqual(self.summary.read_text(), markdown)
+        self.assertIn("## App test failures (2)\n", markdown)
+        self.assertIn("### `AudiobookshelfTests/PlayerTests/parameterized(value:)`\n", markdown)
+        self.assertIn("```text\nExpectation failed: (count → 1) == 2\n```\n", markdown)
+        self.assertIn("### `AudiobookshelfTests/OtherTests/testFlaky()`\n", markdown)
+        self.assertIn("````text\nfirst ``` fence\n````\n", markdown)
+        self.assertIn("```text\nsecond\n```\n", markdown)
+        self.assertNotIn("passes()", markdown)
+        self.assertEqual(json.loads((self.out / "tests.json").read_text()), self.swift_testing_failure())
+        # Small enough, so the bundle itself is uploaded.
+        self.assertTrue((self.out / "Tests.xcresult/tests.json").exists())
+        self.assertFalse(self.bundle.exists())
+
+    def test_failure_text_cant_run_workflow_commands(self):
+        message = "boom\n::error::not a command\n::add-mask::x"
+        log = self.run_report(self.unit_tests(suite("Tests", case("a()", "Failed", [
+            {"nodeType": "Failure Message", "name": message}]))))
+        markdown = (self.out / "failures.md").read_text()
+        self.assertIn(message, markdown)
+        self.assert_commands_stopped(log, markdown)
+        # Warnings are one escaped line.
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.module.warn("100% bad\r\n::error::x")
+        self.assertEqual(output.getvalue(), "::warning::100%25 bad%0D%0A::error::x\n")
+
+    def test_backticks_in_test_names_stay_code(self):
+        markdown = self.run_report(self.unit_tests(suite("Tests", case("`odd` name()", "Failed"))))
+        self.assertIn("### ``AudiobookshelfTests/Tests/`odd` name()``\n", markdown)
+        self.assertEqual(self.module.code("`edge`"), "`` `edge` ``")
+        self.assertIn("```text\n(no issue recorded)\n```\n", markdown)
+
+    def test_failures_outside_a_test_and_long_messages_are_reported(self):
+        tree = self.unit_tests(suite("Tests"))
+        tree["testNodes"][0]["children"][0]["children"].append(
+            {"nodeType": "Failure Message", "name": "x" * (self.module.MAX_MESSAGE + 5)})
+        tree["testNodes"].append({"nodeType": "Failure Message", "name": "The test runner crashed"})
+        markdown = self.run_report(tree)
+        self.assertIn("### `AudiobookshelfTests`\n", markdown)
+        self.assertIn("x" * self.module.MAX_MESSAGE + "\n… (5 more characters)\n", markdown)
+        self.assertIn("### `(test plan)`\n\n```text\nThe test runner crashed\n```\n", markdown)
+
+    def test_issues_per_test_and_the_whole_report_are_capped(self):
+        issues = [{"nodeType": "Failure Message", "name": f"issue {index}"} for index in range(8)]
+        markdown = self.run_report(self.unit_tests(suite("Tests", case("a()", "Failed", issues))))
+        self.assertIn("issue 4\n", markdown)
+        self.assertNotIn("issue 5\n", markdown)
+        self.assertIn("\n… and 3 more issues; see tests.json in the artifact.\n", markdown)
+        # The whole report stays under MAX_REPORT, however many tests fail.
+        self.assertEqual(self.module.MAX_REPORT, 64 * 1024)
+        self.out = self.root / "results-2"
+        many = [case(f"test{index}()", "Failed", [{"nodeType": "Failure Message", "name": "y" * 3000}])
+                for index in range(100)]
+        markdown = self.run_report(self.unit_tests(suite("Tests", *many)))
+        markdown = (self.out / "failures.md").read_text()
+        self.assertLessEqual(len(markdown), self.module.MAX_REPORT)
+        shown = markdown.count("\n### ")
+        self.assertGreater(shown, 10)
+        self.assertIn(f"\n… and {100 - shown} more failed tests; see tests.json in the artifact.\n", markdown)
+        self.assertEqual(self.summary.read_text().count("## App test failures"), 2)
+
+    def test_oversized_tests_json_is_replaced_by_valid_truncated_json(self):
+        self.module.MAX_JSON_BYTES = 6000
+        self.module.MAX_BUNDLE_BYTES = 10  # So the artifact has only the JSON and failures.md.
+        many = [case(f"test{index}()", "Failed", [{"nodeType": "Failure Message", "name": "z" * 1000}])
+                for index in range(20)]
+        tree = self.unit_tests(suite("Tests", *many))
+        markdown = self.run_report(tree)
+        written = (self.out / "tests.json").read_text()
+        self.assertLessEqual(len(written.encode()), self.module.MAX_JSON_BYTES)
+        data = json.loads(written)
+        self.assertIs(data["truncated"], True)
+        self.assertEqual(data["originalBytes"], len(json.dumps(tree).encode()))
+        kept = data["failedTests"]
+        self.assertGreater(len(kept), 0)
+        self.assertLess(len(kept), 20)
+        self.assertEqual(data["omitted"], 20 - len(kept))
+        self.assertEqual(kept[0], {"test": "AudiobookshelfTests/Tests/test0()", "issues": ["z" * 1000],
+                                   "omittedIssues": 0})
+        self.assertIn(f"tests.json (0 MB) is over 0 MB, so the artifact's copy is truncated: it keeps "
+                      f"{len(kept)} of its 20 failedTests.\n", markdown)
+        self.assertIn("truncated", (self.out / "failures.md").read_text())
+        self.assertFalse((self.out / "Tests.xcresult").exists())
+        # The whole artifact is bounded: the JSON budget, the build JSON (small here) and the report.
+        total = sum(path.stat().st_size for path in self.out.rglob("*") if path.is_file())
+        self.assertLessEqual(total, 2 * self.module.MAX_JSON_BYTES + self.module.MAX_REPORT + 1024)
+
+    def test_oversized_unreadable_or_build_json_is_replaced_by_valid_truncated_json(self):
+        self.module.MAX_JSON_BYTES = 1400
+        self.run_report("x" * 1500)
+        data = json.loads((self.out / "tests.json").read_text())
+        self.assertEqual(data, {"truncated": True, "originalBytes": 1500, "unreadable": True})
+        self.out = self.root / "results-2"
+        build = {"errors": [{"issueType": "Error", "message": f"error {index} " + "e" * 100}
+                            for index in range(10)]}
+        markdown = self.run_report(self.unit_tests(), build)
+        self.assertIn("No test failed; the build reported 10 errors.\n", markdown)
+        data = json.loads((self.out / "build-results.json").read_text())
+        self.assertIs(data["truncated"], True)
+        self.assertEqual(data["originalBytes"], len(json.dumps(build).encode()))
+        self.assertEqual(data["errors"], build["errors"][:len(data["errors"])])
+        self.assertGreater(len(data["errors"]), 0)
+        self.assertLessEqual(len((self.out / "build-results.json").read_bytes()), self.module.MAX_JSON_BYTES)
+        self.assertEqual(data["omitted"], 10 - len(data["errors"]))
+        self.assertIn("build-results.json (0 MB) is over 0 MB, so the artifact's copy is truncated", markdown)
+
+    def test_a_bundle_over_the_limit_isnt_uploaded_but_its_tests_are(self):
+        self.module.MAX_BUNDLE_BYTES = 10
+        markdown = self.run_report(self.swift_testing_failure())
+        self.assertIn("is over 0 MB, so only its JSON is uploaded.\n", markdown)
+        self.assertTrue(self.bundle.exists())
+        self.assertFalse((self.out / "Tests.xcresult").exists())
+        self.assertTrue((self.out / "tests.json").exists())
+
+    def test_build_errors_are_reported_when_no_test_failed(self):
+        build = {"errors": [{"issueType": "Swift Compiler Error", "message": "cannot find 'x' in scope",
+                             "targetName": "Audiobookshelf", "sourceURL": "file:///A.swift#L1"}]}
+        markdown = self.run_report(self.unit_tests(), build)
+        self.assertIn("No test failed; the build reported 1 errors.\n", markdown)
+        self.assertIn("### `Audiobookshelf`\n\n```text\ncannot find 'x' in scope\nfile:///A.swift#L1\n```\n",
+                      markdown)
+        self.assertTrue((self.out / "build-results.json").exists())
+
+    def test_a_missing_or_unreadable_bundle_is_reported_without_failing(self):
+        self.assertIn("No result bundle at `", self.run_report())
+        self.assertIn("test:app stopped before xcodebuild ran", self.run_report())
+        self.assertIn("Couldn't read the tests", self.run_report("not json"))
+        self.assertTrue((self.out / "Tests.xcresult").exists())
+        # A directory xcresulttool can't read.
+        self.bundle.mkdir(parents=True)
+        self.out = self.root / "results-2"
+        log = self.run_report()
+        self.assertIn("::warning::xcresulttool couldn't read", log)
+        self.assertIn("Couldn't read the tests", log)
+
+    def test_a_run_without_a_failed_test_or_build_error_says_so(self):
+        self.assertIn("records no failed test or issue", self.run_report(report(suite("Tests", case("a()")))))
 
 
 if __name__ == "__main__":

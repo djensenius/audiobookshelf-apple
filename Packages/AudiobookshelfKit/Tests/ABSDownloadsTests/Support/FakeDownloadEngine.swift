@@ -94,12 +94,12 @@ actor FakeDownloadEngine: DownloadEngineControlling {
         settling.append(record)
     }
 
-    /// Ends the finalise of every settling record, in the order they began: makes the record
-    /// read then a local item, deletes it by ID (if it is still there) and reports it complete.
+    /// Ends the finalise of every settling record, in the order they began, as the engine does:
+    /// hands the record over to its local item by ID (`LocalItemStore.handOff(recordID:now:)`)
+    /// and reports it complete. A record gone or replaced since is left alone.
     func finishSettling() async throws {
         for record in settling {
-            let item = try await localItems.upsertFromDownload(record)
-            try await store.deleteRecord(record.id)
+            guard case .completed(let item, _) = try await localItems.handOff(recordID: record.id) else { continue }
             updateContinuation.yield(.recordComplete(recordID: record.id, itemID: item.id))
         }
         settling = []
@@ -157,6 +157,13 @@ actor FakeDownloadEngine: DownloadEngineControlling {
         resumed.append(recordID)
         if finaliseBeforeResume { try await store.deleteRecord(recordID) }
         let queued = try await store.setState(.queued, forRecord: recordID)
+        // Like the engine's, which hands a complete record over rather than starting it.
+        if queued, let record = try await store.record(id: recordID), record.isComplete {
+            if case .completed(let item, _) = try await localItems.handOff(recordID: recordID) {
+                updateContinuation.yield(.recordComplete(recordID: recordID, itemID: item.id))
+            }
+            return true
+        }
         // Like the engine's start, which creates the session first.
         _ = await ensureSession()
         return queued
@@ -208,24 +215,28 @@ actor FakeDownloadEngine: DownloadEngineControlling {
     }
 }
 
-/// Records the manager's progress links and detaches; `before` runs first, and with `failing`,
-/// each then throws.
+/// Records the manager's progress links and detaches, and with `recordingRepairs` its link
+/// repairs (which run on after ``DownloadManager/start()`` returns); `before` runs first, and
+/// with `failing`, each then throws.
 final class FakeProgressLinker: LocalProgressLinking {
     enum Call: Equatable {
         case link(MediaKey, UUID)
         case detachItem(UUID)
         case detachKey(MediaKey)
+        case repair(MediaKey, UUID)
     }
 
     struct Failure: Error {}
 
     private let log = Mutex<[Call]>([])
     private let failing: Bool
+    private let recordingRepairs: Bool
     private let before: (@Sendable (Call) async -> Void)?
     var calls: [Call] { log.withLock { $0 } }
 
-    init(failing: Bool = false, before: (@Sendable (Call) async -> Void)? = nil) {
+    init(failing: Bool = false, recordingRepairs: Bool = false, before: (@Sendable (Call) async -> Void)? = nil) {
         self.failing = failing
+        self.recordingRepairs = recordingRepairs
         self.before = before
     }
 
@@ -239,6 +250,11 @@ final class FakeProgressLinker: LocalProgressLinking {
 
     func detach(key: MediaKey) async throws {
         try await record(.detachKey(key))
+    }
+
+    func repairLink(key: MediaKey, itemID: UUID) async throws {
+        guard recordingRepairs else { return }
+        try await record(.repair(key, itemID))
     }
 
     private func record(_ call: Call) async throws {
@@ -344,7 +360,7 @@ final class ManagerFixture: Sendable {
             authMethod: .local, serverVersion: "2.26.0"
         ).id
         store = DownloadStore(modelContainer: container)
-        localItems = LocalItemStore(modelContainer: container)
+        localItems = LocalItemStore(sharingWith: store)
         engine = FakeDownloadEngine(store: store, localItems: localItems)
     }
 

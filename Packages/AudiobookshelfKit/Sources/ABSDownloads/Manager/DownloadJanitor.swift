@@ -23,6 +23,10 @@ public struct SweepReport: Sendable, Equatable {
         case notAppGroupStore
         /// Another sweep is running.
         case alreadySweeping
+        /// The store was moved aside and replaced, so it refers to none of the downloads on disk;
+        /// they are kept until the listener decides (`DataStack.downloadsAwaitDecision()`), or
+        /// whether that is so couldn't be checked.
+        case awaitingDownloadsDecision
     }
 
     /// The reads (and deletions) that can stop a sweep, in order. The first four make the
@@ -103,6 +107,8 @@ public struct SweepReport: Sendable, Equatable {
 /// or connections) comes before anything is deleted, so nothing is ever decided from a partial
 /// snapshot; a failure rereading an item (step 2) or deleting media of a removed connection
 /// (step 5) comes after the removals before it.
+/// It doesn't run while a moved-aside store's downloads await the listener's decision
+/// (``SweepReport/SkipReason/awaitingDownloadsDecision``).
 /// It only runs against the App Group store (ADR 0003); any other store location (the
 /// fallback store of a process without the entitlement, or a test store) skips it, because
 /// that store doesn't refer to the app's downloads.
@@ -114,6 +120,7 @@ public actor DownloadJanitor {
     private let connections: ServerConnectionStore
     private let storeLocation: DataStack.Location
     private let now: @Sendable () -> Date
+    private let downloadsAwaitDecision: @Sendable () throws -> Bool
     /// A test seam: runs before each read, and its error fails that read.
     private let beforeRead: (@Sendable (SweepReport.Step) async throws -> Void)?
     private var isSweeping = false
@@ -132,7 +139,7 @@ public actor DownloadJanitor {
     ) {
         self.init(
             manager: manager, connections: connections, storeLocation: dataStack.resolvedLocation, now: now,
-            beforeRead: nil)
+            downloadsAwaitDecision: { try dataStack.downloadsAwaitDecision() }, beforeRead: nil)
     }
 
     init(
@@ -140,12 +147,14 @@ public actor DownloadJanitor {
         connections: ServerConnectionStore,
         storeLocation: DataStack.Location,
         now: @escaping @Sendable () -> Date,
+        downloadsAwaitDecision: @escaping @Sendable () throws -> Bool = { false },
         beforeRead: (@Sendable (SweepReport.Step) async throws -> Void)?
     ) {
         self.manager = manager
         self.connections = connections
         self.storeLocation = storeLocation
         self.now = now
+        self.downloadsAwaitDecision = downloadsAwaitDecision
         self.beforeRead = beforeRead
     }
 
@@ -153,6 +162,11 @@ public actor DownloadJanitor {
     public func sweep() async -> SweepReport {
         guard storeLocation == .appGroup else { return SweepReport(outcome: .skipped(.notAppGroupStore)) }
         guard !isSweeping else { return SweepReport(outcome: .skipped(.alreadySweeping)) }
+        // Every step is skipped, not only the file removals: the files the fresh store doesn't
+        // know are kept whole, with their folders, resume data and transfer markers.
+        guard (try? downloadsAwaitDecision()) == false else {
+            return SweepReport(outcome: .skipped(.awaitingDownloadsDecision))
+        }
         isSweeping = true
         defer { isSweeping = false }
         var report = SweepReport(outcome: .completed)

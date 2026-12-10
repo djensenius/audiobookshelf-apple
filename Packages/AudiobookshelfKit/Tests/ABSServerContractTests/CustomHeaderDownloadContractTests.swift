@@ -124,7 +124,7 @@ struct CustomHeaderDownloadContractTests {
     ) async throws -> (LocalLibraryItemDTO, Set<UUID>) {
         let container = try DataStack(location: .inMemory).container
         let store = DownloadStore(modelContainer: container)
-        let localItems = LocalItemStore(modelContainer: container)
+        let localItems = LocalItemStore(sharingWith: store)
         let connectionID = try await ServerConnectionStore(modelContainer: container).upsertLogin(
             address: server.address, userId: session.user.id, username: session.user.username, authMethod: .local,
             serverVersion: server.status.serverVersion

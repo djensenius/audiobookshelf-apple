@@ -92,7 +92,7 @@ packages, e.g. the strings importer), `.github/workflows/`, and `mise.toml`.
 | `mise run strings` / `strings:check` | Generate or verify ABSUI's `Localizable.xcstrings` from `strings/*.json` and `Localization/native/`; see [docs/localization.md](docs/localization.md) |
 | `mise run test:ios` | App tests on an iPhone Duo simulator (override with `IOS_SIMULATOR_ID`; local only, not in CI) |
 | `mise run test:ui` | UI tests against the fixture server on macOS (`ABS_UI_PLATFORM=ios` for the simulator; CI runs iOS on `ready-to-ship` PRs and nightly, and macOS once the runner has Automation Mode); see [docs/testing/ui-tests.md](docs/testing/ui-tests.md) |
-| `mise run test:ui:runner` | Fake-CLI regressions for CI's UI-test retry (`scripts/ui-test-ci.sh`); also run by `lint:repo`, without Xcode or a simulator |
+| `mise run test:ui:runner` | Fake-CLI regressions for CI's UI-test retry (`scripts/ui-test-ci.sh`) and `ci.yml`'s `test:app` failure report (`scripts/test-app-failures.py`); also run by `lint:repo`, without Xcode or a simulator |
 | `mise run privacy:check <app>` | Check app and extension required-reason API symbols against their manifests; `mise run privacy:check:tests` tests the detector and runs in `lint:repo` |
 | `mise run screenshots` | App Store screenshots from the fixture server into `build/screenshots/` (`-- --device <id> --locale <tag>`); see [docs/testing/screenshots.md](docs/testing/screenshots.md) |
 | `mise run xcproj:check` / `xcproj:format` | Check or rewrite `project.xcproj` in canonical form |
