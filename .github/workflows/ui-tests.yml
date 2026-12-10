@@ -207,7 +207,8 @@ jobs:
         run: scripts/with-runner-diagnostics.sh mise run test:ui
 
       # The Duo is compact, so it cannot cover the sidebar fallback (#693), or the iPad's
-      # portrait toolbar (#705); SearchNavigationTests also covers search in regular width (#796).
+      # portrait toolbar (#705). The Search tests cover regular-width navigation, tab selection
+      # and size-class repair; FixtureNavigationDiagnosticsTests checks failure diagnostics (#865).
       # Keep the selected tests and the existing retry policy.
       - name: UI tests on the iPad simulator (regular width)
         id: ipad-ui-tests
