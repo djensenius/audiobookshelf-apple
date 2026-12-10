@@ -122,8 +122,15 @@ again. A job that runs out of time fails or is cancelled rather than passing.
 
 If a test step fails, its job uploads `.build/ui-tests/` (the result bundles and lists of tests)
 as `ui-tests-iphone-duo-attempt-<attempt>` or `ui-tests-ipad-attempt-<attempt>`, kept for 7
-days. Cancellation or loss of the runner can prevent upload; resource telemetry remains in the
-job log when available.
+days. After a successful iPad step, CI also checks its result bundle for in-runner or separate
+retries, verifies the diagnostic test's synthetic failures, and fails closed on unreadable or
+failed results. A retry uploads the first fixture-only result bundle for 7 days, including its
+attachments, as `ui-tests-ipad-retry-attempt-<attempt>`. If it exceeds 100 MiB, the artifact
+contains bounded failure messages instead, without attachments, and CI warns. The iPad selection
+uses the Debug fixture server and in-memory sign-in, not a real account, but artifacts can still
+contain screenshots and simulator or build metadata visible to repository artifact readers.
+Cancellation or loss of the runner can prevent upload; resource telemetry remains in the job log
+when available.
 
 To try it locally, pass a selection after the script's name; the result bundles and lists of
 tests are left in `.build/ui-tests/`. `mise run test:ui:runner` (part of `mise run lint:repo`)

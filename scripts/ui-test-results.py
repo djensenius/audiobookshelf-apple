@@ -49,10 +49,10 @@ def test_cases(report, diagnostic_retry=False):
             identifier = "/".join([*path, name])
             if identifier in cases:
                 raise ValueError(f"{identifier} appears twice")
-            # Only this test deliberately records two strict, matched synthetic failures. Its
-            # successful xcresult is "Expected Failure", not "Passed"; don't admit any other
-            # expected failures or a result missing either piece of evidence.
-            if diagnostic_retry and identifier == DIAGNOSTIC_TEST and result == "Expected Failure":
+            # Only this test deliberately records two strict, matched synthetic failures. Require
+            # both even if xcresult reports "Passed", and never admit a failed or skipped test.
+            if diagnostic_retry and identifier == DIAGNOSTIC_TEST and result in ("Passed", "Expected Failure"):
+                result = "Unverified diagnostic evidence"
                 children = node.get("children")
                 if isinstance(children, list) and all(isinstance(child, dict) for child in children):
                     failures = [child.get("name") for child in children if child.get("nodeType") == "Expected Failure"]
