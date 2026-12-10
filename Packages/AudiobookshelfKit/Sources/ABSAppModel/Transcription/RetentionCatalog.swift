@@ -61,7 +61,15 @@ extension RetentionJournal {
                 return .unavailable
             }
             let reservation = RetentionCatalog.reservation(account: account.id, epoch: epoch)
-            let retired = try JournalFormat.find(catalogRetirementScope(epoch), in: old)
+            var retired: UUID?
+            try JournalFormat.forEach(in: old) { entry in
+                if entry.scope.episode == nil, entry.candidate == epoch, entry.scope.item != account.id {
+                    throw OpenError.unavailable
+                }
+                if entry.scope == catalogRetirementScope(epoch) {
+                    retired = entry.candidate
+                }
+            }
             guard retired == nil || retired == account.id else {
                 invalidateGeneration()
                 return .unavailable
@@ -269,8 +277,11 @@ extension RetentionJournal {
             if more { found.removeLast() }
             let epochs = Set(found.map(\.candidate))
             var retirements: [UUID: UUID] = [:]
+            var seenEpochs: Set<UUID> = []
             try JournalFormat.forEach(in: old) { entry in
-                if entry.scope.episode == RetentionCatalog.retirementTag, epochs.contains(entry.scope.item) {
+                if entry.scope.episode == nil, epochs.contains(entry.candidate) {
+                    guard seenEpochs.insert(entry.candidate).inserted else { throw OpenError.unavailable }
+                } else if entry.scope.episode == RetentionCatalog.retirementTag, epochs.contains(entry.scope.item) {
                     retirements[entry.scope.item] = entry.candidate
                 }
             }

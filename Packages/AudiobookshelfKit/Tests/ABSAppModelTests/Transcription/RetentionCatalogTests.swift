@@ -69,13 +69,16 @@ private final class CatalogFault: Sendable {
         UUID(uuidString: String(format: "00000000-0000-0000-0000-%012X", number))!
     }
 
-    // Install generated, correctly checksummed records into an otherwise empty, locked catalog.
+    // Install generated, correctly checksummed records into the locked test catalog.
     private func install(_ entries: [JournalFormat.Entry], parent: URL) throws {
         let state = parent.appendingPathComponent("TranscriptRetention")
             .appendingPathComponent(Catalog.journalReservation.epoch.uuidString)
             .appendingPathComponent("state")
         let original = try Data(contentsOf: state)
-        var data = Data(original.dropLast(32))
+        let headerSize = JournalFormat.encode(
+            .init(reservation: Catalog.journalReservation, generation: UUID(), revision: UUID(), state: .active)
+        ).count
+        var data = Data(original.prefix(headerSize))
         for entry in entries.sorted(by: { JournalFormat.less($0.scope, $1.scope) }) {
             data.append(JournalFormat.encode(entry))
         }
@@ -144,6 +147,86 @@ private final class CatalogFault: Sendable {
             guard let next = page.next else { break }
             cursor = next
         } while true
+    }
+
+    @Test(arguments: [0, 1])
+    func currentRejectsBothOwnersOfAnUnretiredEpoch(duplicate: Int) async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let scans = Mutex(0)
+        var hooks = RetentionJournal.Hooks()
+        hooks.scan = { scans.withLock { $0 += 1 } }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        let token = try catalogValue(await catalog.recover())
+        let owners = try [account("owner-a"), account("owner-b")]
+        let unrelated = try account("unrelated")
+        let epoch = identifier(1000)
+        let otherEpoch = identifier(1001)
+        try install(
+            owners.map { .init(scope: .init(item: $0.id, episode: nil), candidate: epoch) }
+                + [.init(scope: .init(item: unrelated.id, episode: nil), candidate: otherEpoch)],
+            parent: parent)
+
+        #expect(
+            try catalogValue(await catalog.current(unrelated, token: token)).state
+                == .active(Catalog.reservation(account: unrelated.id, epoch: otherEpoch)))
+        scans.withLock { $0 = 0 }
+        #expect(catalogUnavailable(await catalog.current(owners[duplicate], token: token)))
+        #expect(scans.withLock { $0 } <= 4)
+        #expect(catalogRejected(await catalog.current(unrelated, token: token)))
+    }
+
+    @Test func activeRejectsDuplicateEpochAcrossPageBoundaries() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let accounts = try (0..<4).map { try account("page-\($0)") }.sorted {
+            JournalFormat.less(.init(item: $0.id, episode: nil), .init(item: $1.id, episode: nil))
+        }
+        let epochs = [identifier(1000), identifier(1001), identifier(1002), identifier(1002)]
+        let entries = zip(accounts, epochs).map {
+            JournalFormat.Entry(scope: .init(item: $0.0.id, episode: nil), candidate: $0.1)
+        }
+        try install(entries, parent: parent)
+        let first = try catalogValue(await catalog.active(token: token, limit: 1))
+        #expect(first.reservations == [Catalog.reservation(account: accounts[0].id, epoch: epochs[0])])
+        let next = try #require(first.next)
+        let second = try catalogValue(await catalog.active(token: token, after: next, limit: 1))
+        #expect(second.reservations == [Catalog.reservation(account: accounts[1].id, epoch: epochs[1])])
+        let cursor = try #require(second.next)
+        #expect(catalogUnavailable(await catalog.active(token: token, after: cursor, limit: 1)))
+        #expect(catalogRejected(await catalog.active(token: token, after: cursor, limit: 1)))
+
+        let recovered = try catalogValue(await catalog.recover())
+        #expect(catalogUnavailable(await catalog.active(token: recovered, limit: 128)))
+        #expect(catalogRejected(await catalog.active(token: recovered)))
+    }
+
+    @Test func activeChecksOwnersBeforeTheCursorToo() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let accounts = try (0..<3).map { try account("cursor-\($0)") }.sorted {
+            JournalFormat.less(.init(item: $0.id, episode: nil), .init(item: $1.id, episode: nil))
+        }
+        let epochs = [identifier(1000), identifier(1001), identifier(1002)]
+        func entries(_ epochs: [UUID]) -> [JournalFormat.Entry] {
+            zip(accounts, epochs).map {
+                .init(scope: .init(item: $0.0.id, episode: nil), candidate: $0.1)
+            }
+        }
+        try install(entries(epochs), parent: parent)
+        let page = try catalogValue(await catalog.active(token: token, limit: 1))
+        let cursor = try #require(page.next)
+        // Position a cursor after the first account, then synthesize a corrupt snapshot with
+        // that same revision; legitimate catalog mutations would instead invalidate the cursor.
+        try install(entries([epochs[0], epochs[1], epochs[0]]), parent: parent)
+        let second = try catalogValue(await catalog.active(token: token, after: cursor, limit: 1))
+        let last = try #require(second.next)
+        #expect(catalogUnavailable(await catalog.active(token: token, after: last, limit: 1)))
+        #expect(catalogRejected(await catalog.active(token: token)))
     }
 
     @Test(arguments: ["completion", "retirement", "duplicateEpoch", "reservedEpoch", "pendingTag", "activeTag"])
