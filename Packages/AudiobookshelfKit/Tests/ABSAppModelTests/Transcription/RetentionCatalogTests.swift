@@ -1,4 +1,5 @@
 import ABSCore
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -21,6 +22,11 @@ private func catalogRejected<T>(_ result: Catalog.Result<T>) -> Bool {
 
 private func catalogIndeterminate<T>(_ result: Catalog.Result<T>) -> Bool {
     if case .indeterminate = result { return true }
+    return false
+}
+
+private func catalogUnavailable<T>(_ result: Catalog.Result<T>) -> Bool {
+    if case .unavailable = result { return true }
     return false
 }
 
@@ -57,6 +63,142 @@ private final class CatalogFault: Sendable {
 
     private func account(_ user: String) throws -> Catalog.Account {
         Catalog.Account(address: try #require(ServerAddress("https://example.invalid/abs")), userID: user)
+    }
+
+    private func identifier(_ number: Int) -> UUID {
+        UUID(uuidString: String(format: "00000000-0000-0000-0000-%012X", number))!
+    }
+
+    // Install generated, correctly checksummed records into an otherwise empty, locked catalog.
+    private func install(_ entries: [JournalFormat.Entry], parent: URL) throws {
+        let state = parent.appendingPathComponent("TranscriptRetention")
+            .appendingPathComponent(Catalog.journalReservation.epoch.uuidString)
+            .appendingPathComponent("state")
+        let original = try Data(contentsOf: state)
+        var data = Data(original.dropLast(32))
+        for entry in entries.sorted(by: { JournalFormat.less($0.scope, $1.scope) }) {
+            data.append(JournalFormat.encode(entry))
+        }
+        data.append(contentsOf: SHA256.hash(data: data))
+        let file = try FileHandle(forWritingTo: state)
+        defer { try? file.close() }
+        try file.truncate(atOffset: 0)
+        try file.write(contentsOf: data)
+        try file.synchronize()
+    }
+
+    @Test func discoveryScansAreBoundedForLargePagesAndTombstoneHistory() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let scans = Mutex(0)
+        var hooks = RetentionJournal.Hooks()
+        hooks.scan = { scans.withLock { $0 += 1 } }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        let token = try catalogValue(await catalog.recover())
+        var entries: [JournalFormat.Entry] = []
+        var expectedActive: [Catalog.Reservation] = []
+        var expectedPending: [Catalog.Reservation] = []
+        for number in 1...160 {
+            let account = identifier(number)
+            let epoch = identifier(1000 + number)
+            let reservation = Catalog.reservation(account: account, epoch: epoch)
+            entries.append(.init(scope: .init(item: account, episode: nil), candidate: epoch))
+            if number.isMultiple(of: 2) {
+                entries.append(.init(scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account))
+                if number.isMultiple(of: 4) {
+                    entries.append(.init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: account))
+                } else {
+                    expectedPending.append(reservation)
+                }
+            } else {
+                expectedActive.append(reservation)
+            }
+        }
+        for number in 2000..<2200 {
+            let epoch = identifier(number)
+            let account = identifier(9000 + number)
+            entries.append(.init(scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account))
+            entries.append(.init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: account))
+        }
+        try install(entries, parent: parent)
+
+        scans.withLock { $0 = 0 }
+        let firstActive = try catalogValue(await catalog.active(token: token, limit: 128))
+        let activeScans = scans.withLock { $0 }
+        #expect(activeScans <= 4)
+        #expect(firstActive.reservations == Array(expectedActive.prefix(64)))
+        let activeNext = try #require(firstActive.next)
+        let lastActive = try catalogValue(await catalog.active(token: token, after: activeNext, limit: 128))
+        #expect(firstActive.reservations + lastActive.reservations == expectedActive)
+        #expect(lastActive.next == nil)
+
+        scans.withLock { $0 = 0 }
+        let firstPending = try catalogValue(await catalog.pending(token: token, limit: 128))
+        let pendingScans = scans.withLock { $0 }
+        #expect(pendingScans <= 4)
+        #expect(firstPending.reservations == expectedPending)
+        var cursor = try #require(firstPending.next)
+        repeat {
+            let page = try catalogValue(await catalog.pending(token: token, after: cursor, limit: 128))
+            #expect(page.reservations.isEmpty)
+            guard let next = page.next else { break }
+            cursor = next
+        } while true
+    }
+
+    @Test(arguments: ["completion", "retirement", "duplicateEpoch", "reservedEpoch", "pendingTag", "activeTag"])
+    func discoveryRejectsMalformedCatalogRecords(kind: String) async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let account = identifier(1)
+        let epoch = identifier(1000)
+        var entries: [JournalFormat.Entry] = [
+            .init(
+                scope: .init(item: account, episode: nil),
+                candidate: kind == "reservedEpoch" ? Catalog.journalReservation.epoch : epoch),
+            .init(
+                scope: .init(item: epoch, episode: Catalog.retirementTag),
+                candidate: kind == "retirement" ? identifier(2) : account),
+        ]
+        if kind == "completion" {
+            entries.append(.init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: identifier(2)))
+        }
+        if kind == "duplicateEpoch" {
+            entries.append(.init(scope: .init(item: identifier(2), episode: nil), candidate: epoch))
+        }
+        if kind.hasSuffix("Tag") {
+            entries.append(.init(scope: .init(item: identifier(9999), episode: identifier(3)), candidate: account))
+        }
+        try install(entries, parent: parent)
+        if ["retirement", "duplicateEpoch", "reservedEpoch", "activeTag"].contains(kind) {
+            #expect(catalogUnavailable(await catalog.active(token: token, limit: 2)))
+        } else {
+            #expect(catalogUnavailable(await catalog.pending(token: token, limit: 1)))
+        }
+        #expect(catalogRejected(await catalog.active(token: token)))
+    }
+
+    @Test func malformedLookaheadIsCheckedOnlyWhenItsPageIsVisited() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let account = identifier(1)
+        let first = identifier(1000)
+        let second = identifier(1001)
+        try install(
+            [
+                .init(scope: .init(item: first, episode: Catalog.retirementTag), candidate: account),
+                .init(scope: .init(item: second, episode: Catalog.retirementTag), candidate: account),
+                .init(scope: .init(item: second, episode: Catalog.completionTag), candidate: identifier(2)),
+            ], parent: parent)
+        let page = try catalogValue(await catalog.pending(token: token, limit: 1))
+        #expect(page.reservations == [Catalog.reservation(account: account, epoch: first)])
+        let next = try #require(page.next)
+        #expect(catalogUnavailable(await catalog.pending(token: token, after: next, limit: 1)))
+        #expect(catalogRejected(await catalog.pending(token: token)))
     }
 
     @Test func epochCollisionNeverReassignsActiveOrRetiredEpoch() async throws {

@@ -261,6 +261,7 @@ enum JournalFormat {
         let fd: Int32
         let header: Header
         let count: Int64
+        let scan: @Sendable () -> Void
     }
 
     private static let magic = Data([0x41, 0x42, 0x53, 0x52, 0x4a, 0x30, 0x30, 0x31])
@@ -309,7 +310,9 @@ enum JournalFormat {
             ))
     }
 
-    static func read(_ fd: Int32, reservation: RetentionJournal.Reservation) throws -> OpenFile {
+    static func read(
+        _ fd: Int32, reservation: RetentionJournal.Reservation, scan: @escaping @Sendable () -> Void = {}
+    ) throws -> OpenFile {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_size >= headerLength + digestLength,
             (info.st_size - Int64(headerLength + digestLength)) % Int64(entryLength) == 0,
@@ -338,7 +341,7 @@ enum JournalFormat {
         }
         let header = Header(
             reservation: reservation, generation: uuid(raw[56..<72]), revision: revision, state: state)
-        let file = OpenFile(fd: fd, header: header, count: count)
+        let file = OpenFile(fd: fd, header: header, count: count, scan: scan)
         var previous: RetentionJournal.Scope?
         try forEach(in: file) { entry in
             if let previous, !less(previous, entry.scope) { throw RetentionJournal.OpenError.unavailable }
@@ -356,6 +359,7 @@ enum JournalFormat {
     }
 
     static func forEach(in file: OpenFile, body: (Entry) throws -> Void) throws {
+        file.scan()
         guard lseek(file.fd, off_t(headerLength), SEEK_SET) == headerLength else {
             throw RetentionJournal.OpenError.unavailable
         }

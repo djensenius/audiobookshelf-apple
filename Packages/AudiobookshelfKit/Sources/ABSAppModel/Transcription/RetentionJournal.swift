@@ -77,6 +77,7 @@ actor RetentionJournal {
         var visit: @Sendable (FaultPoint, Int32) throws -> Void = { _, _ in }
         var getProtectionClass: @Sendable (Int32) -> Int32 = { fcntl($0, F_GETPROTECTIONCLASS) }
         var setProtectionClass: @Sendable (Int32, Int32) -> Int32 = { fcntl($0, F_SETPROTECTIONCLASS, $1) }
+        var scan: @Sendable () -> Void = {}
     }
 
     enum OpenError: Error {
@@ -303,7 +304,7 @@ actor RetentionJournal {
             // Settle a previous rename before treating its contents as authority. An error is
             // never interpreted as an absent reservation or an established retirement.
             guard fcntl(fd, F_FULLFSYNC) == 0, fsync(directory) == 0 else { throw OpenError.unavailable }
-            let file = try JournalFormat.read(fd, reservation: reservation)
+            let file = try JournalFormat.read(fd, reservation: reservation, scan: hooks.scan)
             return file
         } catch {
             close(fd)

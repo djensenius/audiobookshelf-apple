@@ -212,9 +212,16 @@ extension RetentionJournal {
             }
             let more = found.count > limit
             if more { found.removeLast() }
+            let epochs = Set(found.map(\.scope.item))
+            var completions: [UUID: UUID] = [:]
+            try JournalFormat.forEach(in: old) { entry in
+                if entry.scope.episode == RetentionCatalog.completionTag, epochs.contains(entry.scope.item) {
+                    completions[entry.scope.item] = entry.candidate
+                }
+            }
             var pending: [Reservation] = []
             for entry in found {
-                let completion = try JournalFormat.find(catalogCompletionScope(entry.scope.item), in: old)
+                let completion = completions[entry.scope.item]
                 guard completion == nil || completion == entry.candidate else {
                     invalidateGeneration()
                     return .unavailable
@@ -260,6 +267,13 @@ extension RetentionJournal {
             }
             let more = found.count > limit
             if more { found.removeLast() }
+            let epochs = Set(found.map(\.candidate))
+            var retirements: [UUID: UUID] = [:]
+            try JournalFormat.forEach(in: old) { entry in
+                if entry.scope.episode == RetentionCatalog.retirementTag, epochs.contains(entry.scope.item) {
+                    retirements[entry.scope.item] = entry.candidate
+                }
+            }
             var active: [Reservation] = []
             for entry in found {
                 let account = entry.scope.item
@@ -268,7 +282,7 @@ extension RetentionJournal {
                     invalidateGeneration()
                     return .unavailable
                 }
-                let retired = try JournalFormat.find(catalogRetirementScope(epoch), in: old)
+                let retired = retirements[epoch]
                 guard retired == nil || retired == account else {
                     invalidateGeneration()
                     return .unavailable
