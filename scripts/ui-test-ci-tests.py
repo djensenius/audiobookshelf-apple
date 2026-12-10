@@ -260,6 +260,7 @@ class WorkflowTests(unittest.TestCase):
         step = self.step(ipad, "UI tests on the iPad simulator (regular width)")
         self.assertIn("timeout-minutes: 35", step)
         self.assertIn("ABS_UI_ACTION: test-without-building", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/FixtureNavigationDiagnosticsTests", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchNavigationTests", step)

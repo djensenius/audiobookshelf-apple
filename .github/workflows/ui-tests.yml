@@ -217,6 +217,7 @@ jobs:
           ABS_UI_ACTION: test-without-building
         run: |
           scripts/with-runner-diagnostics.sh scripts/ui-test-ci.sh \
+            -only-testing:AudiobookshelfUITests/FixtureNavigationDiagnosticsTests \
             -only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu \
             -only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext \
             -only-testing:AudiobookshelfUITests/SearchNavigationTests

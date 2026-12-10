@@ -389,14 +389,24 @@ extension XCTestCase {
         guard !tab.isHittable else { return }
         let selected = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' AND selected == true")).firstMatch
-        XCTAssertTrue(
-            selected.exists && selected.isHittable,
-            "The tab bar is hidden; target: \(tab.debugDescription); selected: \(selected.debugDescription)\n\(app.debugDescription)"
-        )
+        assertSelectedTabIsHittable(selected, target: tab, in: app)
         selected.press()
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: tab)
         XCTAssertEqual(
             XCTWaiter().wait(for: [hittable], timeout: Self.fixtureTimeout), .completed, "The tab bar didn't expand")
+    }
+
+    /// Asserts the selected tab can expand the bar, reporting the accessibility tree on failure.
+    @MainActor
+    func assertSelectedTabIsHittable(_ selected: XCUIElement, target: XCUIElement, in app: XCUIApplication) {
+        let exists = selected.exists
+        let hittable = exists && selected.isHittable
+        XCTAssertTrue(
+            hittable,
+            "The tab bar is hidden; selected exists: \(exists), hittable: \(exists ? String(hittable) : "not queried")"
+                + "\nTarget: \(target.debugDescription)\nSelected: \(selected.debugDescription)"
+                + "\nApp hierarchy: \(app.debugDescription)"
+        )
     }
 
     @MainActor
