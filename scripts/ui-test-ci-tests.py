@@ -31,6 +31,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = runpy.run_path(str(ROOT / "scripts/ui-test-results.py"))
+IPAD_EVIDENCE = runpy.run_path(str(ROOT / "scripts/ui-test-ipad-evidence.py"))
 BUNDLE = "AudiobookshelfUITests"
 LIMITS = ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "600",
           "-maximum-test-execution-time-allowance", "600"]
@@ -115,6 +116,15 @@ def timed_out(name):
     # Stopped by the time allowance: no repetition, as the runner ended.
     return case(name, "Failed", [{"nodeType": "Failure Message",
                                   "name": "Test exceeded execution time allowance of 10 minutes"}])
+
+
+def diagnostic_case(children=None, result="Expected Failure"):
+    if children is None:
+        children = [
+            {"nodeType": "Expected Failure", "name": "The connect screen has no selected tab: connect.address"},
+            {"nodeType": "Expected Failure", "name": "The connect screen has no selected tab: tab.library"},
+        ]
+    return case("testMissingSelectedTabReportsHierarchy()", result, children)
 
 
 def suite(name, *cases, result=None):
@@ -260,12 +270,23 @@ class WorkflowTests(unittest.TestCase):
         step = self.step(ipad, "UI tests on the iPad simulator (regular width)")
         self.assertIn("timeout-minutes: 35", step)
         self.assertIn("ABS_UI_ACTION: test-without-building", step)
+        self.assertIn("-only-testing:AudiobookshelfUITests/FixtureNavigationDiagnosticsTests", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext", step)
         self.assertIn("-only-testing:AudiobookshelfUITests/SearchNavigationTests", step)
         upload = self.step(ipad, "Upload the iPad UI test results")
-        self.assertIn("if: failure() && steps.ipad-ui-tests.outcome == 'failure'", upload)
+        self.assertIn("steps.ipad-ui-tests.outcome == 'failure' || steps.ipad-retry-evidence.outcome == 'failure'",
+                      upload)
         self.assertIn("name: ui-tests-ipad-attempt-${{ github.run_attempt }}", upload)
+        inspect = self.step(ipad, "Inspect iPad retry evidence")
+        self.assertIn("!cancelled() && steps.ipad-ui-tests.outcome == 'success'", inspect)
+        self.assertIn("python3 scripts/ui-test-ipad-evidence.py", inspect)
+        retry = self.step(ipad, "Upload iPad retry evidence")
+        self.assertIn("!cancelled() && steps.ipad-retry-evidence.outputs.upload == 'true'", retry)
+        self.assertIn("path: ${{ steps.ipad-retry-evidence.outputs.path }}", retry)
+        self.assertIn("name: ui-tests-ipad-retry-attempt-${{ github.run_attempt }}", retry)
+        self.assertIn("retention-days: 7", retry)
+        self.assertIn("if-no-files-found: error", retry)
 
     def test_aggregate_runs_fail_closed_and_only_accepts_both_successes(self):
         job = self.job("ui-tests")
@@ -390,6 +411,146 @@ class ResultTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, re.escape(message)):
                     self.verify_passed(tree, retried_now)
 
+    def test_diagnostic_retry_requires_both_named_synthetic_failures(self):
+        test = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy"
+        valid = diagnostic_case()
+        warning = {"nodeType": "Runtime Warning", "name": "A runtime warning"}
+        for node in (valid, diagnostic_case(valid["children"], "Passed"),
+                     diagnostic_case(valid["children"] + [warning])):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.verify_passed(report(suite("FixtureNavigationDiagnosticsTests", node)), [test])
+            self.assertIn(f"Passed when run again: {test}()", output.getvalue())
+
+        invalid = [
+            diagnostic_case([]),
+            diagnostic_case([], "Passed"),
+            case("testMissingSelectedTabReportsHierarchy()", "Passed"),
+            diagnostic_case(valid["children"][:1]),
+            diagnostic_case(valid["children"][:1], "Passed"),
+            diagnostic_case([valid["children"][0], valid["children"][0]]),
+            diagnostic_case(valid["children"] + [{"nodeType": "Failure Message", "name": "unexpected"}]),
+            diagnostic_case(valid["children"] + [{"nodeType": "Failure Message", "name": "unexpected"}], "Passed"),
+            diagnostic_case(valid["children"] + [{"nodeType": "Runtime Warning", "result": "Failed"}]),
+            diagnostic_case(valid["children"], "Skipped"),
+            diagnostic_case(valid["children"], "Failed"),
+        ]
+        for node in invalid:
+            with self.subTest(node=node), self.assertRaisesRegex(ValueError, "Not passed when run again"):
+                self.verify_passed(report(suite("FixtureNavigationDiagnosticsTests", node)), [test])
+        other = f"{BUNDLE}/OtherTests/testMissingSelectedTabReportsHierarchy"
+        with self.assertRaisesRegex(ValueError, "Not passed when run again"):
+            self.verify_passed(report(suite("OtherTests", valid)), [other])
+
+
+class IPadRetryEvidenceTests(unittest.TestCase):
+    inspect = staticmethod(IPAD_EVIDENCE["inspect"])
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="ipad-retry-evidence.")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.bundle = self.root / ".build/ui-tests/first.xcresult"
+        self.bundle.mkdir(parents=True)
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        xcrun = binaries / "xcrun"
+        xcrun.write_text(f"#!{sys.executable}\n" + FAKE_XCRUN)
+        xcrun.chmod(0o700)
+        self.output = self.root / "output"
+        self.output.touch()
+        self.env = dict(os.environ, CASE_ROOT=str(self.root), GITHUB_OUTPUT=str(self.output),
+                        PATH=str(binaries) + os.pathsep + os.environ["PATH"])
+
+    def tree(self, *tests):
+        return report(suite("FixtureNavigationDiagnosticsTests", diagnostic_case()),
+                      suite("MiniPlayerTests", *tests))
+
+    def run_evidence(self, first, retried=None, expected=0):
+        (self.bundle / "tests.json").write_text(json.dumps(first))
+        if retried is not None:
+            bundle = self.bundle.parent / "retried.xcresult"
+            bundle.mkdir()
+            (bundle / "tests.json").write_text(json.dumps(retried))
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/ui-test-ipad-evidence.py")],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result
+
+    def test_only_real_repetitions_trigger_retry_artifacts(self):
+        clean = self.tree(case("testMini()"))
+        self.assertEqual(self.inspect(clean), ([], []))
+        result = self.run_evidence(clean)
+        self.assertIn("No iPad UI test retry", result.stdout)
+        self.assertEqual(self.output.read_text(), "")
+
+        repeated = self.tree(passed_on_retry("testMini()"))
+        name = f"{BUNDLE}/MiniPlayerTests/testMini()"
+        self.assertEqual(self.inspect(repeated), ([name], []))
+        result = self.run_evidence(repeated)
+        self.assertIn("iPad UI retry evidence: .build/ui-tests/first.xcresult", result.stdout)
+        self.assertEqual(self.output.read_text(), "upload=true\npath=.build/ui-tests/first.xcresult\n")
+
+    def test_separate_retry_keeps_first_bundle(self):
+        first = self.tree(failed_twice("testMini()"))
+        again = report(suite("MiniPlayerTests", case("testMini()")))
+        result = self.run_evidence(first, again)
+        self.assertIn("Passed when run again:", result.stdout)
+        self.assertEqual(self.output.read_text(), "upload=true\npath=.build/ui-tests/first.xcresult\n")
+
+    def test_separate_diagnostic_retry_requires_real_expected_failures(self):
+        name = "testMissingSelectedTabReportsHierarchy()"
+        first = report(suite("FixtureNavigationDiagnosticsTests", failed_twice(name)))
+        again = report(suite("FixtureNavigationDiagnosticsTests", diagnostic_case()))
+        repeated, failed = self.inspect(first, again)
+        self.assertEqual(repeated, failed)
+        invalid = report(suite("FixtureNavigationDiagnosticsTests", case(name, "Passed")))
+        with self.assertRaisesRegex(ValueError, "Not passed when run again"):
+            self.inspect(first, invalid)
+
+    def test_incomplete_or_failed_evidence_fails_closed(self):
+        diagnostic = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy()"
+        invalid = report(suite("FixtureNavigationDiagnosticsTests",
+                               case("testMissingSelectedTabReportsHierarchy()", "Passed")))
+        failed = report(suite("FixtureNavigationDiagnosticsTests",
+                              diagnostic_case([repetition("First Run", "Failed"),
+                                               repetition("Retry 1", "Expected Failure")], "Failed")))
+        malformed = self.tree(case("testMini()", "Passed", [repetition("Retry 1", "Passed")]))
+        missing_repetitions = self.tree(case("testMini()", "Passed", details="Passed after 1 retry"))
+        contradictory = self.tree(case("testMini()", "Passed",
+                                       [repetition("First Run", "Failed"), repetition("Retry 1", "Failed")]))
+        hidden_failure = self.tree(case("testMini()", "Passed", [{"nodeType": "Failure Message", "name": "failed"}]))
+        unknown = self.tree(case("testMini()", "Passed", [{"nodeType": "Unknown", "name": "unknown"}]))
+        for tree in (invalid, failed, malformed, missing_repetitions, contradictory, hidden_failure, unknown,
+                     report(suite("MiniPlayerTests", case("testMini()")))):
+            with self.subTest(tree=tree), self.assertRaises(ValueError):
+                self.inspect(tree)
+        self.assertIn(diagnostic, RESULTS["test_cases"](failed))
+        result = self.run_evidence(failed, expected=1)
+        self.assertIn("xcodebuild succeeded but its result bundle reports failed tests", result.stderr)
+        self.assertEqual(self.output.read_text(), "")
+
+    def test_unreadable_bundle_fails_closed(self):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/ui-test-ipad-evidence.py")],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("iPad retry evidence unavailable", result.stderr)
+        self.assertEqual(self.output.read_text(), "")
+
+    def test_oversized_bundle_uploads_bounded_failure_messages(self):
+        with (self.bundle / "large").open("wb") as file:
+            file.truncate(100 * 1024 * 1024 + 1)
+        result = self.run_evidence(self.tree(passed_on_retry("testMini()")))
+        self.assertIn("without attachments", result.stdout)
+        self.assertEqual(self.output.read_text(), "upload=true\npath=.build/ui-retry-evidence/summary.json\n")
+        summary = json.loads((self.root / ".build/ui-retry-evidence/summary.json").read_text())
+        self.assertEqual(summary["tests"][0]["issues"], ["Timed out while evaluating UI query"])
+
+    def test_symlinked_bundle_content_fails_closed(self):
+        (self.bundle / "link").symlink_to(self.root)
+        result = self.run_evidence(self.tree(passed_on_retry("testMini()")), expected=1)
+        self.assertIn("symbolic link", result.stderr)
+        self.assertEqual(self.output.read_text(), "")
+
 
 class ScriptTests(unittest.TestCase):
     def setUp(self):
@@ -465,6 +626,18 @@ class ScriptTests(unittest.TestCase):
             {"exit": 65, "tests": tree}, {"exit": 0, "selected": selected(tree)},
             {"exit": 65, "tests": report(suite("FailingTests", timed_out("testOne()")))},
         ], 65)
+
+    def test_diagnostic_failure_then_verified_expected_failures_passes(self):
+        name = "testMissingSelectedTabReportsHierarchy()"
+        test = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/{name[:-2]}"
+        first = report(suite("FixtureNavigationDiagnosticsTests", failed_twice(name)))
+        again = report(suite("FixtureNavigationDiagnosticsTests", diagnostic_case()))
+        self.env["GITHUB_ACTIONS"] = "true"
+        result = self.run_script([
+            {"exit": 65, "tests": first}, {"exit": 0, "selected": selected(first)}, {"exit": 0, "tests": again},
+        ], 0)
+        self.assertIn(f"Passed when run again: {test}()", result.stdout)
+        self.assertIn(f"Failed, then passed when run again: {test}", result.stdout)
 
     def test_a_run_again_that_exits_0_without_passing_each_test_fails_the_step(self):
         tree = first_run(failed_twice("testOne()"), failed_twice("testTwo()"))
