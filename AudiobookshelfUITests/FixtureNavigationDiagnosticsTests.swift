@@ -32,7 +32,7 @@ final class FixtureNavigationDiagnosticsTests: XCTestCase {
                     && selectedAndApp.count == 2 && selectedAndApp[0].contains("tab.")
                     && selectedAndApp[1].contains("connect.address")
             }
-            XCTExpectFailure("The connect screen has no selected tab", options: options) {
+            XCTExpectFailure("The connect screen has no selected tab: \(identifier)", options: options) {
                 assertSelectedTabIsHittable(selected, target: target, in: app)
             }
         }

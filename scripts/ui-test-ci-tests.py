@@ -117,6 +117,15 @@ def timed_out(name):
                                   "name": "Test exceeded execution time allowance of 10 minutes"}])
 
 
+def diagnostic_case(children=None, result="Expected Failure"):
+    if children is None:
+        children = [
+            {"nodeType": "Expected Failure", "name": "The connect screen has no selected tab: connect.address"},
+            {"nodeType": "Expected Failure", "name": "The connect screen has no selected tab: tab.library"},
+        ]
+    return case("testMissingSelectedTabReportsHierarchy()", result, children)
+
+
 def suite(name, *cases, result=None):
     failed = any(child.get("result") == "Failed" for child in cases)
     return {"nodeType": "Test Suite", "name": name, "result": result or ("Failed" if failed else "Passed"),
@@ -391,6 +400,30 @@ class ResultTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, re.escape(message)):
                     self.verify_passed(tree, retried_now)
 
+    def test_diagnostic_retry_requires_both_named_synthetic_failures(self):
+        test = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy"
+        valid = diagnostic_case()
+        warning = {"nodeType": "Runtime Warning", "name": "A runtime warning"}
+        for node in (valid, diagnostic_case(valid["children"] + [warning])):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.verify_passed(report(suite("FixtureNavigationDiagnosticsTests", node)), [test])
+            self.assertIn(f"Passed when run again: {test}()", output.getvalue())
+
+        invalid = [
+            diagnostic_case([]),
+            diagnostic_case(valid["children"][:1]),
+            diagnostic_case([valid["children"][0], valid["children"][0]]),
+            diagnostic_case(valid["children"] + [{"nodeType": "Failure Message", "name": "unexpected"}]),
+            diagnostic_case(valid["children"] + [{"nodeType": "Runtime Warning", "result": "Failed"}]),
+            diagnostic_case(valid["children"], "Skipped"),
+        ]
+        for node in invalid:
+            with self.subTest(node=node), self.assertRaisesRegex(ValueError, "Not passed when run again"):
+                self.verify_passed(report(suite("FixtureNavigationDiagnosticsTests", node)), [test])
+        other = f"{BUNDLE}/OtherTests/testMissingSelectedTabReportsHierarchy"
+        with self.assertRaisesRegex(ValueError, "Not passed when run again"):
+            self.verify_passed(report(suite("OtherTests", valid)), [other])
+
 
 class ScriptTests(unittest.TestCase):
     def setUp(self):
@@ -466,6 +499,18 @@ class ScriptTests(unittest.TestCase):
             {"exit": 65, "tests": tree}, {"exit": 0, "selected": selected(tree)},
             {"exit": 65, "tests": report(suite("FailingTests", timed_out("testOne()")))},
         ], 65)
+
+    def test_diagnostic_failure_then_verified_expected_failures_passes(self):
+        name = "testMissingSelectedTabReportsHierarchy()"
+        test = f"{BUNDLE}/FixtureNavigationDiagnosticsTests/{name[:-2]}"
+        first = report(suite("FixtureNavigationDiagnosticsTests", failed_twice(name)))
+        again = report(suite("FixtureNavigationDiagnosticsTests", diagnostic_case()))
+        self.env["GITHUB_ACTIONS"] = "true"
+        result = self.run_script([
+            {"exit": 65, "tests": first}, {"exit": 0, "selected": selected(first)}, {"exit": 0, "tests": again},
+        ], 0)
+        self.assertIn(f"Passed when run again: {test}()", result.stdout)
+        self.assertIn(f"Failed, then passed when run again: {test}", result.stdout)
 
     def test_a_run_again_that_exits_0_without_passing_each_test_fails_the_step(self):
         tree = first_run(failed_twice("testOne()"), failed_twice("testTwo()"))

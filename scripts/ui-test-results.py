@@ -21,9 +21,14 @@ BUNDLES = ("UI test bundle", "Unit test bundle")
 # (-retry-tests-on-failure) is "Passed", with a failed "Repetition" child.
 RESULTS = ("Passed", "Failed", "Skipped", "Expected Failure")
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+DIAGNOSTIC_TEST = "AudiobookshelfUITests/FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy()"
+DIAGNOSTIC_FAILURES = {
+    "The connect screen has no selected tab: connect.address",
+    "The connect screen has no selected tab: tab.library",
+}
 
 
-def test_cases(report):
+def test_cases(report, diagnostic_retry=False):
     """{"<bundle>/<class>/<method>()": result} for every test case, as -enumerate-tests names them.
 
     Raises ValueError for a failure that isn't a test case's (a failure message, or a failed
@@ -44,6 +49,19 @@ def test_cases(report):
             identifier = "/".join([*path, name])
             if identifier in cases:
                 raise ValueError(f"{identifier} appears twice")
+            # Only this test deliberately records two strict, matched synthetic failures. Its
+            # successful xcresult is "Expected Failure", not "Passed"; don't admit any other
+            # expected failures or a result missing either piece of evidence.
+            if diagnostic_retry and identifier == DIAGNOSTIC_TEST and result == "Expected Failure":
+                children = node.get("children")
+                if isinstance(children, list) and all(isinstance(child, dict) for child in children):
+                    failures = [child.get("name") for child in children if child.get("nodeType") == "Expected Failure"]
+                    other = [child for child in children if child.get("nodeType") != "Expected Failure"]
+                    if (len(failures) == 2 and set(failures) == DIAGNOSTIC_FAILURES
+                            and all(not child.get("children") and child.get("result") in (None, "Passed")
+                                    for child in children)
+                            and all(child.get("nodeType") == "Runtime Warning" for child in other)):
+                        result = "Passed"
             cases[identifier] = result
             return result == "Failed"
         if kind == "Test Plan" and path == []:
@@ -99,7 +117,7 @@ def failed_tests(report, enumeration, limit):
 
 def verify_passed(report, retried):
     """Raises ValueError unless the run ran exactly the `retried` tests and each passed."""
-    cases = test_cases(report)
+    cases = test_cases(report, diagnostic_retry=True)
     expected = {identifier + "()" for identifier in retried}
     if not retried or set(cases) != expected:
         raise ValueError(f"Expected results for {sorted(expected)}, got {sorted(cases)}")

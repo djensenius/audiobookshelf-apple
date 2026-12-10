@@ -105,7 +105,10 @@ its result bundle (`xcrun xcresulttool get test-results tests`) and the tests it
 to three tests failed, it runs only those once more, without building
 (`ABS_UI_ACTION=test-without-building`), with the same 10-minute limit. That run decides: the
 step passes only if each of those tests ran and passed, and it then adds a *UI tests passed when
-run again* warning annotation naming them. A test is run again only if its result is *Failed*
+run again* warning annotation naming them. The diagnostic-only
+`FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy` reports *Expected Failure*
+on success: its retry is accepted only with both named, strictly matched synthetic failures in the
+result. Other expected failures still fail the retry gate. A test is run again only if its result is *Failed*
 (it failed twice, ran out of time or crashed); one that passed on the runner's retry, was
 skipped or is an expected failure isn't. Anything else (a build error, a crash outside a test,
 an `xcodebuild` stopped by a signal, tests without a result, more than three failures, results
