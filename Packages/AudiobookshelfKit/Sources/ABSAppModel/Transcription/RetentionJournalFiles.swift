@@ -371,6 +371,7 @@ enum JournalFormat {
         private var failed = false
 
         init(_ file: OpenFile) throws {
+            file.scan()
             guard file.count >= 0 else { throw RetentionJournal.OpenError.unavailable }
             let (entries, overflow) = file.count.multipliedReportingOverflow(by: Int64(entryLength))
             let (end, endOverflow) = entries.addingReportingOverflow(Int64(headerLength))

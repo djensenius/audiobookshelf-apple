@@ -94,6 +94,210 @@ private final class CatalogFault: Sendable {
         try file.synchronize()
     }
 
+    @Test(
+        arguments: ["recover", "current", "activate", "retire", "cleanup", "pending", "active"],
+        ["tag", "reserved", "orphan", "duplicate", "owner", "completion", "missingPointer"])
+    func unrelatedCorruptionFailsBeforeEveryOperation(operation: String, kind: String) async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        let token = try catalogValue(await catalog.recover())
+        let owner = try account("owner")
+        let newAccount = try account("new")
+        let reservation = try catalogValue(await attempt(catalog, owner, replacing: nil, token: token))
+        _ = try catalogValue(await catalog.retire(reservation, token: token))
+        let observed = try catalogValue(await catalog.current(newAccount, token: token))
+        let epoch = identifier(1000)
+        let account = identifier(2)
+        let pointer = JournalFormat.Entry(scope: .init(item: account, episode: nil), candidate: epoch)
+        let retirement = JournalFormat.Entry(
+            scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account)
+        var entries: [JournalFormat.Entry] = [
+            .init(scope: .init(item: owner.id, episode: nil), candidate: reservation.epoch),
+            .init(scope: .init(item: reservation.epoch, episode: Catalog.retirementTag), candidate: owner.id),
+        ]
+        switch kind {
+        case "tag":
+            entries.append(.init(scope: .init(item: epoch, episode: identifier(3)), candidate: account))
+        case "reserved":
+            entries.append(
+                .init(scope: .init(item: account, episode: nil), candidate: Catalog.journalReservation.epoch))
+        case "orphan":
+            entries.append(.init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: account))
+        case "duplicate":
+            entries += [pointer, .init(scope: .init(item: identifier(4), episode: nil), candidate: epoch)]
+        case "owner":
+            entries += [pointer, .init(scope: retirement.scope, candidate: identifier(4))]
+        case "completion":
+            entries += [
+                pointer, retirement,
+                .init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: identifier(4)),
+            ]
+        default:
+            entries.append(retirement)
+        }
+        try install(entries, parent: parent)
+        let before = try Data(contentsOf: stateURL(parent))
+        let directory = stateURL(parent).deletingLastPathComponent()
+        let staging = directory.appendingPathComponent(".pending-" + UUID().uuidString)
+        #expect(
+            FileManager.default.createFile(atPath: staging.path, contents: nil, attributes: [.posixPermissions: 0o600]))
+        switch operation {
+        case "recover": #expect(catalogUnavailable(await catalog.recover()))
+        case "current": #expect(catalogUnavailable(await catalog.current(owner, token: token)))
+        case "activate":
+            #expect(catalogUnavailable(await catalog.activate(newAccount, replacing: nil, observed: observed)))
+        case "retire": #expect(catalogUnavailable(await catalog.retire(reservation, token: token)))
+        case "cleanup": #expect(catalogUnavailable(await catalog.cleanupCompleted(reservation, token: token)))
+        case "pending": #expect(catalogUnavailable(await catalog.pending(token: token, limit: 1)))
+        default: #expect(catalogUnavailable(await catalog.active(token: token, limit: 1)))
+        }
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+        #expect(FileManager.default.fileExists(atPath: staging.path))
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path).allSatisfy {
+                !$0.hasPrefix(".scratch-")
+            })
+        #expect(catalogRejected(await catalog.current(owner, token: token)))
+    }
+
+    @Test(arguments: ["limit", "write", "protection", "closeFirst", "closeSecond"])
+    func scratchFailureFencesMutationAndRecovery(kind: String) async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let armed = Mutex(false)
+        let closes = Mutex(0)
+        let writes = Mutex(0)
+        var hooks = RetentionJournal.Hooks()
+        hooks.visit = { _, _ in writes.withLock { $0 += 1 } }
+        hooks.catalogSortHooks = {
+            var sort = RetentionExternalSort.Hooks()
+            sort.storage.action = { operation in
+                if armed.withLock({ $0 }), kind == "write", operation == .write { return .fail }
+                return .proceed
+            }
+            sort.storage.fileFailure = { file, operation in
+                guard armed.withLock({ $0 }) else { return false }
+                if kind == "protection", file == .second, operation == .getProtection { return true }
+                if operation == .close, file == .second {
+                    let count = closes.withLock { $0 }
+                    return (kind == "closeFirst" && count == 0) || (kind == "closeSecond" && count == 2)
+                }
+                return false
+            }
+            sort.storage.didClose = { _, _ in closes.withLock { $0 += 1 } }
+            return sort
+        }
+        if kind == "limit" { hooks.catalogScratchLimit = 64 }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        let token = try catalogValue(await catalog.recover())
+        let owner = try account("scratch")
+        let reservation = try catalogValue(await attempt(catalog, owner, replacing: nil, token: token))
+        // The small cap is exercised only after a record exists.
+        closes.withLock { $0 = 0 }
+        writes.withLock { $0 = 0 }
+        armed.withLock { $0 = true }
+        let before = try Data(contentsOf: stateURL(parent))
+        #expect(catalogUnavailable(await catalog.retire(reservation, token: token)))
+        #expect(writes.withLock { $0 } == 0)
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+        #expect(catalogRejected(await catalog.current(owner, token: token)))
+        closes.withLock { $0 = 0 }
+        #expect(catalogUnavailable(await catalog.recover()))
+        #expect(writes.withLock { $0 } == 0)
+        let directory = stateURL(parent).deletingLastPathComponent()
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path).allSatisfy {
+                !$0.hasPrefix(".scratch-")
+            })
+    }
+
+    @Test func bothSortsCloseBeforeMutation() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let armed = Mutex(false)
+        let closes = Mutex(0)
+        let observed = Mutex<[Int]>([])
+        var hooks = RetentionJournal.Hooks()
+        hooks.catalogSortHooks = {
+            var sort = RetentionExternalSort.Hooks()
+            sort.storage.didClose = { _, result in
+                if armed.withLock({ $0 }), result == 0 { closes.withLock { $0 += 1 } }
+            }
+            return sort
+        }
+        hooks.visit = { _, _ in
+            if armed.withLock({ $0 }) {
+                let count = closes.withLock { $0 }
+                observed.withLock { $0.append(count) }
+            }
+        }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        let token = try catalogValue(await catalog.recover())
+        let owner = try account("close-order")
+        let reservation = try catalogValue(await attempt(catalog, owner, replacing: nil, token: token))
+        armed.withLock { $0 = true }
+        _ = try catalogValue(await catalog.retire(reservation, token: token))
+        #expect(closes.withLock { $0 } == 4)
+        #expect(observed.withLock { !$0.isEmpty && $0.allSatisfy { $0 == 4 } })
+        let directory = stateURL(parent).deletingLastPathComponent()
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path).allSatisfy {
+                !$0.hasPrefix(".scratch-")
+            })
+    }
+
+    @Test func recoveryClosesBothSortsBeforeCleaningStaging() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let directory = stateURL(parent).deletingLastPathComponent()
+        let staging = directory.appendingPathComponent(".pending-" + UUID().uuidString)
+        let armed = Mutex(false)
+        let checks = Mutex<[Bool]>([])
+        var hooks = RetentionJournal.Hooks()
+        hooks.catalogSortHooks = {
+            var sort = RetentionExternalSort.Hooks()
+            sort.storage.didClose = { _, result in
+                if armed.withLock({ $0 }) {
+                    let present = FileManager.default.fileExists(atPath: staging.path)
+                    checks.withLock { $0.append(result == 0 && present) }
+                }
+            }
+            return sort
+        }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        _ = try catalogValue(await catalog.recover())
+        #expect(
+            FileManager.default.createFile(atPath: staging.path, contents: nil, attributes: [.posixPermissions: 0o600]))
+        armed.withLock { $0 = true }
+        _ = try catalogValue(await catalog.recover())
+        #expect(checks.withLock { $0.count == 4 && $0.allSatisfy { $0 } })
+        #expect(!FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    @Test func reservedAdmissionRevalidatesAfterRecovery() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let validations = Mutex(0)
+        var hooks = RetentionJournal.Hooks()
+        hooks.catalogSortHooks = {
+            let number = validations.withLock {
+                $0 += 1
+                return $0
+            }
+            var sort = RetentionExternalSort.Hooks()
+            sort.storage.fileFailure = { file, operation in
+                number == 2 && file == .second && operation == .close
+            }
+            return sort
+        }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        #expect(catalogUnavailable(await catalog.recover()))
+        #expect(validations.withLock { $0 } == 2)
+        let data = try Data(contentsOf: stateURL(parent))
+        #expect(data[88] == JournalFormat.State.reserved.rawValue)
+    }
+
     @Test func discoveryScansAreBoundedForLargePagesAndTombstoneHistory() async throws {
         let parent = try root()
         defer { try? FileManager.default.removeItem(at: parent) }
@@ -123,7 +327,7 @@ private final class CatalogFault: Sendable {
         }
         for number in 2000..<2200 {
             let epoch = identifier(number)
-            let account = identifier(9000 + number)
+            let account = identifier(1 + number % 160)
             entries.append(.init(scope: .init(item: epoch, episode: Catalog.retirementTag), candidate: account))
             entries.append(.init(scope: .init(item: epoch, episode: Catalog.completionTag), candidate: account))
         }
@@ -132,7 +336,7 @@ private final class CatalogFault: Sendable {
         scans.withLock { $0 = 0 }
         let firstActive = try catalogValue(await catalog.active(token: token, limit: 128))
         let activeScans = scans.withLock { $0 }
-        #expect(activeScans <= 4)
+        #expect(activeScans == 5)
         #expect(firstActive.reservations == Array(expectedActive.prefix(64)))
         let activeNext = try #require(firstActive.next)
         let lastActive = try catalogValue(await catalog.active(token: token, after: activeNext, limit: 128))
@@ -142,7 +346,7 @@ private final class CatalogFault: Sendable {
         scans.withLock { $0 = 0 }
         let firstPending = try catalogValue(await catalog.pending(token: token, limit: 128))
         let pendingScans = scans.withLock { $0 }
-        #expect(pendingScans <= 4)
+        #expect(pendingScans == 5)
         #expect(firstPending.reservations == expectedPending)
         var cursor = try #require(firstPending.next)
         repeat {
@@ -171,12 +375,9 @@ private final class CatalogFault: Sendable {
                 + [.init(scope: .init(item: unrelated.id, episode: nil), candidate: otherEpoch)],
             parent: parent)
 
-        #expect(
-            try catalogValue(await catalog.current(unrelated, token: token)).state
-                == .active(Catalog.reservation(account: unrelated.id, epoch: otherEpoch)))
         scans.withLock { $0 = 0 }
         #expect(catalogUnavailable(await catalog.current(owners[duplicate], token: token)))
-        #expect(scans.withLock { $0 } <= 4)
+        #expect(scans.withLock { $0 } <= 6)
         #expect(catalogRejected(await catalog.current(unrelated, token: token)))
     }
 
@@ -193,18 +394,9 @@ private final class CatalogFault: Sendable {
             JournalFormat.Entry(scope: .init(item: $0.0.id, episode: nil), candidate: $0.1)
         }
         try install(entries, parent: parent)
-        let first = try catalogValue(await catalog.active(token: token, limit: 1))
-        #expect(first.reservations == [Catalog.reservation(account: accounts[0].id, epoch: epochs[0])])
-        let next = try #require(first.next)
-        let second = try catalogValue(await catalog.active(token: token, after: next, limit: 1))
-        #expect(second.reservations == [Catalog.reservation(account: accounts[1].id, epoch: epochs[1])])
-        let cursor = try #require(second.next)
-        #expect(catalogUnavailable(await catalog.active(token: token, after: cursor, limit: 1)))
-        #expect(catalogRejected(await catalog.active(token: token, after: cursor, limit: 1)))
-
-        let recovered = try catalogValue(await catalog.recover())
-        #expect(catalogUnavailable(await catalog.active(token: recovered, limit: 128)))
-        #expect(catalogRejected(await catalog.active(token: recovered)))
+        #expect(catalogUnavailable(await catalog.active(token: token, limit: 1)))
+        #expect(catalogRejected(await catalog.active(token: token, limit: 1)))
+        #expect(catalogUnavailable(await catalog.recover()))
     }
 
     @Test func activeChecksOwnersBeforeTheCursorToo() async throws {
@@ -227,9 +419,7 @@ private final class CatalogFault: Sendable {
         // Position a cursor after the first account, then synthesize a corrupt snapshot with
         // that same revision; legitimate catalog mutations would instead invalidate the cursor.
         try install(entries([epochs[0], epochs[1], epochs[0]]), parent: parent)
-        let second = try catalogValue(await catalog.active(token: token, after: cursor, limit: 1))
-        let last = try #require(second.next)
-        #expect(catalogUnavailable(await catalog.active(token: token, after: last, limit: 1)))
+        #expect(catalogUnavailable(await catalog.active(token: token, after: cursor, limit: 1)))
         #expect(catalogRejected(await catalog.active(token: token)))
     }
 
@@ -293,11 +483,8 @@ private final class CatalogFault: Sendable {
                 .init(scope: .init(item: second, episode: Catalog.retirementTag), candidate: account),
             ], parent: parent)
         scans.withLock { $0 = 0 }
-        let page = try catalogValue(await catalog.pending(token: token, limit: 1))
-        #expect(scans.withLock { $0 } <= 4)
-        #expect(page.reservations == [Catalog.reservation(account: account, epoch: first)])
-        let cursor = try #require(page.next)
-        #expect(catalogUnavailable(await catalog.pending(token: token, after: cursor, limit: 1)))
+        #expect(catalogUnavailable(await catalog.pending(token: token, limit: 1)))
+        #expect(scans.withLock { $0 } <= 6)
         #expect(catalogRejected(await catalog.pending(token: token)))
     }
 
@@ -442,7 +629,7 @@ private final class CatalogFault: Sendable {
         #expect(catalogRejected(await catalog.active(token: token)))
     }
 
-    @Test func malformedLookaheadIsCheckedOnlyWhenItsPageIsVisited() async throws {
+    @Test func malformedLookaheadFailsBeforeFirstPage() async throws {
         let parent = try root()
         defer { try? FileManager.default.removeItem(at: parent) }
         let catalog = try Catalog(create: true, parent: parent)
@@ -456,10 +643,7 @@ private final class CatalogFault: Sendable {
                 .init(scope: .init(item: second, episode: Catalog.retirementTag), candidate: account),
                 .init(scope: .init(item: second, episode: Catalog.completionTag), candidate: identifier(2)),
             ], parent: parent)
-        let page = try catalogValue(await catalog.pending(token: token, limit: 1))
-        #expect(page.reservations == [Catalog.reservation(account: account, epoch: first)])
-        let next = try #require(page.next)
-        #expect(catalogUnavailable(await catalog.pending(token: token, after: next, limit: 1)))
+        #expect(catalogUnavailable(await catalog.pending(token: token, limit: 1)))
         #expect(catalogRejected(await catalog.pending(token: token)))
     }
 

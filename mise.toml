@@ -128,6 +128,10 @@ xcrun swiftc -j 2 -swift-version 6 -strict-concurrency=complete -parse-as-librar
   Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournal.swift \
   Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournalFiles.swift \
   Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionCatalog.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionCatalogValidation.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionExternalSort.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionScratchFiles.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionScratchStorage.swift \
   scripts/retention-journal-crash-check.swift -o "$scratch/retention-crash"
 "$scratch/retention-crash"
 """

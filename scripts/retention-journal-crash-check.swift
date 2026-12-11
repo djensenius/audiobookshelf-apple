@@ -168,8 +168,8 @@ struct RetentionJournalCrashCheck {
             .appendingPathComponent(RetentionCatalog.journalReservation.epoch.uuidString)
         guard
             try FileManager.default.contentsOfDirectory(atPath: directory.path)
-                .allSatisfy({ !$0.hasPrefix(".pending-") })
-        else { throw Failure(message: "catalog abandoned staging was not removed") }
+                .allSatisfy({ !$0.hasPrefix(".pending-") && !$0.hasPrefix(".scratch-") })
+        else { throw Failure(message: "catalog staging or scratch remained after recovery") }
     }
 
     private static func catalogChild() async throws {

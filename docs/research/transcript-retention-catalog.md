@@ -54,6 +54,17 @@ must revalidate and coordinate actual delivery and credential transitions. Recov
 settle either side of an interrupted write; the caller must inspect the recovered state.
 Neither hash detects malicious modification or rollback of a complete valid file.
 
+Every catalog read validates the entire verified, pinned journal with two protected
+external sorts under the journal actor's directory lock, including before recovery
+removes staging or advances the generation and before reserved admission. The first
+checks epoch uniqueness, tags, ownership and completion; the second requires every
+retirement owner to retain an account pointer. That pointer may name a later epoch:
+historical ownership or chronology cannot be proven from these records. Both sorts and
+all scratch closes must succeed before a catalog result or mutation. Scratch is unlinked
+before content, capped at 1 GiB combined logical length, and failures fail closed without
+a selected-epoch fallback. The cap excludes source and staged journals, does not bound
+physical allocation or latency, and does not guarantee secure erasure.
+
 The journal owns its advisory filesystem lock for the catalog owner's lifetime and
 serializes its own filesystem operations. It never waits for transcript writers/readers,
 credential operations or network work. The test-only fault hooks must not be used for

@@ -78,6 +78,8 @@ actor RetentionJournal {
         var getProtectionClass: @Sendable (Int32) -> Int32 = { fcntl($0, F_GETPROTECTIONCLASS) }
         var setProtectionClass: @Sendable (Int32, Int32) -> Int32 = { fcntl($0, F_SETPROTECTIONCLASS, $1) }
         var scan: @Sendable () -> Void = {}
+        var catalogScratchLimit: Int64 = RetentionScratchStorage.maximumLength
+        var catalogSortHooks: @Sendable () -> RetentionExternalSort.Hooks = { .init() }
     }
 
     enum OpenError: Error {
@@ -305,6 +307,16 @@ actor RetentionJournal {
             // never interpreted as an absent reservation or an established retirement.
             guard fcntl(fd, F_FULLFSYNC) == 0, fsync(directory) == 0 else { throw OpenError.unavailable }
             let file = try JournalFormat.read(fd, reservation: reservation, scan: hooks.scan)
+            // Both sorts and their checked scratch closes finish synchronously under this actor's
+            // pinned directory and lock, before recovery cleanup or any catalog result/write.
+            if reservation == RetentionCatalog.journalReservation {
+                try RetentionCatalogValidation.validate(
+                    file: file, directory: directory, directoryURL: directoryURL,
+                    format: .init(
+                        retirement: RetentionCatalog.retirementTag, completion: RetentionCatalog.completionTag,
+                        reservedEpoch: RetentionCatalog.journalReservation.epoch),
+                    limit: hooks.catalogScratchLimit, hooks: hooks.catalogSortHooks())
+            }
             return file
         } catch {
             close(fd)
