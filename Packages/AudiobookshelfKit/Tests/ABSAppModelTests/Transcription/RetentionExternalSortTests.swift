@@ -9,6 +9,23 @@ private typealias ScratchStorage = RetentionScratchStorage
 private typealias ScratchFiles = RetentionScratchFiles
 private struct SortFixtureError: Error {}
 
+private final class ReleasedBuffers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = 0
+
+    func recordRelease() {
+        lock.lock()
+        defer { lock.unlock() }
+        released += 1
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return released
+    }
+}
+
 @Suite(.timeLimit(.minutes(1))) struct RetentionExternalSortTests {
     private func withDirectory(_ body: (URL, Int32) throws -> Void) throws {
         let url = FileManager.default.temporaryDirectory
@@ -91,6 +108,43 @@ private struct SortFixtureError: Error {}
             try run(input, url: url, directory: directory, runRecords: runRecords, hooks: hooks) { output.append($0) }
             #expect(output == input.sorted { $0.lexicographicallyPrecedes($1) })
             #expect(passes == (runRecords == 1 ? 9 : 2))
+        }
+    }
+
+    @Test func initialRunDoesNotRetainProducerBackingBuffers() throws {
+        try withDirectory { url, directory in
+            let recordCount = 32
+            let recordSize = Sort.maximumRecordLength
+            let backingSize = 262_144
+            let released = ReleasedBuffers()
+            var produced = 0
+            var consumed = 0
+            try Sort.sort(
+                directory: directory, directoryURL: url, recordLength: recordSize,
+                next: {
+                    // This is checked while the first run is still filling, not after its flush.
+                    #expect(released.count == produced)
+                    guard produced < recordCount else { return nil }
+                    let bytes = UnsafeMutableRawPointer.allocate(byteCount: backingSize, alignment: 1)
+                    bytes.initializeMemory(as: UInt8.self, repeating: UInt8(recordCount - produced), count: backingSize)
+                    let owner = Data(
+                        bytesNoCopy: bytes, count: backingSize,
+                        deallocator: .custom { pointer, _ in
+                            pointer.deallocate()
+                            released.recordRelease()
+                        })
+                    let slice = owner[1024..<(1024 + recordSize)]
+                    #expect(released.count == produced)
+                    produced += 1
+                    return slice
+                },
+                provisional: { value in
+                    consumed += 1
+                    #expect(value == Data(repeating: UInt8(consumed), count: recordSize))
+                })
+            #expect(produced == recordCount)
+            #expect(consumed == recordCount)
+            #expect(released.count == recordCount)
         }
     }
 

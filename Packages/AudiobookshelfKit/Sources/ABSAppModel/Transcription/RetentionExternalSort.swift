@@ -116,7 +116,9 @@ enum RetentionExternalSort {
                         break
                     }
                     guard value.count == recordLength else { throw Error.invalid }
-                    run.append(value)
+                    // A small Data slice may retain an arbitrarily large producer-owned buffer.
+                    // The copying bytes initializer bounds every retained run record.
+                    run.append(value.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) })
                 }
                 run.sort(by: less)
                 for value in run {
