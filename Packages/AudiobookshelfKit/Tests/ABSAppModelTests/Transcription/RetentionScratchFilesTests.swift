@@ -132,6 +132,136 @@ private struct ScratchTestError: Error {}
         }
     }
 
+    private func exerciseProtectionFailure(_ operation: Scratch.Operation, occurrence: Int) throws {
+        try withDirectory { url, directory in
+            var calls = 0
+            var closeResults: [Int32] = []
+            var bodyCalled = false
+            let hooks = Scratch.Hooks(
+                fail: { current in
+                    guard current == operation else { return false }
+                    calls += 1
+                    return calls == occurrence
+                },
+                didClose: { closeResults.append($0) })
+            let error = try failure {
+                try Scratch.withFile(directory: directory, directoryURL: url, hooks: hooks) { _ in
+                    bodyCalled = true
+                }
+            }
+            let phase: Scratch.Phase = operation == .getProtection && occurrence >= 3 ? .unlink : .protection
+            #expect(error.phase == phase)
+            #expect(error.cleanup.isEmpty)
+            #expect(error.unresolvedName == nil)
+            #expect(calls == occurrence)
+            #expect(!bodyCalled)
+            #expect(closeResults == [0])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: url.path).isEmpty)
+        }
+    }
+
+    @Test(arguments: [1, 2, 3, 4])
+    func injectedProtectionGetErrorResultsFailClosed(occurrence: Int) throws {
+        try exerciseProtectionFailure(.getProtection, occurrence: occurrence)
+    }
+
+    @Test func injectedProtectionSetErrorResultFailsClosed() throws {
+        try exerciseProtectionFailure(.setProtection, occurrence: 1)
+    }
+
+    @Test func injectedUnlinkErrorResultRunsOwnedCleanup() throws {
+        try withDirectory { url, directory in
+            var operations: [Scratch.Operation] = []
+            var closeResults: [Int32] = []
+            var bodyCalled = false
+            let hooks = Scratch.Hooks(
+                fail: { operation in
+                    operations.append(operation)
+                    return operation == .unlink
+                },
+                didClose: { closeResults.append($0) })
+            let error = try failure {
+                try Scratch.withFile(directory: directory, directoryURL: url, hooks: hooks) { _ in
+                    bodyCalled = true
+                }
+            }
+            #expect(error.phase == .unlink)
+            #expect(error.cleanup.isEmpty)
+            #expect(error.unresolvedName == nil)
+            #expect(operations.filter { $0 == .unlink || $0 == .cleanupUnlink } == [.unlink, .cleanupUnlink])
+            #expect(!bodyCalled)
+            #expect(closeResults == [0])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: url.path).isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func injectedCleanupUnlinkErrorReportsProtectedEmptyResidual(failClose: Bool) throws {
+        try withDirectory { url, directory in
+            var operations: [Scratch.Operation] = []
+            var closeResults: [Int32] = []
+            var bodyCalled = false
+            let hooks = Scratch.Hooks(
+                fail: { operation in
+                    operations.append(operation)
+                    return operation == .unlink || operation == .cleanupUnlink || (operation == .close && failClose)
+                },
+                didClose: { closeResults.append($0) })
+            let error = try failure {
+                try Scratch.withFile(directory: directory, directoryURL: url, hooks: hooks) { _ in
+                    bodyCalled = true
+                }
+            }
+            #expect(error.phase == .unlink)
+            #expect(error.cleanup == (failClose ? [.unlink, .close] : [.unlink]))
+            let name = try #require(error.unresolvedName)
+            #expect(operations.filter { $0 == .unlink || $0 == .cleanupUnlink } == [.unlink, .cleanupUnlink])
+            #expect(!bodyCalled)
+            #expect(closeResults == [0])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: url.path) == [name])
+            var info = stat()
+            #expect(fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0)
+            #expect(info.st_size == 0)
+            #expect(info.st_nlink == 1)
+            #expect(info.st_uid == geteuid())
+            #expect(info.st_mode & 0o7777 == 0o600)
+            #expect(
+                try url.appendingPathComponent(name).resourceValues(forKeys: [.fileProtectionKey]).fileProtection
+                    == .completeUntilFirstUserAuthentication)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func injectedCloseErrorIsReportedWithoutRetrying(throwFromBody: Bool) throws {
+        try withDirectory { url, directory in
+            var closeAttempts = 0
+            var closeResults: [Int32] = []
+            var bodyCalled = false
+            let hooks = Scratch.Hooks(
+                fail: { operation in
+                    if operation == .close {
+                        closeAttempts += 1
+                        return true
+                    }
+                    return false
+                },
+                didClose: { closeResults.append($0) })
+            let error = try failure {
+                try Scratch.withFile(directory: directory, directoryURL: url, hooks: hooks) { _ in
+                    bodyCalled = true
+                    if throwFromBody { throw ScratchTestError() }
+                }
+            }
+            #expect(bodyCalled)
+            #expect(error.phase == (throwFromBody ? .body : nil))
+            #expect(error.cleanup == [.close])
+            #expect(error.unresolvedName == nil)
+            #expect(closeAttempts == 1)
+            #expect(closeResults == [0])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: url.path).isEmpty)
+        }
+    }
+
     @Test func createCollisionDoesNotRemoveExistingEntry() throws {
         try withDirectory { url, directory in
             let bytes = Data([13, 17])

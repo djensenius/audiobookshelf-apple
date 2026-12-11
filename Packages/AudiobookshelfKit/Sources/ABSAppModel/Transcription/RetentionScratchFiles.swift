@@ -39,9 +39,49 @@ enum RetentionScratchFiles {
         case afterClose
     }
 
-    /// Generated-fixture fault seam. No scratch descriptor is exposed before unlink.
+    enum Operation: Equatable, Sendable {
+        case getProtection, setProtection, unlink, cleanupUnlink, close
+    }
+
+    /// Generated-fixture fault seam. It can only force failures, not bypass real checks.
+    /// A simulated close failure still closes the owned descriptor once and reports the real
+    /// close result separately; it does not model whether a real failing close released it.
+    /// No scratch descriptor is exposed before unlink.
     struct Hooks {
+        var fail: (Operation) -> Bool = { _ in false }
+        var didClose: (Int32) -> Void = { _ in }
         var visit: (Point, String) throws -> Void = { _, _ in }
+
+        init(
+            fail: @escaping (Operation) -> Bool = { _ in false },
+            didClose: @escaping (Int32) -> Void = { _ in },
+            visit: @escaping (Point, String) throws -> Void = { _, _ in }
+        ) {
+            self.fail = fail
+            self.didClose = didClose
+            self.visit = visit
+        }
+
+        init(_ visit: @escaping (Point, String) throws -> Void) {
+            self.init(visit: visit)
+        }
+    }
+
+    private static func protectionClass(_ fd: Int32, hooks: Hooks) -> Int32 {
+        if hooks.fail(.getProtection) { return -1 }
+        return fcntl(fd, F_GETPROTECTIONCLASS)
+    }
+
+    private static func setProtectionClass(_ fd: Int32, hooks: Hooks) -> Int32 {
+        if hooks.fail(.setProtection) { return -1 }
+        return fcntl(fd, F_SETPROTECTIONCLASS, JournalFiles.protectionClassC)
+    }
+
+    private static func unlink(
+        directory: Int32, name: String, operation: Operation, hooks: Hooks
+    ) -> Int32 {
+        if hooks.fail(operation) { return -1 }
+        return unlinkat(directory, name, 0)
     }
 
     static func withFile<T>(
@@ -76,9 +116,9 @@ enum RetentionScratchFiles {
             try FileManager.default.setAttributes(
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                 ofItemAtPath: directoryURL.appendingPathComponent(name).path)
-            guard fcntl(fd, F_GETPROTECTIONCLASS) == JournalFiles.protectionClassC,
-                fcntl(fd, F_SETPROTECTIONCLASS, JournalFiles.protectionClassC) == 0,
-                fcntl(fd, F_GETPROTECTIONCLASS) == JournalFiles.protectionClassC
+            guard protectionClass(fd, hooks: hooks) == JournalFiles.protectionClassC,
+                setProtectionClass(fd, hooks: hooks) == 0,
+                protectionClass(fd, hooks: hooks) == JournalFiles.protectionClassC
             else { throw Failure(phase: phase, cleanup: []) }
 
             phase = .verification
@@ -96,14 +136,14 @@ enum RetentionScratchFiles {
             try hooks.visit(.beforeUnlink, name)
             try checkDirectory(directory, url: directoryURL)
             try checkNamedFile(fd, directory: directory, name: name)
-            guard fcntl(fd, F_GETPROTECTIONCLASS) == JournalFiles.protectionClassC,
-                unlinkat(directory, name, 0) == 0
+            guard protectionClass(fd, hooks: hooks) == JournalFiles.protectionClassC,
+                unlink(directory: directory, name: name, operation: .unlink, hooks: hooks) == 0
             else { throw Failure(phase: phase, cleanup: []) }
             linked = false
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_nlink == 0, info.st_size == 0,
                 info.st_uid == geteuid(), info.st_mode & 0o7777 == 0o600,
-                fcntl(fd, F_GETPROTECTIONCLASS) == JournalFiles.protectionClassC
+                protectionClass(fd, hooks: hooks) == JournalFiles.protectionClassC
             else { throw Failure(phase: phase, cleanup: []) }
             phase = .body
             value = try body(fd)
@@ -127,7 +167,7 @@ enum RetentionScratchFiles {
                 }
             }
             if cleanup.isEmpty {
-                if unlinkat(directory, name, 0) == 0 {
+                if unlink(directory: directory, name: name, operation: .cleanupUnlink, hooks: hooks) == 0 {
                     linked = false
                 } else {
                     cleanup.append(.unlink)
@@ -142,7 +182,11 @@ enum RetentionScratchFiles {
             }
             // Do not retry close after an error: the descriptor may already have been released
             // and reused. Surface the error, including when another operation already failed.
-            if close(fd) != 0, !cleanup.contains(.close) { cleanup.append(.close) }
+            let failClose = hooks.fail(.close)
+            let closeResult = close(fd)
+            hooks.didClose(closeResult)
+            let reportedCloseResult: Int32 = failClose ? -1 : closeResult
+            if reportedCloseResult != 0, !cleanup.contains(.close) { cleanup.append(.close) }
             do {
                 try hooks.visit(.afterClose, name)
             } catch {
