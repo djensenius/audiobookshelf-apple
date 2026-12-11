@@ -85,8 +85,8 @@ private struct StorageTestError: Error {}
                         } else {
                             try files.write(.first, offset: 6, bytes: Data([3]))
                         }
-                        #expect(ioCalls == before)
                     }
+                    #expect(ioCalls == before)
                     expectFailure(.poisoned) { _ = try files.length(of: .second) }
                 }
             }
