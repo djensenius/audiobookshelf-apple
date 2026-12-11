@@ -358,6 +358,84 @@ enum JournalFormat {
         return candidate
     }
 
+    /// Independent positional reads do not change the descriptor's shared seek position.
+    /// The caller must exhaust the cursor to verify its checksum and exact length.
+    struct Cursor {
+        private let file: OpenFile
+        private let end: Int64
+        private var position: Int64 = Int64(headerLength)
+        private var remaining: Int64
+        private var hash = SHA256()
+        private var previous: RetentionJournal.Scope?
+        private var finished = false
+        private var failed = false
+
+        init(_ file: OpenFile) throws {
+            guard file.count >= 0 else { throw RetentionJournal.OpenError.unavailable }
+            let (entries, overflow) = file.count.multipliedReportingOverflow(by: Int64(entryLength))
+            let (end, endOverflow) = entries.addingReportingOverflow(Int64(headerLength))
+            let (size, sizeOverflow) = end.addingReportingOverflow(Int64(digestLength))
+            var info = stat()
+            guard !overflow, !endOverflow, !sizeOverflow, fstat(file.fd, &info) == 0,
+                info.st_size == size
+            else { throw RetentionJournal.OpenError.unavailable }
+            let header = try Self.read(file.fd, offset: 0, count: headerLength)
+            guard header == encode(file.header) else { throw RetentionJournal.OpenError.unavailable }
+            self.file = file
+            self.end = end
+            remaining = file.count
+            hash.update(data: header)
+        }
+
+        mutating func next() throws -> Entry? {
+            guard !failed else { throw RetentionJournal.OpenError.unavailable }
+            if finished { return nil }
+            do {
+                if remaining == 0 {
+                    var info = stat()
+                    guard position == end, fstat(file.fd, &info) == 0,
+                        info.st_size == end + Int64(digestLength),
+                        Data(hash.finalize()) == (try Self.read(file.fd, offset: end, count: digestLength))
+                    else { throw RetentionJournal.OpenError.unavailable }
+                    finished = true
+                    return nil
+                }
+                let data = try Self.read(file.fd, offset: position, count: entryLength)
+                let raw = [UInt8](data)
+                guard raw[16] <= 1, raw[16] == 1 || Array(raw[17..<33]) == zero else {
+                    throw RetentionJournal.OpenError.unavailable
+                }
+                let scope = RetentionJournal.Scope(
+                    item: uuid(raw[0..<16]), episode: raw[16] == 1 ? uuid(raw[17..<33]) : nil)
+                guard previous.map({ less($0, scope) }) ?? true else {
+                    throw RetentionJournal.OpenError.unavailable
+                }
+                previous = scope
+                hash.update(data: data)
+                position += Int64(entryLength)
+                remaining -= 1
+                return Entry(scope: scope, candidate: uuid(raw[33..<49]))
+            } catch {
+                failed = true
+                throw error
+            }
+        }
+
+        private static func read(_ fd: Int32, offset: Int64, count: Int) throws -> Data {
+            var data = Data(count: count)
+            try data.withUnsafeMutableBytes { bytes in
+                var read = 0
+                while read < count {
+                    let amount = pread(fd, bytes.baseAddress!.advanced(by: read), count - read, offset + Int64(read))
+                    if amount < 0, errno == EINTR { continue }
+                    guard amount > 0 else { throw RetentionJournal.OpenError.unavailable }
+                    read += amount
+                }
+            }
+            return data
+        }
+    }
+
     static func forEach(in file: OpenFile, body: (Entry) throws -> Void) throws {
         file.scan()
         guard lseek(file.fd, off_t(headerLength), SEEK_SET) == headerLength else {
