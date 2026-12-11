@@ -173,7 +173,7 @@ private typealias Format = JournalFormat
 
     @Test func cursorRejectsTruncationAndInvalidCount() throws {
         try withFixture([pointer(1, 101)]) { _, _, file in
-            let invalid = Format.OpenFile(fd: file.fd, header: file.header, count: Int64.max)
+            let invalid = Format.OpenFile(fd: file.fd, header: file.header, count: Int64.max, scan: {})
             #expect(throws: (any Error).self) { _ = try Format.Cursor(invalid) }
             var cursor = try Format.Cursor(file)
             #expect(ftruncate(file.fd, 100) == 0)

@@ -19,9 +19,18 @@ app="$scratch/RetentionIOSCheck.app"
 mkdir "$app"
 cp scripts/retention-journal-ios-check.plist "$app/Info.plist"
 xcrun --sdk iphonesimulator swiftc -j 2 -swift-version 6 -strict-concurrency=complete -parse-as-library \
-  -target arm64-apple-ios27.0-simulator \
+  -target arm64-apple-ios27.0-simulator -module-name ABSCore -emit-module \
+  -emit-module-path "$scratch/ABSCore.swiftmodule" -emit-object \
+  Packages/AudiobookshelfKit/Sources/ABSCore/Utilities/ServerAddress.swift -o "$scratch/ABSCore.o"
+xcrun --sdk iphonesimulator swiftc -j 2 -swift-version 6 -strict-concurrency=complete -parse-as-library \
+  -target arm64-apple-ios27.0-simulator -I "$scratch" "$scratch/ABSCore.o" \
   Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournal.swift \
   Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournalFiles.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionCatalog.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionCatalogValidation.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionExternalSort.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionScratchFiles.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionScratchStorage.swift \
   scripts/retention-journal-ios-check.swift -o "$app/RetentionIOSCheck"
 codesign --force --sign - "$app"
 

@@ -29,6 +29,8 @@ enum RetentionScratchStorage {
         var action: (IO) -> Action = { _ in .proceed }
         var fileFailure: (File, RetentionScratchFiles.Operation) -> Bool = { _, _ in false }
         var didClose: (File, Int32) -> Void = { _, _ in }
+        /// Generated-data lifecycle seam; used to stop a child before unlink.
+        var visit: (File, RetentionScratchFiles.Point, String) throws -> Void = { _, _, _ in }
     }
 
     /// The closure receives no descriptor. An escaped handle is invalid as soon as the closure
@@ -42,7 +44,8 @@ enum RetentionScratchStorage {
         func fileHooks(_ file: File) -> RetentionScratchFiles.Hooks {
             RetentionScratchFiles.Hooks(
                 fail: { hooks.fileFailure(file, $0) },
-                didClose: { hooks.didClose(file, $0) })
+                didClose: { hooks.didClose(file, $0) },
+                visit: { try hooks.visit(file, $0, $1) })
         }
         return try RetentionScratchFiles.withFile(
             directory: directory, directoryURL: directoryURL, hooks: fileHooks(.first)

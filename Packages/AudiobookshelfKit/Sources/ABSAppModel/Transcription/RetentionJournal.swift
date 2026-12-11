@@ -37,7 +37,11 @@ actor RetentionJournal {
     }
 
     struct Token: Equatable, Sendable {
-        fileprivate let generation: UUID
+        let generation: UUID
+
+        fileprivate init(generation: UUID) {
+            self.generation = generation
+        }
     }
 
     struct Ticket: Equatable, Sendable {
@@ -68,11 +72,19 @@ actor RetentionJournal {
         case directorySynced
     }
 
+    enum ScratchCleanupOperation: Sendable {
+        case inspect, unlink, sync
+    }
+
     /// Synchronous, generated-data test seam. The descriptor at `protectedEmptyFile` is borrowed.
     struct Hooks: Sendable {
         var visit: @Sendable (FaultPoint, Int32) throws -> Void = { _, _ in }
         var getProtectionClass: @Sendable (Int32) -> Int32 = { fcntl($0, F_GETPROTECTIONCLASS) }
         var setProtectionClass: @Sendable (Int32, Int32) -> Int32 = { fcntl($0, F_SETPROTECTIONCLASS, $1) }
+        var scan: @Sendable () -> Void = {}
+        var catalogScratchLimit: Int64 = RetentionScratchStorage.maximumLength
+        var catalogSortHooks: @Sendable () -> RetentionExternalSort.Hooks = { .init() }
+        var scratchCleanupFailure: @Sendable (ScratchCleanupOperation) -> Bool = { _ in false }
     }
 
     enum OpenError: Error {
@@ -81,12 +93,12 @@ actor RetentionJournal {
         case indeterminate
     }
 
-    private let reservation: Reservation
+    let reservation: Reservation
     private let directory: Int32
     private let lock: Int32
     private let directoryURL: URL
     private let hooks: Hooks
-    private var generation: UUID?
+    private(set) var generation: UUID?
 
     /// The production root is in the app's private container, not the App Group. The alternate
     /// parent is internal solely for isolated tests. Never recreate an existing epoch on failure.
@@ -168,7 +180,10 @@ actor RetentionJournal {
         do {
             let old = try read()
             defer { close(old.fd) }
-            try JournalFiles.removeAbandonedStaging(directory: directory, directoryURL: directoryURL)
+            try JournalFiles.removeAbandonedStaging(
+                directory: directory, directoryURL: directoryURL,
+                cleanScratch: reservation == RetentionCatalog.journalReservation,
+                scratchFailure: hooks.scratchCleanupFailure)
             var header = old.header
             header.generation = UUID()
             do {
@@ -287,13 +302,29 @@ actor RetentionJournal {
         }
     }
 
-    private func read() throws -> JournalFormat.OpenFile {
+    // Actor-isolated transaction support for the catalog extension. These do not return
+    // Sendable descriptors or invoke callers; the extension must close each verified file.
+    func invalidateGeneration() {
+        generation = nil
+    }
+
+    func read() throws -> JournalFormat.OpenFile {
         let fd = try JournalFiles.openProtected(directory: directory, directoryURL: directoryURL, name: "state")
         do {
             // Settle a previous rename before treating its contents as authority. An error is
             // never interpreted as an absent reservation or an established retirement.
             guard fcntl(fd, F_FULLFSYNC) == 0, fsync(directory) == 0 else { throw OpenError.unavailable }
-            let file = try JournalFormat.read(fd, reservation: reservation)
+            let file = try JournalFormat.read(fd, reservation: reservation, scan: hooks.scan)
+            // Both sorts and their checked scratch closes finish synchronously under this actor's
+            // pinned directory and lock, before recovery cleanup or any catalog result/write.
+            if reservation == RetentionCatalog.journalReservation {
+                try RetentionCatalogValidation.validate(
+                    file: file, directory: directory, directoryURL: directoryURL,
+                    format: .init(
+                        retirement: RetentionCatalog.retirementTag, completion: RetentionCatalog.completionTag,
+                        reservedEpoch: RetentionCatalog.journalReservation.epoch),
+                    limit: hooks.catalogScratchLimit, hooks: hooks.catalogSortHooks())
+            }
             return file
         } catch {
             close(fd)
@@ -301,7 +332,7 @@ actor RetentionJournal {
         }
     }
 
-    private func replace(
+    func replace(
         _ old: JournalFormat.OpenFile, header: JournalFormat.Header, change: JournalFormat.Entry?
     ) -> Bool {
         do {
