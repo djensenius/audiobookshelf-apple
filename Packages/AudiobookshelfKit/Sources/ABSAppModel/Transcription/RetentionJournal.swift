@@ -72,6 +72,10 @@ actor RetentionJournal {
         case directorySynced
     }
 
+    enum ScratchCleanupOperation: Sendable {
+        case inspect, unlink, sync
+    }
+
     /// Synchronous, generated-data test seam. The descriptor at `protectedEmptyFile` is borrowed.
     struct Hooks: Sendable {
         var visit: @Sendable (FaultPoint, Int32) throws -> Void = { _, _ in }
@@ -80,6 +84,7 @@ actor RetentionJournal {
         var scan: @Sendable () -> Void = {}
         var catalogScratchLimit: Int64 = RetentionScratchStorage.maximumLength
         var catalogSortHooks: @Sendable () -> RetentionExternalSort.Hooks = { .init() }
+        var scratchCleanupFailure: @Sendable (ScratchCleanupOperation) -> Bool = { _ in false }
     }
 
     enum OpenError: Error {
@@ -175,7 +180,10 @@ actor RetentionJournal {
         do {
             let old = try read()
             defer { close(old.fd) }
-            try JournalFiles.removeAbandonedStaging(directory: directory, directoryURL: directoryURL)
+            try JournalFiles.removeAbandonedStaging(
+                directory: directory, directoryURL: directoryURL,
+                cleanScratch: reservation == RetentionCatalog.journalReservation,
+                scratchFailure: hooks.scratchCleanupFailure)
             var header = old.header
             header.generation = UUID()
             do {

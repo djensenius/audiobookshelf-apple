@@ -64,6 +64,12 @@ all scratch closes must succeed before a catalog result or mutation. Scratch is 
 before content, capped at 1 GiB combined logical length, and failures fail closed without
 a selected-epoch fallback. The cap excludes source and staged journals, does not bound
 physical allocation or latency, and does not guarantee secure erasure.
+After validation, recovery removes only canonical, private, owned, single-link, empty
+abandoned scratch files under the cooperative lock. A crash before protection assignment
+can leave such an empty file. Unexpected names or attributes fail closed and remain in
+place. If directory sync fails after unlink, recovery fails closed but cannot promise
+whether that unlink will persist or restore the entry. Path checks and unlink are not
+atomic against malicious same-UID mutation.
 
 The journal owns its advisory filesystem lock for the catalog owner's lifetime and
 serializes its own filesystem operations. It never waits for transcript writers/readers,

@@ -131,8 +131,13 @@ enum JournalFiles {
 
     /// Remove only this epoch's abandoned staging files after acquiring its exclusive lock.
     /// A crash before setting protection can leave an *empty* file; a nonempty staging file
-    /// must still have the expected protection. Enumeration uses one directory entry at a time.
-    static func removeAbandonedStaging(directory: Int32, directoryURL: URL) throws {
+    /// must still have the expected protection. Catalog scratch is removed only after global
+    /// validation. Enumeration uses one entry at a time under the cooperative lock; inspection
+    /// and unlink are not atomic against outsiders. A failed post-unlink fsync is uncertain.
+    static func removeAbandonedStaging(
+        directory: Int32, directoryURL: URL, cleanScratch: Bool = false,
+        scratchFailure: (RetentionJournal.ScratchCleanupOperation) -> Bool = { _ in false }
+    ) throws {
         let scanFD = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard scanFD >= 0 else { throw RetentionJournal.OpenError.unavailable }
         guard let stream = fdopendir(scanFD) else {
@@ -141,6 +146,7 @@ enum JournalFiles {
         }
         defer { closedir(stream) }
         var removed = false
+        var removedScratch = false
         while true {
             errno = 0
             guard let entry = readdir(stream) else {
@@ -150,24 +156,38 @@ enum JournalFiles {
             let name = withUnsafePointer(to: entry.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
             }
-            guard name.hasPrefix(".pending-") else { continue }
-            let identifier = String(name.dropFirst(".pending-".count))
+            let scratch = cleanScratch && name.hasPrefix(".scratch-")
+            guard scratch || name.hasPrefix(".pending-") else { continue }
+            let prefix = scratch ? ".scratch-" : ".pending-"
+            let identifier = String(name.dropFirst(prefix.count))
             guard let uuid = UUID(uuidString: identifier), uuid.uuidString == identifier else {
                 throw RetentionJournal.OpenError.unavailable
             }
             var info = stat()
-            guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+            guard !(scratch && scratchFailure(.inspect)),
+                fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
                 info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_uid == geteuid(),
                 info.st_nlink == 1, info.st_mode & 0o077 == 0
             else { throw RetentionJournal.OpenError.unavailable }
-            if info.st_size > 0 {
+            if scratch {
+                // Creation can stop before protection is assigned. Content is never written
+                // while named; do not remove an unexpected nonempty or non-private file.
+                guard info.st_size == 0, info.st_mode & 0o7000 == 0 else {
+                    throw RetentionJournal.OpenError.unavailable
+                }
+            } else if info.st_size > 0 {
                 let fd = try openProtected(directory: directory, directoryURL: directoryURL, name: name)
                 close(fd)
             }
-            guard unlinkat(directory, name, 0) == 0 else { throw RetentionJournal.OpenError.unavailable }
+            guard !(scratch && scratchFailure(.unlink)), unlinkat(directory, name, 0) == 0 else {
+                throw RetentionJournal.OpenError.unavailable
+            }
             removed = true
+            if scratch { removedScratch = true }
         }
-        if removed, fsync(directory) != 0 { throw RetentionJournal.OpenError.unavailable }
+        if removed, (removedScratch && scratchFailure(.sync)) || fsync(directory) != 0 {
+            throw RetentionJournal.OpenError.unavailable
+        }
     }
 
     /// Staging and destination are in the same pinned directory. F_FULLFSYNC is requested for

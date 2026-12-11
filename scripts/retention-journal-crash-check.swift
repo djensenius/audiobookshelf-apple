@@ -19,6 +19,8 @@ struct RetentionJournalCrashCheck {
     static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "catalog" {
             try await catalogChild()
+        } else if CommandLine.arguments.dropFirst().first == "scratch" {
+            try await scratchChild()
         } else if CommandLine.arguments.count > 1 {
             try await child()
         } else {
@@ -34,7 +36,61 @@ struct RetentionJournalCrashCheck {
                     print("PASS catalog process crash \(operation) \(point)")
                 }
             }
+            for point in ["afterCreate", "afterProtection"] {
+                try await checkScratch(point: point)
+                print("PASS catalog scratch process crash \(point)")
+            }
         }
+    }
+
+    private static func checkScratch(point: String) async throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("retention-scratch-crash-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let account = try generatedAccount("scratch")
+        let previous = try await prepareCatalog(parent: parent, account: account, operation: "retire")
+        let directory = parent.appendingPathComponent("TranscriptRetention")
+            .appendingPathComponent(RetentionCatalog.journalReservation.epoch.uuidString)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        process.arguments = ["scratch", point, parent.path]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationReason == .exit, process.terminationStatus == 79 else {
+            throw Failure(message: "scratch child did not exit at \(point)")
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter {
+            $0.hasPrefix(".scratch-")
+        }
+        guard names.count == 1,
+            (try FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(names[0]).path)[.size]
+                as? NSNumber)?.intValue == 0
+        else { throw Failure(message: "expected one empty abandoned scratch file") }
+        let catalog = try RetentionCatalog(create: false, parent: parent)
+        let token = try value(await catalog.recover())
+        guard try value(await catalog.current(account, token: token)).state == .active(previous),
+            try value(await catalog.pending(token: token)).reservations.isEmpty,
+            try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                .allSatisfy({ !$0.hasPrefix(".scratch-") && !$0.hasPrefix(".pending-") })
+        else { throw Failure(message: "scratch recovery lost authority or left staging") }
+    }
+
+    private static func scratchChild() async throws {
+        let args = CommandLine.arguments
+        guard args.count == 4 else { throw Failure(message: "invalid scratch child arguments") }
+        var hooks = RetentionJournal.Hooks()
+        hooks.catalogSortHooks = {
+            var sort = RetentionExternalSort.Hooks()
+            sort.storage.visit = { _, point, _ in
+                if String(describing: point) == args[2] { _exit(79) }
+            }
+            return sort
+        }
+        let catalog = try RetentionCatalog(create: false, parent: URL(fileURLWithPath: args[3]), hooks: hooks)
+        _ = await catalog.recover()
+        throw Failure(message: "scratch fault point was not reached")
     }
 
     private static func prepare(

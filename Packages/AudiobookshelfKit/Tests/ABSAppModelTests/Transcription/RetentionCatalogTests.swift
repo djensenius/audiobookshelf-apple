@@ -252,27 +252,109 @@ private final class CatalogFault: Sendable {
         defer { try? FileManager.default.removeItem(at: parent) }
         let directory = stateURL(parent).deletingLastPathComponent()
         let staging = directory.appendingPathComponent(".pending-" + UUID().uuidString)
+        let scratch = directory.appendingPathComponent(".scratch-" + UUID().uuidString)
         let armed = Mutex(false)
         let checks = Mutex<[Bool]>([])
+        let replacements = Mutex<[Bool]>([])
         var hooks = RetentionJournal.Hooks()
         hooks.catalogSortHooks = {
             var sort = RetentionExternalSort.Hooks()
             sort.storage.didClose = { _, result in
                 if armed.withLock({ $0 }) {
-                    let present = FileManager.default.fileExists(atPath: staging.path)
+                    let present =
+                        FileManager.default.fileExists(atPath: staging.path)
+                        && FileManager.default.fileExists(atPath: scratch.path)
                     checks.withLock { $0.append(result == 0 && present) }
                 }
             }
             return sort
         }
+        hooks.visit = { _, _ in
+            if armed.withLock({ $0 }) {
+                let removed =
+                    !FileManager.default.fileExists(atPath: staging.path)
+                    && !FileManager.default.fileExists(atPath: scratch.path)
+                replacements.withLock { $0.append(removed) }
+            }
+        }
         let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
         _ = try catalogValue(await catalog.recover())
         #expect(
             FileManager.default.createFile(atPath: staging.path, contents: nil, attributes: [.posixPermissions: 0o600]))
+        #expect(
+            FileManager.default.createFile(atPath: scratch.path, contents: nil, attributes: [.posixPermissions: 0o600]))
         armed.withLock { $0 = true }
         _ = try catalogValue(await catalog.recover())
         #expect(checks.withLock { $0.count == 4 && $0.allSatisfy { $0 } })
         #expect(!FileManager.default.fileExists(atPath: staging.path))
+        #expect(!FileManager.default.fileExists(atPath: scratch.path))
+        #expect(replacements.withLock { !$0.isEmpty && $0.allSatisfy { $0 } })
+    }
+
+    @Test(
+        arguments: [
+            "name", "lowercase", "nonempty", "symlink", "hardlink", "mode", "directory", "inspect", "unlink", "sync",
+        ])
+    func unsafeOrFailedScratchCleanupFailsRecovery(kind: String) async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let armed = Mutex(false)
+        let replacements = Mutex(0)
+        var hooks = RetentionJournal.Hooks()
+        hooks.visit = { _, _ in
+            if armed.withLock({ $0 }) { replacements.withLock { $0 += 1 } }
+        }
+        hooks.scratchCleanupFailure = { operation in
+            guard armed.withLock({ $0 }) else { return false }
+            return (kind == "inspect" && operation == .inspect)
+                || (kind == "unlink" && operation == .unlink) || (kind == "sync" && operation == .sync)
+        }
+        let catalog = try Catalog(create: true, parent: parent, hooks: hooks)
+        let token = try catalogValue(await catalog.recover())
+        let directory = stateURL(parent).deletingLastPathComponent()
+        let suffix =
+            kind == "name" ? "bad" : kind == "lowercase" ? "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" : UUID().uuidString
+        let scratch = directory.appendingPathComponent(".scratch-" + suffix)
+        if kind == "directory" {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        } else if kind == "symlink" {
+            try FileManager.default.createSymbolicLink(at: scratch, withDestinationURL: stateURL(parent))
+        } else {
+            #expect(
+                FileManager.default.createFile(
+                    atPath: scratch.path, contents: kind == "nonempty" ? Data([1]) : nil,
+                    attributes: [.posixPermissions: kind == "mode" ? 0o644 : 0o600]))
+            if kind == "hardlink" {
+                try FileManager.default.linkItem(at: scratch, to: parent.appendingPathComponent("alias"))
+            }
+        }
+        let before = try Data(contentsOf: stateURL(parent))
+        armed.withLock { $0 = true }
+        #expect(catalogUnavailable(await catalog.recover()))
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
+        #expect(replacements.withLock { $0 } == 0)
+        let remains = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .contains(scratch.lastPathComponent)
+        #expect(remains == (kind != "sync"))
+        #expect(catalogRejected(await catalog.active(token: token)))
+    }
+
+    @Test func corruptCatalogDoesNotCleanAbandonedScratch() async throws {
+        let parent = try root()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let catalog = try Catalog(create: true, parent: parent)
+        _ = try catalogValue(await catalog.recover())
+        let scratch = stateURL(parent).deletingLastPathComponent()
+            .appendingPathComponent(".scratch-" + UUID().uuidString)
+        #expect(
+            FileManager.default.createFile(atPath: scratch.path, contents: nil, attributes: [.posixPermissions: 0o600]))
+        try install(
+            [.init(scope: .init(item: identifier(1), episode: Catalog.completionTag), candidate: identifier(2))],
+            parent: parent)
+        let before = try Data(contentsOf: stateURL(parent))
+        #expect(catalogUnavailable(await catalog.recover()))
+        #expect(FileManager.default.fileExists(atPath: scratch.path))
+        #expect(try Data(contentsOf: stateURL(parent)) == before)
     }
 
     @Test func reservedAdmissionRevalidatesAfterRecovery() async throws {
