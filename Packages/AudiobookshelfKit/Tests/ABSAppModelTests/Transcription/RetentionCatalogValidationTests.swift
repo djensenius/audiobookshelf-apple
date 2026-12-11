@@ -31,7 +31,8 @@ private typealias Format = JournalFormat
     }
 
     private func withFixture(
-        _ entries: [Format.Entry], body: (URL, Int32, Format.OpenFile) throws -> Void
+        _ entries: [Format.Entry], expectedUnresolved: () -> String? = { nil },
+        body: (URL, Int32, Format.OpenFile) throws -> Void
     ) throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("catalog-validation-" + UUID().uuidString, isDirectory: true)
@@ -56,6 +57,15 @@ private typealias Format = JournalFormat
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { if close(fd) != 0 { Issue.record("Journal close failed") } }
         let file = try Format.read(fd, reservation: reservation)
+        defer {
+            do {
+                let names = try FileManager.default.contentsOfDirectory(atPath: url.path)
+                let expected = ["journal"] + (expectedUnresolved().map { [$0] } ?? [])
+                #expect(names.sorted() == expected.sorted())
+            } catch {
+                Issue.record("Fixture directory listing failed: \(error)")
+            }
+        }
         try body(url, directory, file)
     }
 
@@ -67,7 +77,6 @@ private typealias Format = JournalFormat
             try Validator.validate(
                 file: file, directory: directory, directoryURL: url, format: format,
                 runRecords: runRecords, limit: limit, hooks: hooks)
-            #expect(try FileManager.default.contentsOfDirectory(atPath: url.path) == ["journal"])
         }
     }
 
@@ -221,6 +230,37 @@ private typealias Format = JournalFormat
         }
         #expect(throws: (any Error).self) { try validate(entries, hooks: hooks) }
         #expect(damaged)
+    }
+
+    @Test func failedCleanupReportsItsUnresolvedNamedFile() throws {
+        var unresolved: String?
+        try withFixture([pointer(1, 101)], expectedUnresolved: { unresolved }) { url, directory, file in
+            var closes = 0
+            var hooks = RetentionExternalSort.Hooks()
+            hooks.storage.fileFailure = { file, operation in
+                file == .second && (operation == .unlink || operation == .cleanupUnlink)
+            }
+            hooks.storage.didClose = { _, result in
+                #expect(result == 0)
+                closes += 1
+            }
+            do {
+                try Validator.validate(
+                    file: file, directory: directory, directoryURL: url, format: format, hooks: hooks)
+                Issue.record("Expected cleanup failure")
+            } catch let outer as RetentionScratchFiles.Failure {
+                let inner = try #require(outer.cause as? RetentionScratchFiles.Failure)
+                #expect(inner.phase == .unlink)
+                #expect(inner.cleanup == [.unlink])
+                let name = try #require(inner.unresolvedName)
+                unresolved = name
+                #expect(name.hasPrefix(".scratch-"))
+                var info = stat()
+                #expect(fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0)
+                #expect(info.st_size == 0)
+            }
+            #expect(closes == 2)
+        }
     }
 
     @Test func boundedSortCapAndInjectedFailuresCloseAllScratch() throws {
