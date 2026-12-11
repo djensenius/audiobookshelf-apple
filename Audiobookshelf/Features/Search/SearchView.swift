@@ -33,6 +33,8 @@ struct SearchView: View {
                         libraryID: router?.libraryID))
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search.screen")
         .navigationTitle(Text(verbatim: L10n.string("ButtonSearch")))
         .task(id: key) {
             session.adopt(key) { key in

@@ -32,6 +32,30 @@ import Testing
         #expect(try await store.progress(for: key) == nil)
     }
 
+    /// A repair links an unlinked row, and one still linked to another item: a key is
+    /// downloaded as one local item at most, so that link is stale (a deleted item's, say). A
+    /// missing row stays missing.
+    @Test func repairingLinksAnUnlinkedOrStaleRow() async throws {
+        let store = try Self.store()
+        let linker = LocalProgressStoreLinker(store: store)
+        let unlinked = key("li_1")
+        let linked = key("li_2")
+        try await synced(unlinked, in: store)
+        try await synced(linked, in: store)
+        let linkedID = UUID()
+        try await linker.link(key: linked, itemID: linkedID)
+        let itemID = UUID()
+
+        try await linker.repairLink(key: unlinked, itemID: itemID)
+        try await linker.repairLink(key: linked, itemID: itemID)
+        try await linker.repairLink(key: key("li_3"), itemID: itemID)
+
+        #expect(try await store.progress(for: unlinked)?.localLibraryItemID == itemID)
+        #expect(linkedID != itemID)
+        #expect(try await store.progress(for: linked)?.localLibraryItemID == itemID)
+        #expect(try await store.progress(for: key("li_3")) == nil)
+    }
+
     /// Every row of the item is unlinked, episodes included; another item's rows stay linked.
     @Test func detachingAnItemUnlinksAllItsRows() async throws {
         let store = try Self.store()

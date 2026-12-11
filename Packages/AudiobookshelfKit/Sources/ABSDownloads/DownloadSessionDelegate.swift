@@ -4,8 +4,10 @@ import Synchronization
 
 /// What a finished task produced.
 enum DownloadTaskResult: Sendable, Equatable {
-    /// The file was moved to the part's destination; `bytes` is its size.
-    case moved(bytes: Int64)
+    /// The file was checked and staged at `file` (``DownloadLocations/incomingRoot``); `bytes`
+    /// is its size. The engine publishes it to the part's destination only for the part's
+    /// current transfer (#835).
+    case staged(bytes: Int64, file: URL)
     /// The server answered with a status other than 200 or 206; the body was discarded.
     case httpStatus(Int)
     /// A 401 after a redirect: `URLSession` doesn't forward `Authorization` to the new URL, so
@@ -24,7 +26,7 @@ enum DownloadTaskResult: Sendable, Equatable {
     /// The body, or the length the server declared, is over the part's limit; the body was
     /// discarded.
     case tooLarge(limit: Int64)
-    /// The body couldn't be moved to the destination.
+    /// The body couldn't be staged.
     case moveFailed(String, isOutOfSpace: Bool)
     /// The transfer failed or was cancelled.
     case failed(DownloadTransferFailure)
@@ -75,11 +77,26 @@ extension URLSessionTask {
     /// The `taskDescription` prefix of a task in the engine's foreground session (#467).
     static let foregroundPrefix = "foreground:"
 
-    /// The part ID the engine stores in `taskDescription`, after ``foregroundPrefix`` for a
-    /// foreground task.
+    /// The part ID the engine stores in `taskDescription`, optionally followed by `:` and an
+    /// attempt ID, after ``foregroundPrefix`` for a foreground task. A part-only description is
+    /// a legacy task, which an earlier build created.
     var partID: UUID? {
+        guard let fields = descriptionFields,
+            fields.count == 1 || (fields.count == 2 && UUID(uuidString: String(fields[1])) != nil)
+        else { return nil }
+        return UUID(uuidString: String(fields[0]))
+    }
+
+    /// The transfer the task is for (`DownloadPart.attemptID`); `nil` for a legacy task.
+    var attemptID: UUID? {
+        guard partID != nil, let fields = descriptionFields, fields.count == 2 else { return nil }
+        return UUID(uuidString: String(fields[1]))
+    }
+
+    private var descriptionFields: [Substring]? {
         guard let description = taskDescription else { return nil }
-        return UUID(uuidString: isForeground ? String(description.dropFirst(Self.foregroundPrefix.count)) : description)
+        let payload = isForeground ? description.dropFirst(Self.foregroundPrefix.count) : description[...]
+        return payload.split(separator: ":", omittingEmptySubsequences: false)
     }
 
     /// Whether the task belongs to the engine's foreground session.
@@ -112,8 +129,11 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
     private let finished = Mutex<[Int: DownloadTaskResult]>([:])
     /// The tasks whose redirect off their origin was refused, by ``URLSessionTask/key``.
     private let refusedRedirects = Mutex<Set<Int>>([])
+    /// Where finished files are staged (``DownloadLocations/incomingRoot``).
+    private let stagingDirectory: URL
 
-    override init() {
+    init(stagingDirectory: URL = FileManager.default.temporaryDirectory.appending(path: "Incoming-\(UUID())")) {
+        self.stagingDirectory = stagingDirectory
         (events, continuation) = AsyncStream.makeStream()
         super.init()
     }
@@ -121,6 +141,11 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
     /// Where a finished file for `partID` goes; set before its task can finish.
     func setTarget(_ target: Target?, for partID: UUID) {
         targets.withLock { $0[partID] = target }
+    }
+
+    /// Where a finished file for `partID` goes (tests only).
+    func target(for partID: UUID) -> Target? {
+        targets.withLock { $0[partID] }
     }
 
     func post(_ event: DownloadSessionEvent) {
@@ -168,14 +193,18 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
         return response.expectedContentLength > 0 ? response.expectedContentLength : nil
     }
 
-    /// Checks the response, then moves the file. A body that isn't the file (see
-    /// ``classify(response:task:)``, empty, or the wrong size) never reaches the media
-    /// location, nor does one over the target's `maxBytes`.
+    /// Checks the response, then stages the file (``DownloadLocations/stage(_:in:name:)``) as
+    /// `<part id>.<attempt id>`, or `<part id>.legacy-<uuid>` for a task an earlier build made.
+    /// Nothing reaches the media location here: the engine publishes a staged file only for
+    /// the part's current transfer, in its completion's write (#835), so a task of another
+    /// attempt or build can't overwrite the part's file. A body that isn't the file (see
+    /// ``classify(response:task:)``, empty, or the wrong size), or one over the target's
+    /// `maxBytes`, isn't staged.
     ///
     /// The file must have the length the server declared, or for a 200 the planned size (the
     /// file changed since the download was planned, or the server compressed it). After a 206
     /// it must be the whole file the `Content-Range` describes: a resumed task's range starts
-    /// where its resume data ends, and the moved file holds both. A 200 with no declared
+    /// where its resume data ends, and the finished file holds both. A 200 with no declared
     /// length for a part of unknown size is accepted when it isn't empty.
     func finish(_ task: URLSessionTask, location: URL) -> DownloadTaskResult {
         if let rejected = Self.classify(response: task.response, task: task) { return rejected }
@@ -192,17 +221,13 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
         } else if size != declared, size != planned, declared != nil || planned != nil {
             return .sizeMismatch(expected: planned ?? declared ?? 0, actual: size)
         }
+        let name = "\(partID.uuidString)." + (task.attemptID.map(\.uuidString) ?? "legacy-\(UUID().uuidString)")
         do {
-            if let cover = target.cover {
-                try DownloadedCoverPublisher().publish(at: location, to: cover)
-                return .moved(bytes: size)
-            } else {
-                try DownloadLocations.moveFile(at: location, to: target.destination)
-            }
+            let file = try DownloadLocations.stage(location, in: stagingDirectory, name: name)
+            return .staged(bytes: DownloadLocations.fileSize(at: file) ?? size, file: file)
         } catch {
             return .moveFailed(error.localizedDescription, isOutOfSpace: DownloadLocations.isOutOfSpace(error))
         }
-        return .moved(bytes: DownloadLocations.fileSize(at: target.destination) ?? task.countOfBytesReceived)
     }
 
     func urlSession(
@@ -224,7 +249,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
         continuation.yield(.completed(task, completion(of: task, response: task.response, error: error)))
     }
 
-    /// What `task` produced: a moved file, even if an error follows; otherwise the error, then
+    /// What `task` produced: a staged file, even if an error follows; otherwise the error, then
     /// what ``finish(_:location:)`` decided. A task that ended with neither (an empty error
     /// response, or a body the system dropped) is classified by its response like a body.
     func completion(of task: URLSessionTask, response: URLResponse?, error: (any Error)?) -> DownloadTaskResult {
@@ -234,7 +259,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, Senda
             return .offOrigin
         }
         let result = finished.withLock { $0.removeValue(forKey: task.key) }
-        if let result, case .moved = result { return result }
+        if let result, case .staged = result { return result }
         if let error { return .failed(DownloadTransferFailure(error)) }
         if let result { return result }
         return Self.classify(response: response, task: task)

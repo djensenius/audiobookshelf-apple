@@ -117,7 +117,8 @@ import Testing
         let connection = try await ServerConnectionStore(modelContainer: container).upsertLogin(
             address: try #require(ServerAddress("https://abs.example.com")), userId: "usr_1", username: "user",
             authMethod: .local, serverVersion: nil)
-        let store = LocalItemStore(modelContainer: container)
+        // Shared with the downloads, as the app makes it: deleting an item deletes its downloads.
+        let store = LocalItemStore(sharingWith: DownloadStore(modelContainer: container))
         let model = DownloadedShelfModel { try await store.updates(serverConnectionID: $0) }
         let task = Task { await model.observe(connectionID: connection.id) }
         defer { task.cancel() }

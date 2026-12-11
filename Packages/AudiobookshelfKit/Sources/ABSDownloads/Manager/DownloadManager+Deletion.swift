@@ -19,7 +19,8 @@ extension DownloadManager {
     // MARK: - Deletion
 
     /// Deletes a downloaded item, while no enqueue, control or deletion of it runs: its local
-    /// item and files (`LocalItemStore.deleteItem(id:)`), then its progress link
+    /// item and files, with the downloads of its media, whose transfers stop
+    /// (`LocalItemStore.deleteItemDiscardingCompletions(id:)`; #826), then its progress link
     /// (``LocalProgressLinking/detach(itemID:)``), then its folder with everything in it (only
     /// if its stored folder is the item's own `<connectionID>/<libraryItemID>`; otherwise only
     /// its files).
@@ -37,8 +38,11 @@ extension DownloadManager {
     public func deleteLocalItem(id: UUID) async throws(DownloadManagerError) -> Bool {
         guard let item = try await read({ try await self.localItems.item(id: id) }) else { return false }
         return try await holdingItem(Self.key(of: item)) { () async throws(DownloadManagerError) -> Bool in
-            guard let item = try await read({ try await self.localItems.deleteItem(id: id) }) else { return false }
-            await finishRemoving(item, alsoRemoving: [])
+            // Downloads of its media go with it (#826): a replacement under way is cancelled.
+            guard let deletion = try await read({ try await self.localItems.deleteItemDiscardingCompletions(id: id) })
+            else { return false }
+            await stopDiscarded(deletion.discardedRecords)
+            await finishRemoving(deletion.item, alsoRemoving: [])
             return true
         }
     }
@@ -68,6 +72,7 @@ extension DownloadManager {
                         itemID: itemID, episodeId: episodeId, deletingEmptyItem: true)
                 })
             else { return false }
+            await stopDiscarded(deletion.discardedRecords)
             let key = MediaKey(
                 serverConnectionID: itemKey.serverConnectionID, libraryItemId: itemKey.libraryItemId,
                 episodeId: episodeId)
@@ -79,6 +84,17 @@ extension DownloadManager {
                 await cleanUp(after: itemKey, removing: paths, folder: nil, cover: nil)
             }
             return true
+        }
+    }
+
+    /// Stops the transfers of downloads a deletion discarded with their media, before its files
+    /// are removed: a part not yet settling can't move a file in after that, and one settling
+    /// already moved its file, so the removal (or the janitor, for a new file name) takes it.
+    /// Their resume data goes, and they are reported removed.
+    private func stopDiscarded(_ records: [DownloadRecordDTO]) async {
+        for record in records {
+            await engine.stop(partIDs: record.parts.map(\.id), keepingResumeData: false)
+            reportRemoved(record.id)
         }
     }
 
@@ -280,7 +296,7 @@ extension DownloadManager {
         }
     }
 
-    private static func key(of item: LocalLibraryItemDTO) -> MediaKey {
+    static func key(of item: LocalLibraryItemDTO) -> MediaKey {
         MediaKey(serverConnectionID: item.serverConnectionID, libraryItemId: item.libraryItemId)
     }
 
