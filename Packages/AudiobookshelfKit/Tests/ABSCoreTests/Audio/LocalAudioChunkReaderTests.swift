@@ -75,6 +75,16 @@ import Testing
         #expect(sizes == [1_024, 1_024, 1_024, 1_024, 907])
         #expect(try reader.next() == nil)
         if fixture.aac {
+            let wholeFile = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: false)
+            let wholeBuffer = try #require(
+                AVAudioPCMBuffer(pcmFormat: wholeFile.processingFormat, frameCapacity: AVAudioFrameCount(frameCount)))
+            try wholeFile.read(into: wholeBuffer, frameCount: AVAudioFrameCount(frameCount))
+            #expect(wholeBuffer.frameLength == frameCount)
+            let wholeData = try #require(wholeBuffer.int16ChannelData)
+            let wholeDecoded = (0..<fixture.channels).map {
+                Array(UnsafeBufferPointer(start: wholeData[$0], count: Int(wholeBuffer.frameLength)))
+            }
+            #expect(decoded == wholeDecoded)
             for channel in 0..<fixture.channels {
                 let pairs = zip(expected[channel], decoded[channel])
                 var product = 0.0
@@ -112,6 +122,19 @@ import Testing
         #expect(empty.reads == 0)
     }
 
+    @Test func positiveShortReadsContinueAtTheReturnedOffset() throws {
+        let input = try FakeInput(length: 5, behavior: .shortReads)
+        let reader = try LocalAudioChunkReader(file: input, chunkFrames: 3)
+        for (offset, count) in [(0, 2), (2, 2), (4, 1)] {
+            let chunk = try #require(try reader.next())
+            #expect(chunk.frameOffset == offset)
+            #expect(chunk.frameCount == count)
+            #expect(reader.nextFrameOffset == offset + count)
+        }
+        #expect(try reader.next() == nil)
+        #expect(input.reads == 3)
+    }
+
     @Test func prematureEndAndOtherReadErrorsAreNotEOF() throws {
         for behavior in [FakeInput.Behavior.zero, .eof, .failure, .wrongPosition] {
             let input = try FakeInput(length: 5, behavior: behavior)
@@ -123,7 +146,7 @@ import Testing
                 #expect(throws: FakeInput.Failure.self) { try reader.next() }
             case .wrongPosition:
                 #expect(throws: LocalAudioChunkReaderError.invalidPosition) { try reader.next() }
-            case .normal, .cancelDuringRead:
+            case .normal, .cancelDuringRead, .shortReads:
                 Issue.record("Unexpected normal behavior")
             }
             #expect(throws: LocalAudioChunkReaderError.unusableAfterReadError) { try reader.next() }
@@ -199,7 +222,7 @@ import Testing
 
 private final class FakeInput: LocalAudioChunkInput {
     enum Behavior {
-        case normal, zero, eof, failure, wrongPosition, cancelDuringRead
+        case normal, zero, eof, failure, wrongPosition, cancelDuringRead, shortReads
     }
     struct Failure: Error {}
 
@@ -230,14 +253,15 @@ private final class FakeInput: LocalAudioChunkInput {
         case .zero: buffer.frameLength = 0
         case .eof: throw NSError(domain: NSOSStatusErrorDomain, code: -39)
         case .failure: throw Failure()
-        case .normal, .wrongPosition, .cancelDuringRead:
+        case .normal, .wrongPosition, .cancelDuringRead, .shortReads:
             if behavior == .cancelDuringRead { withUnsafeCurrentTask { $0?.cancel() } }
-            buffer.frameLength = frameCount
+            let returned = behavior == .shortReads ? min(frameCount, 2) : frameCount
+            buffer.frameLength = returned
             let channels = try #require(buffer.int16ChannelData)
             for channel in 0..<Int(fileFormat.channelCount) {
-                for frame in 0..<Int(frameCount) { channels[channel][frame] = 0 }
+                for frame in 0..<Int(returned) { channels[channel][frame] = 0 }
             }
-            framePosition += Int64(frameCount) + (behavior == .wrongPosition ? 1 : 0)
+            framePosition += Int64(returned) + (behavior == .wrongPosition ? 1 : 0)
         }
     }
 }
