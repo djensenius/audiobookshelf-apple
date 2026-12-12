@@ -36,15 +36,24 @@ refreshing in the background while it is unused or offline.
 
 Longer lifetimes also make a stolen refresh token usable for longer. Choose a
 duration appropriate for your security needs and protect the device and server.
+In server versions 2.26.0 through 2.35.0, a refresh token may still authenticate
+API requests after its session is revoked, until the token expires. Upgrade to a
+maintained server version before choosing a long lifetime; versions 2.36.0 and
+2.37.0 reject refresh tokens as API bearer credentials.
+
 Signing out ends the local session and attempts to delete its saved credentials
-and revoke the matching server session. The app retries local credential
-deletion if the Keychain is temporarily unavailable. The server request can
-fail, for example when offline, or use a stale token. Check and revoke the
-session through the server's account controls if needed; an already-issued
-access token may remain usable until it expires.
+and revoke the matching server session. If the Keychain deletion fails, the app
+retries on later credential reads or attempts to restore or switch to that
+connection, not on a timer. The server request can fail, for example when
+offline, or use a stale token. Check and revoke the session through the server's
+account controls if needed; an already-issued access token may remain usable
+until it expires.
 
 For the upstream implementation, see the token settings in
 [v2.30.0](https://github.com/advplyr/audiobookshelf/blob/v2.30.0/server/auth/TokenManager.js)
 and [v2.31.0](https://github.com/advplyr/audiobookshelf/blob/v2.31.0/server/auth/TokenManager.js),
 and refresh and logout handling in
 [v2.37.0](https://github.com/advplyr/audiobookshelf/blob/v2.37.0/server/auth/TokenManager.js).
+See also bearer-token validation in
+[v2.35.0](https://github.com/advplyr/audiobookshelf/blob/v2.35.0/server/auth/TokenManager.js)
+and [v2.36.0](https://github.com/advplyr/audiobookshelf/blob/v2.36.0/server/auth/TokenManager.js).
