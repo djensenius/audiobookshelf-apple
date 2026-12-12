@@ -169,7 +169,10 @@ private enum PreLibraryIDSchema: VersionedSchema {
             let container = try ModelContainer(
                 for: schema, configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)])
             let context = ModelContext(container)
-            context.insert(Fixtures.connection(id: Fixtures.connectionID))
+            context.insert(
+                SchemaV1.ServerConnectionRecord(
+                    id: Fixtures.connectionID, address: "https://abs.example.com",
+                    userId: "usr_1", username: "reader", authMethod: .local))
             let item = PreLibraryIDSchema.LocalLibraryItem(
                 serverConnectionID: Fixtures.connectionID, libraryItemId: "li_1")
             context.insert(item)
@@ -191,6 +194,8 @@ private enum PreLibraryIDSchema: VersionedSchema {
         let record = try #require(try await DownloadStore(modelContainer: stack.container).record(key: recordKey))
         #expect(record.libraryId == nil)
         #expect(record.parts.map(\.destinationRelativePath) == ["li_2/part1.mp3"])
+        // An earlier build wrote it: the engine resets it to download again.
+        #expect(record.isLegacy)
         // Opened in place, not reset: nothing was moved aside.
         #expect(
             !FileManager.default.fileExists(atPath: directory.appending(path: "Broken").path(percentEncoded: false)))

@@ -97,6 +97,7 @@ private struct AuthorDetailHeader: View {
                         .font(.title2.bold())
                         .foregroundStyle(ABSColor.foreground)
                         .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("author.name")
                     if let bookCount = AuthorsPresentation.bookCount(total: booksTotal, author: detail.summary) {
                         Text(verbatim: bookCount)
                             .font(.subheadline)

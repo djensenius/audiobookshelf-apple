@@ -242,6 +242,8 @@ final class DownloadHarness: Sendable {
     let clock = RecordingClock()
     let registry = DownloadEngineRegistry()
     let sessions = Mutex<[StubDownloadSession]>([])
+    /// The engines' session delegates, in order of creation.
+    let delegates = Mutex<[DownloadSessionDelegate]>([])
     /// The engine's foreground sessions, for connections with custom headers (#467).
     let foregroundSessions = Mutex<[StubDownloadSession]>([])
     /// Each request the stub sees, in order.
@@ -256,18 +258,19 @@ final class DownloadHarness: Sendable {
     /// `beforeRequest` can hold a request before the stub records or answers it.
     init(
         keyStore: any ResumeDataKeyStore = MemoryKeyStore(), customHeaders: [String: String] = [:],
+        storeLocation: DataStack.Location = .inMemory,
         beforeRequest: StubDownloadProtocol.HandlerHook? = nil,
         handler: @escaping StubDownloadProtocol.Handler
     ) async throws {
         self.keyStore = keyStore
         (completionStream, completionContinuation) = AsyncStream.makeStream()
-        let container = try DataStack(location: .inMemory).container
+        let container = try DataStack(location: storeLocation).container
         let connection = try await ServerConnectionStore(modelContainer: container).upsertLogin(
             address: ServerAddress("https://\(host)/abs")!, userId: "usr_1", username: "reader",
             authMethod: .local, serverVersion: "2.26.0")
         connectionID = connection.id
         store = DownloadStore(modelContainer: container)
-        localItems = LocalItemStore(modelContainer: container)
+        localItems = LocalItemStore(sharingWith: store)
         credentials = FakeCredentials(baseURL: URL(string: "https://\(host)/abs")!, customHeaders: customHeaders)
         let (stream, continuation) = AsyncStream.makeStream(of: URLRequest.self)
         requestStream = stream
@@ -323,6 +326,8 @@ final class DownloadHarness: Sendable {
     ///     a previous launch would.
     ///   - listing: awaited before the session lists its tasks.
     func makeEngine(
+        store: DownloadStore? = nil,
+        localItems: LocalItemStore? = nil,
         retryPolicy: RetryPolicy = .default,
         clock: (any Clock<Duration>)? = nil,
         registry: DownloadEngineRegistry? = nil,
@@ -334,9 +339,12 @@ final class DownloadHarness: Sendable {
         beforeReplayStart: (@Sendable (UUID) async -> Void)? = nil,
         startFoundSettling: (@Sendable (Set<UUID>) async -> Void)? = nil,
         adoptionStarted: (@Sendable (UUID) async -> Void)? = nil,
+        decidingAdoption: (@Sendable (UUID, UUID?) async -> Void)? = nil,
+        beginningAttempt: (@Sendable (UUID) async -> Void)? = nil,
+        startedAttempt: (@Sendable (UUID) async -> Void)? = nil,
         listing: (@Sendable () async -> Void)? = nil,
         beforeClearingResumeFlag: (@Sendable (UUID) async throws -> Void)? = nil,
-        afterUpsertingLocalItem: (@Sendable (UUID) async -> Void)? = nil,
+        beforeHandingOff: (@Sendable (UUID) async -> Void)? = nil,
         launchContinued: (@Sendable (UUID) async -> Void)? = nil,
         beforeSavingRunning: (@Sendable (UUID) async -> Void)? = nil,
         beforeRequeueingInactive: (@Sendable (UUID) async -> Void)? = nil,
@@ -344,6 +352,7 @@ final class DownloadHarness: Sendable {
         preflight: any DownloadRedirectPreflighting = StubPreflight(),
         hasForegroundSession: Bool = false,
         sweepsOrphanedResumeData: Bool = true,
+        downloadsAwaitDecision: @escaping @Sendable () throws -> Bool = { false },
         prepare: @escaping @Sendable (StubDownloadSession) -> Void = { _ in },
         prepareForeground: @escaping @Sendable (StubDownloadSession) -> Void = { _ in }
     ) -> DownloadEngine {
@@ -353,8 +362,10 @@ final class DownloadHarness: Sendable {
             factory = { ListingSession(base: stubFactory($0), listing: listing) }
         }
         return DownloadEngine(
-            store: store, localItems: localItems, credentials: credentials, vault: vault,
-            sweepsOrphanedResumeData: sweepsOrphanedResumeData, locations: locations,
+            store: store ?? self.store, localItems: localItems ?? self.localItems, credentials: credentials,
+            vault: vault,
+            sweepsOrphanedResumeData: sweepsOrphanedResumeData, downloadsAwaitDecision: downloadsAwaitDecision,
+            locations: locations,
             retryPolicy: retryPolicy, networkAccess: { NetworkAccess(policy: .always) }, clock: clock ?? self.clock,
             now: { .now }, random: { 0.5 }, makeSession: factory,
             makeForegroundSession: hasForegroundSession
@@ -364,8 +375,10 @@ final class DownloadHarness: Sendable {
             cancelKeepingResumeData: cancel ?? { await $0.cancelByProducingResumeData() },
             beforeStoppingSiblings: beforeStoppingSiblings, afterPermanentFailure: afterPermanentFailure,
             beforeReplayStart: beforeReplayStart, startFoundSettling: startFoundSettling,
-            adoptionStarted: adoptionStarted, beforeClearingResumeFlag: beforeClearingResumeFlag,
-            afterUpsertingLocalItem: afterUpsertingLocalItem, launchContinued: launchContinued,
+            adoptionStarted: adoptionStarted, decidingAdoption: decidingAdoption, beginningAttempt: beginningAttempt,
+            startedAttempt: startedAttempt,
+            beforeClearingResumeFlag: beforeClearingResumeFlag,
+            beforeHandingOff: beforeHandingOff, launchContinued: launchContinued,
             beforeSavingRunning: beforeSavingRunning, beforeRequeueingInactive: beforeRequeueingInactive,
             waitingForRunningSave: waitingForRunningSave,
             preflight: preflight)
@@ -376,6 +389,7 @@ final class DownloadHarness: Sendable {
         prepare: @escaping @Sendable (StubDownloadSession) -> Void = { _ in }
     ) -> DownloadSessionFactory {
         { [self] delegate in
+            if let delegate = delegate as? DownloadSessionDelegate { delegates.withLock { $0.append(delegate) } }
             let session = StubDownloadSession(delegate: delegate) { [weak self] error in
                 self?.completionErrors.withLock { $0.append((error as? URLError)?.code) }
                 self?.completions.withLock { $0 += 1 }
@@ -391,10 +405,23 @@ final class DownloadHarness: Sendable {
         }
     }
 
+    /// The attempt a test's surviving transfer belongs to: a record added with it as its
+    /// `attemptID` adopts a survivor described by ``survivorDescription(_:)``.
+    static let survivingAttempt = UUID(uuidString: "5E1F0000-0000-4000-8000-000000000835")!
+
+    /// The `taskDescription` of a surviving transfer of `partID`'s ``survivingAttempt``.
+    static func survivorDescription(_ partID: UUID) -> String {
+        "\(partID.uuidString):\(survivingAttempt.uuidString)"
+    }
+
     /// A record of `parts` audio files for `li_1`, saved to the store.
+    ///
+    /// - Parameter attemptID: the attempt every part was last started with, as a launch
+    ///   records it (`DownloadStore.PartAttempt`); a survivor needs it to be adopted.
     @discardableResult
     func addRecord(
-        parts: [UUID], state: DownloadState = .queued, partState: DownloadPartState = .queued
+        parts: [UUID], state: DownloadState = .queued, partState: DownloadPartState = .queued,
+        attemptID: UUID? = nil
     ) async throws -> DownloadRecordDTO {
         let record = DownloadRecordDTO(
             key: MediaKey(serverConnectionID: connectionID, libraryItemId: "li_1"),
@@ -405,7 +432,7 @@ final class DownloadHarness: Sendable {
                     id: id, kind: .audio, serverPath: DownloadRequests.filePath(itemID: "li_1", ino: "\(index + 1)"),
                     filename: "\(index + 1).mp3", mimeType: "audio/mpeg", serverIno: "\(index + 1)",
                     trackIndex: index + 1, expectedBytes: 11, bytesWritten: partState == .completed ? 11 : 0,
-                    destinationRelativePath: "li_1/\(index + 1).mp3", state: partState)
+                    destinationRelativePath: "li_1/\(index + 1).mp3", state: partState, attemptID: attemptID)
             })
         return try await store.upsertRecord(record).record
     }

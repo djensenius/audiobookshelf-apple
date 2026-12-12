@@ -233,7 +233,7 @@ import Testing
     }
 
     /// A stop skips a settling part, so the engine can finalise the old record after the
-    /// replacement is saved, deleting it by ID: the new record survives that late delete.
+    /// replacement is saved: the late hand-off of the old record leaves the new one.
     @Test func aLateFinaliseOfTheReplacedRecordKeepsTheNewOne() async throws {
         let fixture = try await ManagerFixture()
         let manager = fixture.makeManager()
@@ -248,14 +248,33 @@ import Testing
         try #require(try await fixture.store.record(id: old.id) == nil)
         try await fixture.engine.finishSettling()
 
-        // The old record was finalised: it made the local item.
-        let local = try await fixture.localItems.item(
-            serverConnectionID: fixture.connectionID, libraryItemId: item.id)
-        #expect(local?.files.count == old.parts.filter { $0.kind != .cover }.count)
+        // The old record made no local item (`replacedRecordCannotCreateAnItemFromAStaleCompletion`).
         let record = try #require(try await fixture.store.record(key: fixture.key(item)))
         #expect(record.id != old.id)
         #expect(result == .started(record.id))
         #expect(await fixture.engine.started.last == record.parts.map(\.id))
+    }
+
+    /// Completion work captured before a replacement must not republish the invalidated record.
+    @Test func replacedRecordCannotCreateAnItemFromAStaleCompletion() async throws {
+        let fixture = try await ManagerFixture()
+        let manager = fixture.makeManager()
+        let item = LibraryItemFixtures.book()
+        _ = try await manager.enqueue(item: item, episodeID: nil, connectionID: fixture.connectionID)
+        let old = try #require(try await fixture.store.record(key: fixture.key(item)))
+        for part in old.parts { try await fixture.store.completePart(partID: part.id, finalBytes: 1) }
+        try await fixture.engine.settle(old.id)
+
+        let replacement = try await manager.enqueue(
+            item: item, episodeID: nil, connectionID: fixture.connectionID, replacingExisting: true)
+        #expect(try await fixture.store.record(id: old.id) == nil)
+        try await fixture.engine.finishSettling()
+
+        #expect(
+            try await fixture.localItems.item(serverConnectionID: fixture.connectionID, libraryItemId: item.id) == nil)
+        let current = try #require(try await fixture.store.record(key: fixture.key(item)))
+        #expect(replacement == .started(current.id))
+        #expect(current.id != old.id)
     }
 
     /// A record finalised between reading it and resuming it is planned again.

@@ -21,7 +21,15 @@ struct GoCommands: Commands {
 
     private func item(_ command: GoCommand) -> some View {
         Button {
-            command.perform(in: router)
+            if let router, let tab = command.tab, router.selectionResetsSearch(tab) {
+                router.isFullPlayerPresented = false
+                // Match the tab control: don't animate Search's old detail popping.
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { router.selectFromTabControl(tab) }
+            } else {
+                command.perform(in: router)
+            }
         } label: {
             Text(verbatim: L10n.string(command.titleKey))
         }
