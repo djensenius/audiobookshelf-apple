@@ -714,6 +714,22 @@ class ScriptTests(unittest.TestCase):
         ], 0)
 
 
+def process_state(pid):
+    """The state code of process `pid` (`Z` for an exited, unreaped one), or None if there is none."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    if Path("/proc/self/stat").exists():
+        try:
+            # The command name in parentheses may contain spaces; the state follows it.
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return None
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return state[:1] or None
+
+
 class RunnerDiagnosticsTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="runner-diagnostics.")
@@ -942,17 +958,31 @@ exit 0
                 with self.assertRaisesRegex(AssertionError, f"controlled failure after wrapper {mode}"):
                     self.exercise_signal(signal.SIGTERM, 143, wrapper=wrapper, wrapper_mode=mode)
                 self.assertEqual(starts.read_text().splitlines(), ["start"], "monitor restarted the sampler")
+                # An exiting wrapper orphans the command and monitor; reaping them is then up to
+                # init or a subreaper, which a container may lack (#870). A zombie isn't running.
                 for pid_file in (self.command_pid_file, self.descendant_pid_file, self.sleep_pid_file, monitor):
                     pid = int(pid_file.read_text())
                     deadline = time.monotonic() + 5
-                    while True:
-                        try:
-                            os.kill(pid, 0)
-                        except ProcessLookupError:
-                            break
+                    while (state := process_state(pid)) not in (None, "Z"):
                         if time.monotonic() >= deadline:
-                            self.fail(f"fixture process {pid} survived cleanup")
+                            self.fail(f"fixture process {pid} ({pid_file.name}, state {state}) survived cleanup")
                         time.sleep(0.01)
+
+    def test_an_exited_unreaped_process_is_not_running(self):
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        try:
+            self.assertNotIn(process_state(child.pid), (None, "Z"))
+            child.stdin.close()
+            # Never poll the child here: that would reap it.
+            deadline = time.monotonic() + 5
+            while process_state(child.pid) != "Z":
+                if time.monotonic() >= deadline:
+                    self.fail("the exited child never became a zombie")
+                time.sleep(0.01)
+        finally:
+            child.stdin.close()
+            child.wait(timeout=5)
+        self.assertIsNone(process_state(child.pid))
 
     def test_leader_only_signal_does_not_pass_descendant_assertion(self):
         # Hold the command until cleanup starts its second communicate. Killing the
