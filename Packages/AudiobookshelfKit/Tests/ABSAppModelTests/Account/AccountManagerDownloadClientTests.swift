@@ -166,7 +166,11 @@ private final class TokenServer: Sendable {
 
         let first = Task { await relaunched.restoreSession() }
         await authorize.arrived()
+        // The second restore has begun, superseding the first, before the first's authorize returns.
+        let secondBegan = StubGate()
+        relaunched.restoreWillChooseConnection = { secondBegan.reach() }
         let second = Task { await relaunched.restoreSession() }
+        await secondBegan.arrived()
         authorize.open()
         await first.value
         await second.value
