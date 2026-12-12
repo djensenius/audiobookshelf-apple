@@ -69,6 +69,55 @@ private actor BookGate {
 
 private struct LoadFailed: Error {}
 
+private let bookScriptCanary = "window.__bookScriptRan = true"
+
+private enum FixtureTimeout: Error, Equatable {
+    case ready, reload, javascript, backstop, testEscape
+}
+
+@MainActor
+private final class FixtureJavaScriptResult {
+    var continuation: CheckedContinuation<String?, any Error>?
+    var watchdog: Task<Void, Never>?
+    var suppressFinishForTest = false
+
+    func finish(_ result: Result<String?, any Error>) {
+        guard !suppressFinishForTest else { return }
+        guard let continuation else { return }
+        self.continuation = nil
+        watchdog?.cancel()
+        watchdog = nil
+        continuation.resume(with: result)
+    }
+}
+
+/// Independent of `finish`: rescues the very continuation whose settlement a test is exercising.
+@MainActor
+private final class FixtureJavaScriptProbe {
+    var result: FixtureJavaScriptResult?
+    var fired = false
+    var suppressFinishForTest = false
+    var suppressBackstopForTest = false
+
+    func rescue() {
+        fired = true
+        guard let result, let continuation = result.continuation else { return }
+        result.continuation = nil
+        result.watchdog?.cancel()
+        result.watchdog = nil
+        continuation.resume(throwing: FixtureTimeout.backstop)
+    }
+}
+
+@MainActor
+private final class CanaryMessages: NSObject, WKScriptMessageHandler {
+    var result: [String: Bool]?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        result = message.body as? [String: Bool]
+    }
+}
+
 private actor BindingBooks {
     let a = TinyEPUB.data(chapterBody: "<p>First 😀 <em>cafe\u{301}</em>.</p>")
     let b = TinyEPUB.data(chapterBody: "<p>Second generated book.</p>")
@@ -98,7 +147,7 @@ private final class ReaderPage {
             }
         }
         do {
-            _ = try await next("ready")
+            try await waitForReady(count: 1, timeout: .seconds(15))
             try Task.checkCancellation()
         } catch {
             controller.close()
@@ -107,6 +156,16 @@ private final class ReaderPage {
     }
 
     func last(_ type: String) -> [String: Any]? { events.last { $0["type"] as? String == type } }
+
+    func waitForReady(count: Int, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        try Task.checkCancellation()
+        while events.count(where: { $0["type"] as? String == "ready" }) < count {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw count == 1 ? FixtureTimeout.ready : .reload }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
 
     /// The first `type` event, waiting for it if need be.
     func next(_ type: String) async throws -> [String: Any] {
@@ -146,6 +205,25 @@ private final class ReaderPage {
             try await open(
                 "tiny", settings: ["margins": 10, "spread": "none"],
                 locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+            try Task.checkCancellation()
+        } onCancel: {
+            Task { @MainActor in controller.close() }
+        }
+    }
+
+    /// Closing settles a bridge command even when its JavaScript promise never resolves.
+    func openWithDeadline(
+        _ id: String, timeout: Duration, locations: String? = nil
+    ) async throws {
+        let controller = controller
+        let watchdog = Task { @MainActor in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            controller.close()
+        }
+        defer { watchdog.cancel() }
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await open(id, locations: locations)
             try Task.checkCancellation()
         } onCancel: {
             Task { @MainActor in controller.close() }
@@ -192,6 +270,56 @@ private final class ReaderPage {
         try await controller.webView.evaluateJavaScript("JSON.stringify(\(expression))") as? String
     }
 
+    /// Unlike a structured task race, this does not wait for a stranded WebKit callback.
+    func evaluateBounded(
+        _ body: String, timeout: Duration = .seconds(15), probe: FixtureJavaScriptProbe? = nil,
+        backstopTimeout: Duration? = nil, expectBackstop: Bool = false,
+        onCompletion: (@MainActor (Bool) -> Void)? = nil
+    ) async throws -> String? {
+        let probe = probe ?? FixtureJavaScriptProbe()
+        let result = FixtureJavaScriptResult()
+        result.suppressFinishForTest = probe.suppressFinishForTest
+        probe.result = result
+        let controller = controller
+        // Independent of `finish`, including when the regular watchdog or cancellation is broken.
+        let backstop = Task { @MainActor in
+            do { try await Task.sleep(for: backstopTimeout ?? timeout + .seconds(5)) } catch { return }
+            guard !probe.suppressBackstopForTest else { return }
+            probe.rescue()
+            controller.close()
+        }
+        defer {
+            backstop.cancel()
+            #expect(probe.fired == expectBackstop, "Unexpected JavaScript fixture backstop result")
+        }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let value = try await withCheckedThrowingContinuation { continuation in
+                result.continuation = continuation
+                result.watchdog = Task { @MainActor in
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    result.finish(.failure(FixtureTimeout.javascript))
+                    controller.close()
+                }
+                controller.webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { value in
+                    MainActor.assumeIsolated {
+                        if result.continuation != nil {
+                            if case .success = value { onCompletion?(true) } else { onCompletion?(false) }
+                        }
+                        result.finish(value.map { $0 as? String })
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            return value
+        } onCancel: {
+            Task { @MainActor in
+                result.finish(.failure(CancellationError()))
+                controller.close()
+            }
+        }
+    }
+
     /// Replaces epub.js with a stand-in whose sections fail to display with `displayError`, if
     /// given, or never finish displaying while `window.fakeOptions.displayHangs`; whose books never
     /// open while `window.fakeOptions.openedHangs`; and whose table of contents is `toc`, from a
@@ -211,8 +339,8 @@ private final class ReaderPage {
             "failTarget": failTarget, "spineLength": spineLength, "cfiBase": cfiBase,
             "locationCharacters": locationCharacters,
         ])
-        _ = try await controller.webView.evaluateJavaScript(
-            "window.fakeOptions = \(String(decoding: options, as: UTF8.self));\n\(Self.fakeEPUBJS)")
+        _ = try await evaluateBounded(
+            "window.fakeOptions = \(String(decoding: options, as: UTF8.self));\n\(Self.fakeEPUBJS);\nreturn 'ready'")
     }
 
     private static let fakeEPUBJS = """
@@ -1252,13 +1380,12 @@ private final class ReaderPage {
                     window.cancelAnimationFrame = clearTimeout
                     \(touch ? "window.ontouchstart = null" : "")
                     """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        func readies() -> Int { page.events.count { $0["type"] as? String == "ready" } }
         webView.reload()
-        while readies() < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        try await page.waitForReady(count: 2, timeout: .seconds(15))
         // Keeps epub.js's rendition and counts the reader's `resize` calls on it.
-        _ = try await page.evaluate(
+        _ = try await page.evaluateBounded(
             """
-            (function () {
+            return JSON.stringify((function () {
               const real = window.ePub
               window.ePub = function () {
                 const book = real.apply(this, arguments)
@@ -1276,7 +1403,7 @@ private final class ReaderPage {
                 return book
               }
               return 1
-            })()
+            })())
             """)
         return page
     }
@@ -1506,15 +1633,21 @@ private final class ReaderPage {
         #expect(try await waitForBinding(on: page) == .unsupported)
     }
 
+    /// The reader CSP also blocks this inline canary; the isolated control tests sandbox enforcement separately.
     @Test(.timeLimit(.minutes(1))) func generatedUnicodeCFIsRoundTripAllOffsets() async throws {
         let page = try await realEPUBJSPage(
-            book: TinyEPUB.data(chapterBody: "<p>😀A<em>cafe\u{301}</em> — punctuation.</p>"))
+            book: TinyEPUB.data(
+                chapterBody: "<p>😀A<em>cafe\u{301}</em> — punctuation.</p>"
+                    + "<script>\(bookScriptCanary)</script>"))
         defer { page.controller.close() }
-        try await page.open("tiny", locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
-        let result = try await page.evaluate(
+        try await page.openWithDeadline("tiny", timeout: .seconds(15), locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#)
+        let result = try await page.evaluateBounded(
             """
-            (function () {
-              const view = window.realRendition.manager.views._views[0], doc = view.document
+            return JSON.stringify((function () {
+              const view = window.realRendition.manager.views._views[0], doc = view.document, frame = view.iframe
+              const allowsScripts = f => Array.from(f.sandbox).some(token => token.toLowerCase() === 'allow-scripts')
+              const mixedCase = document.createElement('iframe')
+              mixedCase.setAttribute('sandbox', 'allow-same-origin\\tAlLoW-ScRiPtS')
               const nodes = [], walker = doc.createTreeWalker(doc.querySelector('p'), NodeFilter.SHOW_TEXT)
               while (walker.nextNode()) nodes.push(walker.currentNode)
               let points = 0, ranges = 0, failures = 0
@@ -1534,10 +1667,271 @@ private final class ReaderPage {
                   ranges++
                 }
               }
-              return { lengths: nodes.map(n => n.length), points, ranges, failures }
-            })()
+              return {
+                lengths: nodes.map(n => n.length), points, ranges, failures,
+                sandboxPresent: frame.hasAttribute('sandbox'), scriptsAllowed: allowsScripts(frame),
+                mixedCaseControl: allowsScripts(mixedCase),
+                canaryPresent: !!doc.querySelector('script'), bookScriptRan: frame.contentWindow.__bookScriptRan === true
+              }
+            })())
             """)
-        #expect(result == #"{"lengths":[3,5,15],"points":26,"ranges":351,"failures":0}"#)
+        let json = try #require(result)
+        let values = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(values["lengths"] as? [Int] == [3, 5, 15])
+        #expect(values["points"] as? Int == 26)
+        #expect(values["ranges"] as? Int == 351)
+        #expect(values["failures"] as? Int == 0)
+        #expect(values["sandboxPresent"] as? Bool == true)
+        #expect(values["scriptsAllowed"] as? Bool == false)
+        #expect(values["mixedCaseControl"] as? Bool == true)
+        #expect(values["canaryPresent"] as? Bool == true)
+        #expect(values["bookScriptRan"] as? Bool == false)
+    }
+
+    /// An isolated page without the reader CSP checks the same canary with and without script permission.
+    /// This is a sandbox control, not a claim that the reader's CSP permitted the book script.
+    @Test(.timeLimit(.minutes(1))) func isolatedSandboxControlExecutesTheCanaryOnlyWhenAllowed() async throws {
+        let messages = CanaryMessages()
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let scripts = configuration.userContentController
+        scripts.add(messages, name: "canary")
+        scripts.addUserScript(
+            WKUserScript(
+                source: """
+                    (function () {
+                      const payload = '<!doctype html><html><body><script>\(bookScriptCanary)</script></body></html>'
+                      const result = {}, frames = []
+                      for (const [name, sandbox] of [['allowed', 'allow-same-origin allow-scripts'],
+                                                     ['denied', 'allow-same-origin']]) {
+                        const frame = document.createElement('iframe')
+                        frames.push(frame)
+                        frame.setAttribute('sandbox', sandbox)
+                        frame.onload = function () {
+                          result[name + 'Present'] = !!frame.contentDocument.querySelector('script')
+                          result[name + 'Ran'] = frame.contentWindow.__bookScriptRan === true
+                          if (Object.keys(result).length === 4) window.webkit.messageHandlers.canary.postMessage(result)
+                        }
+                        frame.srcdoc = payload
+                        document.body.appendChild(frame)
+                      }
+                    })()
+                    """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        defer {
+            webView.stopLoading()
+            scripts.removeScriptMessageHandler(forName: "canary")
+        }
+        webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while messages.result == nil {
+            try Task.checkCancellation()
+            try #require(ContinuousClock.now < deadline, "Isolated canary frames did not load")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let result = try #require(messages.result)
+        #expect(result["allowedPresent"] == true)
+        #expect(result["allowedRan"] == true)
+        #expect(result["deniedPresent"] == true)
+        #expect(result["deniedRan"] == false)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func cfiFixtureClosesHungOpenOnTimeoutOrCancellation(cancel: Bool) async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        try await page.fakeEPUBJS(openedHangs: true)
+        var finished = false
+        let started = ContinuousClock.now
+        let opening = Task {
+            defer { finished = true }
+            try await page.openWithDeadline("tiny", timeout: cancel ? .seconds(45) : .seconds(15))
+        }
+        let backstop = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(35)) } catch { return }
+            page.controller.close()
+        }
+        defer {
+            opening.cancel()
+            backstop.cancel()
+            page.controller.close()
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+        while try await page.evaluateBounded(
+            "return JSON.stringify(typeof window.fakeHeldOpen === 'function')") != "true"
+        {
+            try #require(!finished, "Open finished before reaching the held promise")
+            try #require(ContinuousClock.now < deadline, "Open never reached the held promise")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if cancel { opening.cancel() }
+        await #expect(throws: EPUBReaderController.CommandError.closed) { try await opening.value }
+        #expect(page.controller.isClosed)
+        #expect(started.duration(to: .now) < .seconds(25), "The independent backstop must not settle the open")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cfiFixtureBoundsReadinessAndJavaScriptFailures() async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        await #expect(throws: FixtureTimeout.reload) {
+            try await page.waitForReady(count: 2, timeout: .milliseconds(100))
+        }
+        let waiting = Task { try await page.waitForReady(count: 2, timeout: .seconds(30)) }
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        await #expect(throws: (any Error).self) {
+            try await page.evaluateBounded("throw new Error('fixture failure')")
+        }
+        #expect(!page.controller.isClosed)
+        await #expect(throws: FixtureTimeout.javascript) {
+            try await page.evaluateBounded(
+                "window.fixtureHangingPromise = new Promise(() => {}); await window.fixtureHangingPromise",
+                timeout: .milliseconds(100))
+        }
+        #expect(page.controller.isClosed)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cfiFixtureCancelsDeadlineAfterOpenFailure() async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        try await page.fakeEPUBJS(displayError: "fixture failure")
+        await #expect(throws: (any Error).self) {
+            try await page.openWithDeadline("tiny", timeout: .seconds(5))
+        }
+        try #require(!page.controller.isClosed, "The display must fail before the deadline")
+        try await Task.sleep(for: .seconds(6))
+        #expect(!page.controller.isClosed)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cfiFixtureCancelsHungJavaScript() async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        let waiting = Task {
+            try await page.evaluateBounded(
+                """
+                window.fixtureJavaScriptStarted = true
+                window.fixtureHangingPromise = new Promise(() => {})
+                await window.fixtureHangingPromise
+                """, timeout: .seconds(30), backstopTimeout: .seconds(8))
+        }
+        defer { waiting.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while try await page.evaluateBounded(
+            "return JSON.stringify(window.fixtureJavaScriptStarted === true)") != "true"
+        {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        let closeDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !page.controller.isClosed {
+            try #require(ContinuousClock.now < closeDeadline)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(page.controller.isClosed)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cfiFixtureCancellationWinsRacingJavaScriptCompletion() async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        var observedSuccessfulCompletion = false
+        var waiting: Task<String?, any Error>?
+        waiting = Task {
+            try await page.evaluateBounded("return 'complete'", backstopTimeout: .seconds(8)) { success in
+                observedSuccessfulCompletion = success
+                // This actor cannot run the cancellation handler's Task until after the callback settles.
+                waiting?.cancel()
+            }
+        }
+        let task = try #require(waiting)
+        defer { task.cancel() }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(observedSuccessfulCompletion)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !page.controller.isClosed {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private enum BackstopExercise: Equatable {
+        case backstop, testEscape, failed
+    }
+
+    /// Bounds the test of the backstop without relying on either fixture settlement path.
+    private func exerciseJavaScriptBackstop(cancel: Bool, suppressBackstop: Bool) async throws -> BackstopExercise {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        let probe = FixtureJavaScriptProbe()
+        probe.suppressFinishForTest = true
+        probe.suppressBackstopForTest = suppressBackstop
+        var finished = false
+        let waiting = Task {
+            defer { finished = true }
+            return try await page.evaluateBounded(
+                "return 'complete'", timeout: cancel ? .seconds(30) : .milliseconds(100), probe: probe,
+                backstopTimeout: .seconds(2), expectBackstop: !suppressBackstop)
+        }
+
+        // Main-actor ownership serializes this with callbacks and the tested backstop. Clearing the
+        // slot first makes a late callback or rescue a no-op, without calling either tested path.
+        func escapeDirectly() -> Bool {
+            guard let result = probe.result, let continuation = result.continuation else { return false }
+            result.continuation = nil
+            result.watchdog?.cancel()
+            result.watchdog = nil
+            continuation.resume(throwing: FixtureTimeout.testEscape)
+            return true
+        }
+        defer {
+            if !finished { _ = escapeDirectly() }
+            waiting.cancel()
+        }
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while probe.result?.continuation == nil {
+            try #require(!finished, "The fixture evaluation finished before being held")
+            try #require(ContinuousClock.now < deadline, "The fixture evaluation did not start")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if cancel { waiting.cancel() }
+
+        let backstopDeadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while !finished && ContinuousClock.now < backstopDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if !finished {
+            let escaped = escapeDirectly()
+            page.controller.close()
+            waiting.cancel()
+            #expect(escaped, "Independent escape could not settle the stranded evaluation")
+            let cleanupDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while !finished && ContinuousClock.now < cleanupDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard finished else {
+                Issue.record("Independent escape did not finish the evaluation")
+                return .failed
+            }
+            await #expect(throws: FixtureTimeout.testEscape) { try await waiting.value }
+            #expect(!probe.fired, "The tested backstop fired after the independent escape")
+            return escaped ? .testEscape : .failed
+        }
+
+        await #expect(throws: FixtureTimeout.backstop) { try await waiting.value }
+        #expect(probe.fired)
+        #expect(page.controller.isClosed)
+        return .backstop
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func cfiFixtureBackstopRescuesBrokenSettlement(cancel: Bool) async throws {
+        #expect(try await exerciseJavaScriptBackstop(cancel: cancel, suppressBackstop: false) == .backstop)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cfiFixtureTestEscapeHandlesMissingBackstop() async throws {
+        #expect(try await exerciseJavaScriptBackstop(cancel: false, suppressBackstop: true) == .testEscape)
     }
 
     @Test(.timeLimit(.minutes(1))) func rejectedViewBindingDisconnectsItsDocumentObserver() async throws {
