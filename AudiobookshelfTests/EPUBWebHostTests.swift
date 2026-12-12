@@ -2514,6 +2514,53 @@ private final class ReaderPage {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledInspectionRetainsTheSlotUntilWebKitReplies() async throws {
+        let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
+        defer { page.controller.close() }
+        _ = try await page.evaluate(
+            """
+            (function () {
+              window.absReader.inspectSource = () => new Promise(resolve => { window.finishInspection = resolve })
+              window.absReader.inspectViewBinding = () => 'unavailable'
+              return 1
+            })()
+            """)
+        var settled = false
+        let inspection = Task {
+            defer { settled = true }
+            return try await page.controller.inspectCurrentSource()
+        }
+        defer { inspection.cancel() }
+        let isArmed = "typeof window.finishInspection === 'function'"
+        for _ in 0..<500 {
+            if try await page.evaluate(isArmed) == "true" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(try await page.evaluate(isArmed) == "true")
+        await #expect(throws: EPUBReaderController.CommandError.inspectionInProgress) {
+            try await page.controller.inspectCurrentViewBinding()
+        }
+        inspection.cancel()
+        for _ in 0..<500 where !settled { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(settled)
+        await #expect(throws: CancellationError.self) { try await inspection.value }
+        await #expect(throws: EPUBReaderController.CommandError.inspectionInProgress) {
+            try await page.controller.inspectCurrentViewBinding()
+        }
+
+        _ = try await page.evaluate("(window.finishInspection('unverified'), 1)")
+        for _ in 0..<500 {
+            do {
+                #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+                return
+            } catch EPUBReaderController.CommandError.inspectionInProgress {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        Issue.record("WebKit's reply did not free the inspection slot")
+    }
+
     /// Cached locations that aren't an array of CFIs aren't loaded; they're generated afresh.
     @Test(.timeLimit(.minutes(1))) func unusableCachedLocationsAreRegenerated() async throws {
         let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
