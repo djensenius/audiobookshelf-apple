@@ -727,7 +727,13 @@ def process_state(pid):
         except FileNotFoundError:
             return None
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-    return state[:1] or None
+    if state:
+        return state[:1]
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    raise RuntimeError(f"ps reported no state for live process {pid}")
 
 
 class RunnerDiagnosticsTests(unittest.TestCase):
