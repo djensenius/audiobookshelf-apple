@@ -220,6 +220,15 @@ actor ConnectionCredentials: TokenProvider {
         (try load().session, generation, sessionOperation != 0)
     }
 
+    /// ``load()`` and the ``generation`` that stored it, read together, so a client made for that
+    /// generation can be matched with the session and headers read here.
+    func loadWithGeneration() throws(KeychainError) -> (
+        session: StoredSession?, customHeaders: [String: String], generation: Int
+    ) {
+        let loaded = try load()
+        return (loaded.session, loaded.customHeaders, generation)
+    }
+
     /// The custom headers and the ``generation`` that stored them, read together, so a token
     /// read meanwhile can be matched with the headers it was saved with.
     func loadConfiguration() throws(KeychainError) -> (customHeaders: [String: String], generation: Int) {
