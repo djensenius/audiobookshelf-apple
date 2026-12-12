@@ -2522,7 +2522,11 @@ private final class ReaderPage {
             """
             (function () {
               window.absReader.inspectSource = () => new Promise(resolve => { window.finishInspection = resolve })
-              window.absReader.inspectViewBinding = () => 'unavailable'
+              window.bindingInspections = 0
+              window.absReader.inspectViewBinding = () => {
+                window.bindingInspections++
+                return 'unavailable'
+              }
               return 1
             })()
             """)
@@ -2548,11 +2552,13 @@ private final class ReaderPage {
         await #expect(throws: EPUBReaderController.CommandError.inspectionInProgress) {
             try await page.controller.inspectCurrentViewBinding()
         }
+        #expect(try await page.evaluate("window.bindingInspections") == "0")
 
         _ = try await page.evaluate("(window.finishInspection('unverified'), 1)")
         for _ in 0..<500 {
             do {
                 #expect(try await page.controller.inspectCurrentViewBinding() == .unavailable)
+                #expect(try await page.evaluate("window.bindingInspections") == "1")
                 return
             } catch EPUBReaderController.CommandError.inspectionInProgress {
                 try await Task.sleep(for: .milliseconds(20))
