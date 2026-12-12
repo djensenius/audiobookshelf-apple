@@ -84,6 +84,166 @@ private final class TokenServer: Sendable {
         #expect(client === manager.client)
     }
 
+    // MARK: - Cold restore
+
+    /// A relaunch, as for a background download wake before the session is restored.
+    private func relaunch() -> AccountManager {
+        AccountManager(
+            store: store, keychain: keychain,
+            validator: ServerValidator(sessionConfiguration: { StubURLProtocol.sessionConfiguration() }),
+            sessionConfiguration: { StubURLProtocol.sessionConfiguration() })
+    }
+
+    /// Puts a proxy's affinity cookie in `client`'s jar, as a download through it would.
+    private func setBackendCookie(in client: APIClient, host: String) throws {
+        let jar = try #require(client.cookieStorage)
+        jar.setCookie(
+            try #require(HTTPCookie(properties: [.domain: host, .path: "/", .name: "backend", .value: "download"])))
+    }
+
+    /// Whether the latest `POST /logout` to `host` sent that cookie. The active client sends it
+    /// and writes the jar's cookies itself, so this shows the HTTP context the request went out
+    /// with (the stub protocol doesn't see the cookies `URLSession` adds to other requests).
+    private func logoutSentBackendCookie(_ host: String) -> Bool {
+        StubURLProtocol.requests(host: host).filter { $0.url?.path() == "/abs/logout" }.last?
+            .value(forHTTPHeaderField: "Cookie")?.contains("backend=download") == true
+    }
+
+    /// A download client made after launch, before the restore, keeps its HTTP context: the
+    /// restore authorizes and stays active through it.
+    @Test func coldRestoreKeepsTheBackgroundDownloadClientContext() async throws {
+        let server = TokenServer(userId: "usr-a")
+        let id = try await signIn(to: server)
+        let relaunched = relaunch()
+        let download = try #require(await relaunched.downloadClient(for: id))
+        try setBackendCookie(in: download, host: server.host)
+        let authorize = StubURLProtocol.hold(host: server.host, path: "/abs/api/authorize")
+
+        let restore = Task { await relaunched.restoreSession() }
+        await authorize.arrived()
+        #expect(await relaunched.downloadClient(for: id) === download)
+        authorize.open()
+        await restore.value
+
+        #expect(relaunched.state.user?.connectionID == id)
+        #expect(relaunched.client === download)
+        #expect(await relaunched.downloadClient(for: id) === download)
+        await relaunched.logout()
+        #expect(logoutSentBackendCookie(server.host))
+    }
+
+    @Test func overlappingColdRestoresKeepTheBackgroundDownloadClient() async throws {
+        let server = TokenServer(userId: "usr-a")
+        let id = try await signIn(to: server)
+        let relaunched = relaunch()
+        let download = try #require(await relaunched.downloadClient(for: id))
+        let authorize = StubURLProtocol.hold(host: server.host, path: "/abs/api/authorize")
+
+        let first = Task { await relaunched.restoreSession() }
+        await authorize.arrived()
+        let second = Task { await relaunched.restoreSession() }
+        authorize.open()
+        await first.value
+        await second.value
+
+        #expect(relaunched.state.user?.connectionID == id)
+        #expect(relaunched.client === download)
+        #expect(await relaunched.downloadClient(for: id) === download)
+    }
+
+    /// Each saved connection keeps its own download client: restoring one adopts only its own,
+    /// and switching to the other adopts that one's.
+    @Test func coldRestoreAndSwitchKeepEachConnectionsDownloadClient() async throws {
+        let serverA = TokenServer(userId: "usr-a")
+        let idA = try await signIn(to: serverA)
+        let idB = try await signIn(to: TokenServer(userId: "usr-b"))
+        let relaunched = relaunch()
+        let downloadA = try #require(await relaunched.downloadClient(for: idA))
+        let downloadB = try #require(await relaunched.downloadClient(for: idB))
+        try setBackendCookie(in: downloadA, host: serverA.host)
+
+        await relaunched.restoreSession()
+        #expect(relaunched.state.user?.connectionID == idB)
+        #expect(relaunched.client === downloadB)
+        #expect(await relaunched.downloadClient(for: idA) === downloadA)
+
+        try await relaunched.switch(to: idA)
+        #expect(relaunched.client === downloadA)
+        #expect(await relaunched.downloadClient(for: idB) === downloadB)
+        await relaunched.logout()
+        #expect(logoutSentBackendCookie(serverA.host))
+    }
+
+    /// A sign-in that supersedes the restore, with the same or new headers, gets its own client;
+    /// a later restore doesn't adopt the download client of the replaced session.
+    @Test(arguments: [false, true])
+    func signInSupersedesColdRestoreWithoutReusingItsDownloadClient(changesHeaders: Bool) async throws {
+        let server = TokenServer(userId: "usr-a")
+        let id = try await signIn(to: server)
+        let relaunched = relaunch()
+        let download = try #require(await relaunched.downloadClient(for: id))
+        let authorize = StubURLProtocol.hold(host: server.host, path: "/abs/api/authorize")
+        let restore = Task { await relaunched.restoreSession() }
+        await authorize.arrived()
+        let headers = changesHeaders ? ["X-Proxy": "new"] : [:]
+        let validated = try await ServerValidator(sessionConfiguration: { StubURLProtocol.sessionConfiguration() })
+            .validate(address: server.address, customHeaders: headers)
+        try await relaunched.connect(local: validated, username: "david", password: "pw")
+        let replacement = try #require(relaunched.client)
+        authorize.open()
+        await restore.value
+
+        #expect(relaunched.state.user?.connectionID == id)
+        #expect(replacement !== download)
+        #expect(relaunched.client === replacement)
+        #expect(await relaunched.downloadClient(for: id) === replacement)
+        #expect(await replacement.currentAccessToken() == "usr-a-access-2")
+
+        await relaunched.restoreSession()
+        #expect(relaunched.client !== download)
+        #expect(await relaunched.client?.configuration.customHeaders == headers)
+    }
+
+    /// A download client kept from a session a later sign-in replaced isn't adopted by a switch.
+    @Test func switchDoesNotReuseDownloadClientFromReplacedSession() async throws {
+        let serverA = TokenServer(userId: "usr-a")
+        let serverB = TokenServer(userId: "usr-b")
+        let idA = try await signIn(to: serverA)
+        _ = try await signIn(to: serverB)
+        let old = try #require(await manager.downloadClient(for: idA))
+        _ = try await signIn(to: serverA)
+        _ = try await signIn(to: serverB)
+
+        try await manager.switch(to: idA)
+
+        let current = try #require(manager.client)
+        #expect(current !== old)
+        #expect(await current.currentAccessToken() == "usr-a-access-2")
+        #expect(await manager.downloadClient(for: idA) === current)
+    }
+
+    /// A logout during the restore drops the download client; signing in again doesn't adopt it.
+    @Test func logoutDuringColdRestoreDropsTheDownloadClient() async throws {
+        let server = TokenServer(userId: "usr-a")
+        let id = try await signIn(to: server)
+        let relaunched = relaunch()
+        let download = try #require(await relaunched.downloadClient(for: id))
+        let authorize = StubURLProtocol.hold(host: server.host, path: "/abs/api/authorize")
+        let restore = Task { await relaunched.restoreSession() }
+        await authorize.arrived()
+        await relaunched.logout()
+        authorize.open()
+        await restore.value
+
+        #expect(relaunched.state == .signedOut)
+        #expect(await relaunched.downloadClient(for: id) == nil)
+        let validated = try await ServerValidator(sessionConfiguration: { StubURLProtocol.sessionConfiguration() })
+            .validate(address: server.address, customHeaders: [:])
+        try await relaunched.connect(local: validated, username: "david", password: "pw")
+        #expect(relaunched.client !== download)
+        #expect(await relaunched.downloadClient(for: id) === relaunched.client)
+    }
+
     @Test func savedConnectionThatIsNotActiveGetsOneClientOverItsCredentials() async throws {
         let serverA = TokenServer(userId: "usr-a")
         let idA = try await signIn(to: serverA)

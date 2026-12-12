@@ -730,7 +730,8 @@ public final class AccountManager {
     /// Clients for download credentials of saved connections that aren't active, so a
     /// connection's download parts share one client, with the credentials' generation they were
     /// made for: every sign-in, sign-out, expiry and removal bumps it, so a client made before
-    /// a new session (whose custom headers may differ) isn't used after it.
+    /// a new session (whose custom headers may differ) isn't used after it. A restore or switch to
+    /// the connection makes its kept client active if it was made for the session it restores.
     @ObservationIgnored private var downloadClients: [UUID: (client: APIClient, generation: Int)] = [:]
     /// Counts ``logout()``, ``remove(_:)`` and expiries per connection, so a lookup that
     /// overlapped one doesn't keep a client.
@@ -806,6 +807,24 @@ public final class AccountManager {
             return nil
         }
         return (client, token)
+    }
+
+    /// The client ``downloadClient(for:)`` kept for `id`, if it was made for the session stored at
+    /// `generation` and has `customHeaders`, for a restore or switch to `id` to use, so it keeps the
+    /// HTTP context, such as a proxy's cookies, that a download set up before the session was
+    /// restored. Never one kept from another session: every sign-in, sign-out, expiry and removal
+    /// changes the generation, and a sign-in, logout or removal during the restore or switch
+    /// supersedes it.
+    private func keptDownloadClient(for id: UUID, generation: Int, customHeaders: [String: String]) async
+        -> APIClient?
+    {
+        let reset = downloadClientResets[id, default: 0]
+        guard let kept = downloadClients[id], kept.generation == generation,
+            await kept.client.configuration.customHeaders == customHeaders,
+            downloadClients[id]?.client === kept.client, downloadClientResets[id, default: 0] == reset,
+            !isRemoving(id)
+        else { return nil }
+        return kept.client
     }
 
     private func forgetDownloadClient(_ id: UUID) {
@@ -945,8 +964,13 @@ public final class AccountManager {
             }
             throw AccountError.notSignedIn
         }
-        let saved = try await credentials.load()
+        let saved = try await credentials.loadWithGeneration()
         guard saved.session != nil else { throw AccountError.notSignedIn }
+        if let kept = await keptDownloadClient(
+            for: connection.id, generation: saved.generation, customHeaders: saved.customHeaders)
+        {
+            return kept
+        }
         guard let client = makeClient(connection, customHeaders: saved.customHeaders, credentials: credentials) else {
             throw ServerValidationError.invalidAddress
         }
