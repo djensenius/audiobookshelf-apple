@@ -13,6 +13,11 @@ CarPlay entitlement; signed-device and real-CarPlay validation remain outstandin
 > No public TestFlight invitation has been verified; see
 > [TestFlight status](https://github.com/djensenius/audiobookshelf-apple/issues/20).
 
+## Staying signed in
+
+See [Staying signed in](docs/staying-signed-in.md) for server session lifetimes
+and how to configure a longer refresh-token lifetime.
+
 ## Technical direction
 
 - SwiftUI app in Swift 6, with SwiftData for local storage, `URLSession` for
