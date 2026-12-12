@@ -724,7 +724,8 @@ def process_state(pid):
         try:
             # The command name in parentheses may contain spaces; the state follows it.
             return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # Reaped before or while the file was read.
             return None
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     if state:
