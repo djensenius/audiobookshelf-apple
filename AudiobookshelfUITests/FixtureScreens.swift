@@ -153,6 +153,7 @@ extension XCTestCase {
                 }
                 XCTAssertTrue(
                     link.waitForExistence(timeout: Self.fixtureTimeout), "The Account tab has no Settings row")
+                bringBetweenBars(link, in: app)
                 link.press()
             #endif
             XCTAssertTrue(element.waitForExistence(timeout: Self.fixtureTimeout), "The Settings screen didn't appear")
@@ -328,6 +329,44 @@ extension XCTestCase {
                 wait(for: { !(entry.exists && entry.isHittable) }, timeout: Self.fixtureTimeout),
                 "The sidebar didn't close")
         }
+
+        /// Scrolls `element` until it's wholly between the navigation bar and the bottom bar
+        /// (``BottomBarAttribution/isWhollyInBand(_:band:)``), so pressing it can't land on either.
+        /// A swipe can leave a row just above the screen's bottom edge, mostly behind the iPhone
+        /// Duo's floating mini player: it's still hittable, but its press lands on the mini player
+        /// and opens the full player. It drags slowly, without momentum, as
+        /// `auditButtonsAboveBottomBar` does. No-op once it's between the bars. #705
+        @MainActor
+        private func bringBetweenBars(_ element: XCUIElement, in app: XCUIApplication) {
+            let margin: CGFloat = 44
+            let navigationBar = app.navigationBars.firstMatch
+            let x = KnownAuditIssue.contentMaxX(in: app) - margin / 2
+            for _ in 0..<6 {
+                let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
+                let barTop = KnownAuditIssue.bottomBarTop(in: app)
+                let frame = element.frame
+                if BottomBarAttribution.isWhollyInBand(frame, band: top...max(top, barTop)) { return }
+                guard barTop - top > frame.height + margin else { break }
+                // Up from under the bottom bar, or down from under the navigation bar.
+                let up = frame.maxY > barTop
+                let distance =
+                    up
+                    ? min(frame.maxY - barTop + margin / 2, barTop - top - margin)
+                    : -min(top - frame.minY + margin / 2, barTop - top - margin)
+                let y = up ? barTop - margin / 2 : top + margin / 2
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                origin.withOffset(CGVector(dx: x, dy: y)).press(
+                    forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: x, dy: y - distance)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+                // The content can't scroll any further.
+                if abs(element.frame.minY - frame.minY) < 1 { break }
+            }
+            let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
+            let barTop = KnownAuditIssue.bottomBarTop(in: app)
+            XCTAssertTrue(
+                BottomBarAttribution.isWhollyInBand(element.frame, band: top...max(top, barTop)),
+                "\(element.identifier) isn't wholly between the bars: \(element.frame), band \(top)...\(barTop)")
+        }
     #endif
 
     /// Goes back, with the navigation bar's Back button, until a tab's root (`FixtureTab/rootIdentifier`, or the
@@ -350,11 +389,24 @@ extension XCTestCase {
         guard !tab.isHittable else { return }
         let selected = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'tab.' AND selected == true")).firstMatch
-        XCTAssertTrue(selected.exists && selected.isHittable, "The tab bar is hidden")
+        assertSelectedTabIsHittable(selected, target: tab, in: app)
         selected.press()
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: tab)
         XCTAssertEqual(
             XCTWaiter().wait(for: [hittable], timeout: Self.fixtureTimeout), .completed, "The tab bar didn't expand")
+    }
+
+    /// Asserts the selected tab can expand the bar, reporting the accessibility tree on failure.
+    @MainActor
+    func assertSelectedTabIsHittable(_ selected: XCUIElement, target: XCUIElement, in app: XCUIApplication) {
+        let exists = selected.exists
+        let hittable = exists && selected.isHittable
+        XCTAssertTrue(
+            hittable,
+            "The tab bar is hidden; selected exists: \(exists), hittable: \(exists ? String(hittable) : "not queried")"
+                + "\nTarget: \(target.debugDescription)\nSelected: \(selected.debugDescription)"
+                + "\nApp hierarchy: \(app.debugDescription)"
+        )
     }
 
     @MainActor

@@ -29,10 +29,10 @@ runner, so it doesn't run on every push (#712). It runs:
 - nightly at 07:00 UTC on `main`, unless `main` has had no commits in the past day;
 - on demand, on any branch: *Actions* > *UI tests* > *Run workflow*.
 
-Otherwise its *UI tests* job is skipped, and a small gate job notes why. Normally, add the label
-once a change has passed review, as the last check before merging: a PR that changes the app, its
-packages or the UI tests needs it, and merges only after a *UI tests* run on its head commit has
-a *UI tests* job that succeeded (see `AGENTS.md`). A user may explicitly authorize an agent to
+Otherwise its *UI tests* aggregate job is skipped, and a small gate job notes why. Normally, add
+the label once a change has passed review, as the last check before merging: a PR that changes the
+app, its packages or the UI tests needs it, and merges only after a *UI tests* run on its head
+commit has a *UI tests* job that succeeded (see `AGENTS.md`). A user may explicitly authorize an agent to
 omit that label and merge with the *UI tests* job skipped on the exact head if every other
 applicable check has passed on that head and all other merge requirements are met. Record the
 authorization and skipped result on the PR or its linked issue. This exception takes precedence
@@ -48,29 +48,43 @@ changed its cron. Documentation-only changes (`docs/**`, `**/*.md` except
 `THIRD_PARTY_NOTICES.md`, which ships in the app) skip both this workflow and the CI workflow's
 *Lint, build, and test*.
 
-On a push, the *UI tests* job runs beside the CI workflow's *Lint, build, and test*, so its cold
-builds don't lengthen that job. It creates its own iPhone Duo simulator (`abs-ui-<run>-<attempt>`), boots it
-and waits for the boot to finish (`xcrun simctl bootstatus <udid> -b`, as a cold simulator's
-first launch can time out), runs `scripts/ui-test-ci.sh` (below) on it with
-`ABS_UI_PLATFORM=ios` and `IOS_SIMULATOR_ID`, and always deletes it.
+When enabled, the iPhone and iPad jobs run independently on separate GitHub-hosted `xcode-27`
+runners, alongside the CI workflow's *Lint, build, and test*. The *UI tests* aggregate succeeds
+only when the gate and both jobs succeed in the same workflow run on the same head. A failed,
+cancelled, missing or skipped leg cannot pass it. A deliberate opt-out skips the aggregate;
+the exact-head review of Actions runs above still applies. Rerunning failed jobs can reuse a
+successful leg from that same run and head, so inspect earlier attempts as well.
 
-If those pass, it runs two tests on a regular-width iPad simulator too
-(`abs-ui-ipad-<run>-<attempt>`, an iPad Pro 13-inch (M5), also always deleted), with the same
-script and `ABS_UI_ACTION=test-without-building`, reusing the iPhone build:
-`MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the Duo is compact, so it never
-reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes; and
+The iPhone job creates its own iPhone Duo simulator (`abs-ui-<run>-<attempt>`), boots it and
+waits for the boot to finish (`xcrun simctl bootstatus <udid> -b`, as a cold simulator's first
+launch can time out), runs `scripts/ui-test-ci.sh` (below) on it with `ABS_UI_PLATFORM=ios`
+and `IOS_SIMULATOR_ID`, and always deletes it.
+
+The iPad job creates a regular-width iPad simulator (`abs-ui-ipad-<run>-<attempt>`, an iPad Pro
+13-inch (M5), also always deleted), builds for testing on its own runner (`mise run test:ui`
+with `ABS_UI_ACTION=build-for-testing`, wrapped in `scripts/with-runner-diagnostics.sh`), then
+runs the same script with `ABS_UI_ACTION=test-without-building` for focused tests:
+`FixtureNavigationDiagnosticsTests`, to check the hidden-tab failure diagnostics (#865);
+`MiniPlayerTests/testLongPressAtAccessibilitySizeShowsNoMenu`, as the compact Duo never
+reaches `open`'s sidebar fallback (#693), which that test needs on an iPad at AX sizes;
 `PlayerToolbarTests/testPortraitToolbarShowsChaptersBookmarksAndUpNext` (below), which the Duo
-skips. The iPad accessibility audits pass but still flake at AX5 (#705), so they don't run there.
+skips; `SearchNavigationTests`, to cover search's stack and an author destination;
+`SearchTabSelectionTests/testSearchResultBackAndReturnToRootOnTabSwitch`, to check the Search-root
+policy in regular width as well as on the Duo; and
+`SearchTabSelectionTests/testRegularToCompactRepair`, to check Search history when the probe changes
+SwiftUI's size class from regular to compact. The iPad accessibility audits pass but still flake at
+AX5 (#705), so they don't run there.
 On CI `ChapterHighlightTests` runs only on the Duo, in its Chapters sheet: its iPad half, the
-details pane in landscape, hasn't run on CI's runner yet. The iPhone Duo is shut down before the
-iPad is created, so the two don't normally run at once. The step has its own 35-minute limit: the
-mini player's test takes about 5 minutes locally and the toolbar's under one, but the CI runner
-can take over 12 minutes to start the test runner on the cold iPad simulator, and the first
-passing run took 21 (#703). A stall there fails the step and uploads its results instead of the
-job's limit cancelling the run.
+details pane in landscape, hasn't run on CI's runner yet. Separate runners avoid carrying the
+iPhone's simulator state and memory load into the iPad leg, but don't establish the cause of the
+cancellations (#710). The iPad test step retains its own 35-minute limit, excluding its cold
+build: the mini player's test takes about 5 minutes locally and the toolbar's under one, but the
+CI runner can take over 12 minutes to start the test runner on the cold iPad simulator, and the
+first passing run took 21 (#703). A stall there normally fails the step and uploads its results
+before the job's limit cancels the run.
 
-It then runs `mise run test:ui` on macOS only if `automationmodetool` reports Automation Mode
-enabled on the runner. Otherwise the step passes with a *macOS UI tests skipped* warning
+The iPhone job also runs `mise run test:ui` on macOS only if `automationmodetool` reports
+Automation Mode enabled on the runner. Otherwise the step passes with a *macOS UI tests skipped* warning
 annotation on the run: an administrator must enable Automation Mode on the runner (the command
 above) before CI covers macOS.
 
@@ -95,26 +109,36 @@ its result bundle (`xcrun xcresulttool get test-results tests`) and the tests it
 to three tests failed, it runs only those once more, without building
 (`ABS_UI_ACTION=test-without-building`), with the same 10-minute limit. That run decides: the
 step passes only if each of those tests ran and passed, and it then adds a *UI tests passed when
-run again* warning annotation naming them. A test is run again only if its result is *Failed*
+run again* warning annotation naming them. The diagnostic-only
+`FixtureNavigationDiagnosticsTests/testMissingSelectedTabReportsHierarchy` reports *Expected Failure*
+on success: its retry is accepted only with both named, strictly matched synthetic failures in the
+result. Other expected failures still fail the retry gate. A test is run again only if its result is *Failed*
 (it failed twice, ran out of time or crashed); one that passed on the runner's retry, was
 skipped or is an expected failure isn't. Anything else (a build error, a crash outside a test,
 an `xcodebuild` stopped by a signal, tests without a result, more than three failures, results
 the script can't read) fails the step with the first run's exit status, without another run.
 
-Recent passing runs took 36 to 58 minutes (median 47). A flaky test costs only its retry in the
-runner. A hang adds the 10 minutes and about 3 more to restart the runner, list the tests and
-run it again: the slowest run seen with a hang would end by minute 71 or so. The iPad
-simulator and its step (up to 35 minutes, above) come after that, so the job's limit is 115
-minutes. A second hang in the iPhone run may not fit; the job then times out and fails rather
-than passing.
+The iPhone job retains the 115-minute whole-job limit. The iPad job allows 85: about 10 for
+setup and cleanup, up to 40 for its cold build (the bound CI's *Lint, build, and test* allows a
+cold build-for-testing under load) and its test step's 35. A flaky test costs its retry in the
+runner; a hang adds 10 minutes and about 3 more to restart the runner, list the tests and run it
+again. A job that runs out of time fails or is cancelled rather than passing.
 
-If the step fails, the job uploads `.build/ui-tests/` (the result bundles and lists of tests) as
-the `ui-tests-iphone-duo-attempt-<attempt>` artifact, kept for 7 days.
+If a test step fails, its job uploads `.build/ui-tests/` (the result bundles and lists of tests)
+as `ui-tests-iphone-duo-attempt-<attempt>` or `ui-tests-ipad-attempt-<attempt>`, kept for 7
+days. After a successful iPad step, CI also checks its result bundle for in-runner or separate
+retries, verifies the diagnostic test's synthetic failures, and fails closed on unreadable or
+failed results. A retry uploads the first fixture-only result bundle for 7 days, including its
+attachments, as `ui-tests-ipad-retry-attempt-<attempt>`. If it exceeds 100 MiB, the artifact
+contains bounded failure messages instead, without attachments, and CI warns. The iPad selection
+uses the Debug fixture server and in-memory sign-in, not a real account, but artifacts can still
+contain screenshots and simulator or build metadata visible to repository artifact readers.
+Cancellation or loss of the runner can prevent upload; resource telemetry remains in the job log
+when available.
 
 To try it locally, pass a selection after the script's name; the result bundles and lists of
 tests are left in `.build/ui-tests/`. `mise run test:ui:runner` (part of `mise run lint:repo`)
-checks the script and `scripts/ui-test-results.py` with fake `mise` and `xcrun` commands, so it
-needs no Xcode or simulator.
+checks the retry scripts and workflow gate with fake commands, so it needs no Xcode or simulator.
 
 ```sh
 ABS_UI_PLATFORM=ios scripts/ui-test-ci.sh -only-testing:AudiobookshelfUITests/FixtureSmokeTests
@@ -160,6 +184,10 @@ A fixture launch has no realtime socket, so the indicator is otherwise hidden. O
 changes: the network, the connection banner and the replies don't. Only fixture launches read it
 (`FixtureServer.connectionStateArgument`).
 
+Add `-ABSTabSelectionProbe` to show fixture-only controls for programmatic tab selection,
+restoration and deep links. With it, `-ABSTabRegularProbe` lets the controls switch the SwiftUI
+horizontal size class from regular to compact; it does not resize or fold the device.
+
 The replies are the `fixture-*` files in `Audiobookshelf/Fixtures/Resources/`: status, ping,
 login and authorize, `/api/me`, the libraries, the library with its filter data, the
 personalized shelves, one page of items, one page of series (*Barsoom*, with its three books),
@@ -170,13 +198,24 @@ a 404, logged to the `api` category as `Fixture server: no fixture for <method> 
 `?<query>` after the path when the request has one), so a
 missing fixture shows up in Console or the test's log.
 
-Routes match on the path, except the items list: with a series filter
+Routes match on the path, except search and the items list: with a series filter
 (`filter=series.<id>`, the ID Base64-encoded and percent-encoded as `LibraryFilter.encode` sends it)
 it answers with `fixture-items-series-<id>.json`, the series' books in sequence order with the
-`series` context a real server adds, and any other query, including the Library's *No series*
-filter (`LibraryFilter.noSeries`), gets the whole page. So opening *Barsoom*
+`series` context a real server adds. Other queries, except the searchable authors' filters
+described below, get the whole page; this includes the Library's *No series* filter
+(`LibraryFilter.noSeries`). So opening *Barsoom*
 from the Series grid or Home's *Recent Series* shelf shows *A Princess of Mars*, *The Gods of Mars*
 and *The Warlord of Mars*; any other series, or a filter that doesn't decode, is a 404.
+
+The book-library search route uses a deliberately small corpus: the expanded *Pride and Prejudice*
+item, Home's newest authors, the fixture narrator and genre. It matches case-insensitive substrings,
+trims the query and applies `limit` per group (zero uses the default). Other library items and
+series are not searchable in this fixture. Missing or empty `q` returns 400. Each searchable author
+has an author-detail response and an author-filtered items page, derived from the fixture items;
+those pages sort case-insensitively by literal title before paging when title sort is requested,
+and a zero `limit` returns every matching book, as a real server does.
+Other sorts retain fixture order, and other author filters retain the items list's usual whole-page
+response.
 
 ### Fixture covers
 

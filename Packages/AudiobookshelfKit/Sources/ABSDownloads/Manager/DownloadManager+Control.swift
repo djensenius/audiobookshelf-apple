@@ -127,7 +127,7 @@ extension DownloadManager {
     /// stricter: a transfer under way keeps the network access it started with, and resume data
     /// made under another access isn't used, so each transfer starts again under the new policy.
     /// Records that are queued, paused or failed are left alone, as is one paused or cancelled
-    /// meanwhile; each restart is reported with ``DownloadManagerEvent/recordChanged(_:)``.
+    /// meanwhile, or one whose parts have all completed (left to be handed over); each restart is reported with ``DownloadManagerEvent/recordChanged(_:)``.
     ///
     /// The engine first reattaches to the transfers that survived a relaunch
     /// (``DownloadEngineControlling/attachSurvivingTransfers()``), so the pauses stop them too.
@@ -161,9 +161,12 @@ extension DownloadManager {
     /// server that begins meanwhile passes over it while it is paused, so then it stays paused.
     private func restart(_ recordID: UUID) async throws(DownloadManagerError) {
         let generation = await engine.quiesceGeneration()
-        // Paused or cancelled by the user meanwhile: not restarted.
+        // Paused or cancelled by the user meanwhile: not restarted. One whose parts have all
+        // completed has no transfer to restart: it is left downloading for the engine's
+        // hand-off, since a pause would strand it until a resume (#835). (The engine's pause
+        // refuses it too, checked in its write.)
         guard let record = try await read({ try await self.store.record(id: recordID) }),
-            record.state == .downloading,
+            record.state == .downloading, !record.isComplete,
             try await read({ try await self.engine.pause(recordID: recordID) })
         else { return }
         let owner = UUID()
@@ -214,10 +217,12 @@ extension DownloadManager {
     /// 1. its record becomes `paused`, so no part starts again, and the engine stops its
     ///    transfers, deleting their resume data;
     /// 2. the record and its parts are deleted, unless every part has completed meanwhile
-    ///    (``DownloadStore/deleteUnfinishedRecord(_:)``): then the engine is finalising it, so
-    ///    its state is put back and reported with ``DownloadManagerEvent/recordChanged(_:)``,
-    ///    and the result is `false`; ``DownloadManagerEvent/completed(recordID:itemID:key:)``
-    ///    follows, and the user can delete the new local item instead;
+    ///    (``DownloadStore/deleteUnfinishedRecord(_:)``): then the result is `false`. A queued
+    ///    or downloading record is resumed, so the engine hands it over (a hand-off while it
+    ///    was paused here was refused) and ``DownloadManagerEvent/completed(recordID:itemID:key:)``
+    ///    follows, and the user can delete the new local item instead; a paused one, or one
+    ///    the resume can't take, gets its state back. It is reported with
+    ///    ``DownloadManagerEvent/recordChanged(_:)``;
     /// 3. ``DownloadManagerEvent/recordRemoved(recordID:)`` is reported;
     /// 4. if its cover part was the item's only cover stored or on its way, another record of
     ///    the item gets one, or else the item's local item gets it back (see
@@ -250,8 +255,17 @@ extension DownloadManager {
             let deletion = try await read { try await self.store.deleteUnfinishedRecord(recordID) }
             guard case .deleted(let deleted) = deletion else {
                 if case .complete = deletion {
-                    _ = try? await read {
-                        try await self.store.setState(record.state, forRecord: recordID, expecting: [.paused])
+                    // A hand-off while the record was paused here was refused, so a runnable
+                    // record is resumed: the engine hands a complete one over (#835). One the
+                    // listener had paused stays paused for their resume.
+                    var resumed = false
+                    if record.state == .queued || record.state == .downloading {
+                        resumed = (try? await engine.resume(recordID: recordID)) == true
+                    }
+                    if !resumed {
+                        _ = try? await read {
+                            try await self.store.setState(record.state, forRecord: recordID, expecting: [.paused])
+                        }
                     }
                     await refresh(recordID, announce: true)
                 }

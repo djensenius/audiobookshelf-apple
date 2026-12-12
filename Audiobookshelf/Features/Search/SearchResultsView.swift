@@ -75,6 +75,7 @@ struct SearchResultRowView: View {
         .accessibilityLabel(Text(verbatim: SearchPresentation.accessibilityLabel(of: row, in: kind, locale: locale)))
         .accessibilityHint(Text(verbatim: L10n.string("SharedOpenDetailsHint")))
         .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("search.result.\(kind.rawValue).\(row.id)")
     }
 
     @ViewBuilder private var leading: some View {

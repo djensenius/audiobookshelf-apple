@@ -117,6 +117,10 @@ import Testing
         for id in [goneID, recentID] { try fixture.locations.markTransferStart(partID: id) }
         let other = fixture.locations.transfersRoot.appending(path: "notes.txt")
         try Data().write(to: other)
+        // A gone part's staged file is kept for #846, never swept (#835).
+        let staged = fixture.locations.stagedFile(partID: goneID, attemptID: UUID())
+        try FileManager.default.createDirectory(at: fixture.locations.incomingRoot, withIntermediateDirectories: true)
+        try Data("audio-bytes".utf8).write(to: staged)
         try age(fixture)
         try FileManager.default.setAttributes(
             [.modificationDate: Self.now.addingTimeInterval(-60)],
@@ -130,6 +134,7 @@ import Testing
         #expect(fixture.locations.transferStart(partID: goneID) == nil)
         #expect(fixture.locations.transferStart(partID: recentID) != nil)
         #expect(FileManager.default.fileExists(atPath: other.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)))
     }
 
     /// A part that exists, in any state, keeps its marker however old: the engine reads it to
@@ -222,6 +227,30 @@ import Testing
 
         #expect(report.outcome == .skipped(.notAppGroupStore))
         #expect(exists(orphan, fixture))
+    }
+
+    /// After a store is moved aside, the downloads on disk are kept until the listener decides,
+    /// even when that can't be checked; once the decision is recorded the sweep runs again.
+    @Test func keepsDownloadsWhileTheirDecisionIsPending() async throws {
+        let fixture = try await ManagerFixture()
+        let orphan = "\(fixture.connectionID.uuidString)/li_gone/old.mp3"
+        try write(orphan, fixture)
+        try age(fixture)
+        let pending = Mutex<Result<Bool, TestError>>(.success(true))
+        let janitor = DownloadJanitor(
+            manager: fixture.makeManager(), connections: fixture.connections, storeLocation: .appGroup,
+            now: { Self.now }, downloadsAwaitDecision: { try pending.withLock { $0 }.get() }, beforeRead: nil)
+
+        #expect(await janitor.sweep() == SweepReport(outcome: .skipped(.awaitingDownloadsDecision)))
+        #expect(exists(orphan, fixture))
+        pending.withLock { $0 = .failure(TestError()) }
+        #expect(await janitor.sweep() == SweepReport(outcome: .skipped(.awaitingDownloadsDecision)))
+        #expect(exists(orphan, fixture))
+
+        pending.withLock { $0 = .success(false) }
+        let report = await janitor.sweep()
+        #expect(report.outcome == .completed)
+        #expect(report.removedFiles == [orphan])
     }
 
     // MARK: - Races

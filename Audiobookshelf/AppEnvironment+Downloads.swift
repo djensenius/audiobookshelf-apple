@@ -52,7 +52,7 @@ struct AppDownloads {
     ) -> AppDownloads {
         let locations = DownloadLocations(root: root)
         let store = DownloadStore(modelContainer: dataStack.container)
-        let localItems = LocalItemStore(modelContainer: dataStack.container)
+        let localItems = LocalItemStore(sharingWith: store)
         // One instance for the engine and the controller, so the controller knows when metered
         // access was handed out.
         let networkAccess = DownloadNetworkAccess(defaults: settings.defaults)
@@ -63,7 +63,8 @@ struct AppDownloads {
             store: store, localItems: localItems,
             credentials: credentials,
             vault: ResumeDataVault(directory: locations.resumeDataRoot),
-            sweepsOrphanedResumeData: dataStack.resolvedLocation == .appGroup, locations: locations,
+            sweepsOrphanedResumeData: dataStack.resolvedLocation == .appGroup,
+            downloadsAwaitDecision: { try dataStack.downloadsAwaitDecision() }, locations: locations,
             networkAccess: networkAccess.provider, makeSession: makeSession,
             makeForegroundSession: makeForegroundSession, preflight: preflight)
         let manager = DownloadManager(

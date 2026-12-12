@@ -108,8 +108,38 @@ run = "xcodebuild build -project Audiobookshelf.xcodeproj -scheme Audiobookshelf
 
 [tasks."test:kit"]
 description = "Run AudiobookshelfKit package tests"
+depends = ["test:kit:retention-crash"]
 env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode.app/Contents/Developer') }}" }
 run = "swift test --package-path Packages/AudiobookshelfKit --scratch-path .build/swiftpm"
+
+[tasks."test:kit:retention-crash"]
+description = "Test generated retention journal and catalog process crashes and reopen (no simulator)"
+env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode.app/Contents/Developer') }}" }
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/abs-retention-crash.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+xcrun swiftc -j 2 -swift-version 6 -strict-concurrency=complete -parse-as-library \
+  -module-name ABSCore -emit-module -emit-module-path "$scratch/ABSCore.swiftmodule" -emit-object \
+  Packages/AudiobookshelfKit/Sources/ABSCore/Utilities/ServerAddress.swift -o "$scratch/ABSCore.o"
+xcrun swiftc -j 2 -swift-version 6 -strict-concurrency=complete -parse-as-library \
+  -I "$scratch" "$scratch/ABSCore.o" \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournal.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionJournalFiles.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionCatalog.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionCatalogValidation.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionExternalSort.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionScratchFiles.swift \
+  Packages/AudiobookshelfKit/Sources/ABSAppModel/Transcription/RetentionScratchStorage.swift \
+  scripts/retention-journal-crash-check.swift -o "$scratch/retention-crash"
+"$scratch/retention-crash"
+"""
+
+[tasks."test:kit:retention-ios"]
+description = "Opt-in generated retention journal protection check on an owned iOS simulator"
+env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode.app/Contents/Developer') }}" }
+run = "bash scripts/retention-journal-ios-check.sh"
 
 [tasks."test:kit:slow"]
 description = "Run slow AudiobookshelfKit tests (OSLogStore integration)"
@@ -172,7 +202,7 @@ env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xco
 # signs ad hoc as test:app does; iOS resolves a simulator as test:ios does.
 # A caller's -only-testing replaces -only-testing:AudiobookshelfUITests rather than relying on
 # how xcodebuild combines them. ABS_UI_ACTION=test-without-building reuses the last build
-# (scripts/ui-test-ci.sh).
+# (scripts/ui-test-ci.sh); ABS_UI_ACTION=build-for-testing only builds (CI's iPad job).
 run = """
 #!/usr/bin/env bash
 set -euo pipefail
@@ -183,8 +213,8 @@ for arg in "$@"; do
   esac
 done
 action="${ABS_UI_ACTION:-test}"
-if [[ "$action" != test && "$action" != test-without-building ]]; then
-  echo "error: ABS_UI_ACTION must be test or test-without-building" >&2
+if [[ "$action" != test && "$action" != test-without-building && "$action" != build-for-testing ]]; then
+  echo "error: ABS_UI_ACTION must be test, test-without-building or build-for-testing" >&2
   exit 1
 fi
 common=(-project Audiobookshelf.xcodeproj -scheme Audiobookshelf -derivedDataPath .build/DerivedData ${only:+"$only"})
@@ -208,7 +238,7 @@ esac
 """
 
 [tasks."test:ui:runner"]
-description = "Fake-CLI regressions for CI's UI-test retry (scripts/ui-test-ci.sh) and test:ui's arguments (no Xcode or simulator)"
+description = "Fake-CLI regressions for CI's UI-test retry (scripts/ui-test-ci.sh), test:ui's arguments and ci.yml's test:app failure report (scripts/test-app-failures.py) (no Xcode or simulator)"
 run = "python3 scripts/ui-test-ci-tests.py"
 
 [tasks."privacy:check"]
