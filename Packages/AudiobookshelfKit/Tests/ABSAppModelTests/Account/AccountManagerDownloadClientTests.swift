@@ -132,6 +132,31 @@ private final class TokenServer: Sendable {
         #expect(logoutSentBackendCookie(server.host))
     }
 
+    /// A kept client of the restored session's generation whose custom headers aren't the saved
+    /// ones, as a lookup that read the generation before a sign-in saved new headers and the
+    /// headers after it would keep, isn't adopted. Such a sign-in supersedes the restore, so the
+    /// entry is put in directly.
+    @Test func coldRestoreDoesNotAdoptAKeptClientWithOtherHeaders() async throws {
+        let server = TokenServer(userId: "usr-a")
+        let id = try await signIn(to: server)
+        let relaunched = relaunch()
+        let download = try #require(await relaunched.downloadClient(for: id))
+        let generation = try #require(relaunched.downloadClients[id]?.generation)
+        let other = APIClient(
+            configuration: try APIClientConfiguration(
+                baseURL: try #require(URL(string: server.address)), customHeaders: ["X-Proxy": "other"]),
+            tokenProvider: relaunched.credentials(for: id),
+            sessionConfiguration: StubURLProtocol.sessionConfiguration())
+        relaunched.downloadClients[id] = (other, generation)
+
+        await relaunched.restoreSession()
+
+        #expect(relaunched.state.user?.connectionID == id)
+        let active = try #require(relaunched.client)
+        #expect(active !== other && active !== download)
+        #expect(await active.configuration.customHeaders.isEmpty)
+    }
+
     @Test func overlappingColdRestoresKeepTheBackgroundDownloadClient() async throws {
         let server = TokenServer(userId: "usr-a")
         let id = try await signIn(to: server)
