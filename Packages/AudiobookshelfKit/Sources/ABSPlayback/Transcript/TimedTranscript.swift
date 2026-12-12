@@ -55,7 +55,16 @@ public struct TimedTranscript: Sendable {
             guard let track = tracks[segment.sourceIndex] else { throw IndexError.invalidSourceIndex }
             guard segment.start.isFinite, segment.end.isFinite, segment.start >= 0, segment.end > segment.start
             else { throw IndexError.invalidRange }
-            guard track.isPlayable, segment.start < track.playbackDuration else { continue }
+            guard track.isPlayable, segment.start < track.duration else { continue }
+            let startSum = Self.exactSum(track.start, segment.start)
+            // Compare against the normalized global boundary, not the rounded playbackDuration.
+            // An overflowing start is beyond a finite boundary, but must be rejected later if the
+            // boundary also overflowed.
+            if startSum.value > track.playbackEnd
+                || (startSum.value.isFinite && startSum.value == track.playbackEnd && startSum.error >= 0)
+            {
+                continue
+            }
             playable.append((segment, track))
         }
         playable.sort {
@@ -79,7 +88,9 @@ public struct TimedTranscript: Sendable {
             let startSum = Self.exactSum(track.start, segment.start)
             guard startSum.value.isFinite else { throw IndexError.invalidRange }
             let start = startSum.error > 0 ? startSum.value.nextUp : startSum.value
-            let endSum = Self.exactSum(track.start, segment.end)
+            // playbackEnd can itself be the rounded-up source end. Bound in local time first,
+            // then round that actual source end inward before applying the normalized boundary.
+            let endSum = Self.exactSum(track.start, min(segment.end, track.duration))
             let end: Double
             if !endSum.value.isFinite {
                 // Both inputs are nonnegative; overflow lies beyond any finite playback end.

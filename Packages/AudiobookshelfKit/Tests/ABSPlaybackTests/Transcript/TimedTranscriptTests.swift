@@ -94,6 +94,62 @@ import Testing
         }
     }
 
+    @Test func roundedPlaybackDurationDoesNotHideAnUnrepresentablePlayableStart() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 0.2, duration: 1),
+                AudioTrack(startOffset: 0.9, duration: 1),
+            ], chapters: [])
+        #expect(timeline.tracks[0].playbackDuration == 0.7)
+        #expect(throws: TimedTranscript.IndexError.invalidRange) {
+            try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 0.7, end: 0.8, text: "collapsed")],
+                timeline: timeline)
+        }
+        let near = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0.7.nextDown, end: 0.8, text: "near")],
+            timeline: timeline)
+        #expect(near.cues[0].start == 0.9.nextDown)
+        #expect(near.cues[0].end == 0.9)
+        let beyond = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0.7.nextUp, end: 0.8, text: "not played")],
+            timeline: timeline)
+        #expect(beyond.cues.isEmpty)
+    }
+
+    @Test func roundedUpSourceEndDoesNotExtendCues() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 0.1, duration: 0.2)], chapters: [])
+        #expect(timeline.tracks[0].playbackEnd == 0.1 + 0.2)
+        let transcript = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 0.3, text: "clipped")],
+            timeline: timeline)
+        #expect(transcript.cues[0].end == 0.3)
+        #expect(transcript.cue(at: 0.3) == nil)
+        let beyond = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0.2, end: 0.3, text: "not played")],
+            timeline: timeline)
+        #expect(beyond.cues.isEmpty)
+        #expect(throws: TimedTranscript.IndexError.invalidRange) {
+            try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 0.2.nextDown, end: 0.3, text: "collapsed")],
+                timeline: timeline)
+        }
+    }
+
+    @Test func overflowedSegmentEndClipsToFiniteNormalizedBoundary() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 1e308, duration: 6e307),
+                AudioTrack(startOffset: 1.5e308, duration: 2e307),
+            ], chapters: [])
+        let transcript = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 1e308, text: "clipped")],
+            timeline: timeline)
+        #expect(transcript.cues[0].end == 1.5e308)
+        #expect(transcript.cue(at: 1.5e308) == nil)
+    }
+
     @Test func rejectsUnrepresentableGlobalIntervals() {
         let collapsed = PlaybackTimeline(
             tracks: [AudioTrack(startOffset: 1e16, duration: 4)], chapters: [])
@@ -107,6 +163,11 @@ import Testing
         #expect(throws: TimedTranscript.IndexError.invalidRange) {
             try TimedTranscript(
                 segments: [Segment(sourceIndex: 0, start: 0, end: 1e308, text: "overflow")],
+                timeline: overflow)
+        }
+        #expect(throws: TimedTranscript.IndexError.invalidRange) {
+            try TimedTranscript(
+                segments: [Segment(sourceIndex: 0, start: 9e307, end: 1e308, text: "start overflow")],
                 timeline: overflow)
         }
     }
