@@ -72,7 +72,7 @@ private struct LoadFailed: Error {}
 private let bookScriptCanary = "window.__bookScriptRan = true"
 
 private enum FixtureTimeout: Error, Equatable {
-    case ready, reload, javascript, backstop
+    case ready, reload, javascript, backstop, testEscape
 }
 
 @MainActor
@@ -97,6 +97,7 @@ private final class FixtureJavaScriptProbe {
     var result: FixtureJavaScriptResult?
     var fired = false
     var suppressFinishForTest = false
+    var suppressBackstopForTest = false
 
     func rescue() {
         fired = true
@@ -283,6 +284,7 @@ private final class ReaderPage {
         // Independent of `finish`, including when the regular watchdog or cancellation is broken.
         let backstop = Task { @MainActor in
             do { try await Task.sleep(for: backstopTimeout ?? timeout + .seconds(5)) } catch { return }
+            guard !probe.suppressBackstopForTest else { return }
             probe.rescue()
             controller.close()
         }
@@ -1853,29 +1855,83 @@ private final class ReaderPage {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-    func cfiFixtureBackstopRescuesBrokenSettlement(cancel: Bool) async throws {
+    private enum BackstopExercise: Equatable {
+        case backstop, testEscape, failed
+    }
+
+    /// Bounds the test of the backstop without relying on either fixture settlement path.
+    private func exerciseJavaScriptBackstop(cancel: Bool, suppressBackstop: Bool) async throws -> BackstopExercise {
         let page = try await ReaderPage(loadBook: { _ in TinyEPUB.data })
         defer { page.controller.close() }
         let probe = FixtureJavaScriptProbe()
         probe.suppressFinishForTest = true
+        probe.suppressBackstopForTest = suppressBackstop
+        var finished = false
         let waiting = Task {
-            try await page.evaluateBounded(
+            defer { finished = true }
+            return try await page.evaluateBounded(
                 "return 'complete'", timeout: cancel ? .seconds(30) : .milliseconds(100), probe: probe,
-                backstopTimeout: .seconds(2), expectBackstop: true)
+                backstopTimeout: .seconds(2), expectBackstop: !suppressBackstop)
         }
-        defer { waiting.cancel() }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+
+        // Main-actor ownership serializes this with callbacks and the tested backstop. Clearing the
+        // slot first makes a late callback or rescue a no-op, without calling either tested path.
+        func escapeDirectly() -> Bool {
+            guard let result = probe.result, let continuation = result.continuation else { return false }
+            result.continuation = nil
+            result.watchdog?.cancel()
+            result.watchdog = nil
+            continuation.resume(throwing: FixtureTimeout.testEscape)
+            return true
+        }
+        defer {
+            if !finished { _ = escapeDirectly() }
+            waiting.cancel()
+        }
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while probe.result?.continuation == nil {
+            try #require(!finished, "The fixture evaluation finished before being held")
             try #require(ContinuousClock.now < deadline, "The fixture evaluation did not start")
             try await Task.sleep(for: .milliseconds(20))
         }
         if cancel { waiting.cancel() }
-        await #expect(throws: FixtureTimeout.backstop) {
-            try await waiting.value
+
+        let backstopDeadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while !finished && ContinuousClock.now < backstopDeadline {
+            try await Task.sleep(for: .milliseconds(20))
         }
+        if !finished {
+            let escaped = escapeDirectly()
+            page.controller.close()
+            waiting.cancel()
+            #expect(escaped, "Independent escape could not settle the stranded evaluation")
+            let cleanupDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while !finished && ContinuousClock.now < cleanupDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard finished else {
+                Issue.record("Independent escape did not finish the evaluation")
+                return .failed
+            }
+            await #expect(throws: FixtureTimeout.testEscape) { try await waiting.value }
+            #expect(!probe.fired, "The tested backstop fired after the independent escape")
+            return escaped ? .testEscape : .failed
+        }
+
+        await #expect(throws: FixtureTimeout.backstop) { try await waiting.value }
         #expect(probe.fired)
         #expect(page.controller.isClosed)
+        return .backstop
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func cfiFixtureBackstopRescuesBrokenSettlement(cancel: Bool) async throws {
+        #expect(try await exerciseJavaScriptBackstop(cancel: cancel, suppressBackstop: false) == .backstop)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cfiFixtureTestEscapeHandlesMissingBackstop() async throws {
+        #expect(try await exerciseJavaScriptBackstop(cancel: false, suppressBackstop: true) == .testEscape)
     }
 
     @Test(.timeLimit(.minutes(1))) func rejectedViewBindingDisconnectsItsDocumentObserver() async throws {
