@@ -1631,6 +1631,7 @@ private final class ReaderPage {
         #expect(try await waitForBinding(on: page) == .unsupported)
     }
 
+    /// The reader CSP also blocks this inline canary; the isolated control tests sandbox enforcement separately.
     @Test(.timeLimit(.minutes(1))) func generatedUnicodeCFIsRoundTripAllOffsets() async throws {
         let page = try await realEPUBJSPage(
             book: TinyEPUB.data(
