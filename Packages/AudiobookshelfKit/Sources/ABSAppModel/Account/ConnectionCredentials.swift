@@ -250,6 +250,7 @@ actor ConnectionCredentials: TokenProvider {
         try vault.setCredentials(
             session: new, customHeaders: headers, sessionInstanceID: identity, for: connectionID)
         transcriptWriterAuthority.didSignIn()
+        activationFence.setReaderIdentity(identity)
         session = new
         sessionInitialTokens = new.tokens
         sessionInstanceID = identity
@@ -294,6 +295,7 @@ actor ConnectionCredentials: TokenProvider {
         try vault.removeAll(for: connectionID)
         transcriptWriterAuthority.retire()
         transcriptWriterAuthority.didWrite()
+        activationFence.setReaderIdentity(nil)
         session = nil
         sessionInitialTokens = nil
         sessionInstanceID = nil
@@ -393,7 +395,7 @@ actor ConnectionCredentials: TokenProvider {
         // Deny existing transcript permits before memory clears. Registry and fence locks
         // never nest; temporary denial is restored if the expiry does not commit.
         transcriptWriterAuthority.beginMutation()
-        let committed: Int?? = activationFence.ifCurrent(authority) {
+        let committed: Int?? = activationFence.commitExpiry(authority) {
             guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return nil }
             expiryProof?.recordServerExpiry()  // Atomic flag, not another mutex.
             clearSessionMemory()
@@ -455,6 +457,7 @@ actor ConnectionCredentials: TokenProvider {
 
     @discardableResult
     private func clearSession() -> KeychainError? {
+        activationFence.setReaderIdentity(nil)
         transcriptWriterAuthority.retire()
         clearSessionMemory()
         return persistClear()
@@ -492,6 +495,7 @@ actor ConnectionCredentials: TokenProvider {
             needsWrite = sessionInstanceID != persistedSessionInstanceID
         }
         customHeaders = stored.customHeaders
+        activationFence.setReaderIdentity(session == nil ? nil : persistedSessionInstanceID)
         isLoaded = true
     }
 
@@ -505,6 +509,7 @@ actor ConnectionCredentials: TokenProvider {
                 session: session, customHeaders: customHeaders, sessionInstanceID: sessionInstanceID, for: connectionID)
             transcriptWriterAuthority.didWrite()
             persistedSessionInstanceID = sessionInstanceID
+            activationFence.setReaderIdentity(session == nil ? nil : persistedSessionInstanceID)
             needsWrite = false
             return nil
         } catch {

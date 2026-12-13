@@ -43,6 +43,7 @@ struct AudiobookshelfApp: App {
             .environment(\.windowRoute, $windowRoute)
             .environment(\.downloadedEbookFile, downloadedEbookFile)
             .environment(\.ebookCredentials, ebookCredentials)
+            .modifier(ReaderContentEnvironment(lifecycle: environment.lifecycle, accounts: environment.accounts))
             .environment(\.downloadAccess, environment.downloads?.access)
             .environment(\.currentPlayback, environment.playback.current)
             .environment(\.remoteProgressOffer, environment.realtime?.offer)
@@ -97,6 +98,9 @@ struct AudiobookshelfApp: App {
                     .environment(settings)
                     .environment(\.downloadedEbookFile, downloadedEbookFile)
                     .environment(\.ebookCredentials, ebookCredentials)
+                    .modifier(
+                        ReaderContentEnvironment(lifecycle: environment.lifecycle, accounts: environment.accounts)
+                    )
                     .modifier(AppThemeModifier(settings: settings))
             }
 

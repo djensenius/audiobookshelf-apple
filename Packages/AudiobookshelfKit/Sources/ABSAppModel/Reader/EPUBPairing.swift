@@ -115,13 +115,10 @@ public enum EPUBPairRevisionEvidence: Sendable, Hashable {
     }
 }
 
-/// A synchronous, revocable authority for one pairing store. It starts without a session.
-///
-/// The future producer must invalidate this authority synchronously when the source leaves or
-/// replaces a session, before any pairing operation can run, including an unreconciled expiry.
-/// It must activate only a genuinely ready lifecycle session. No such producer exists yet:
-/// `SessionLifecycle.readySession` alone is not sufficient. This authority is deliberately not
-/// constructible outside this module; it must not be wired to delayed lifecycle callbacks.
+/// Synchronous pairing admission for one opened book. The production producer is
+/// `AccountManager.makeReaderContentSource`: its source checks credential identity and activation
+/// at every admission, independently of delayed lifecycle/UI reconciliation. A successful action
+/// is historical admission, not a capability for later presentation or source use.
 @MainActor
 public final class EPUBPairingSessionAuthority {
     public struct SessionToken: Sendable, Hashable {
@@ -138,7 +135,20 @@ public final class EPUBPairingSessionAuthority {
     /// There is exactly one pairing store per authority; all references share its state.
     public private(set) lazy var pairing = EPUBPairing(
         authority: self, initialIntentGeneration: initialIntentGeneration)
-    fileprivate private(set) var current: Session?
+    private var storedCurrent: Session?
+    private weak var source: ReaderContentSource?
+    private let requiresSource: Bool
+    fileprivate var current: Session? {
+        guard !requiresSource || source?.isCurrent == true else { return nil }
+        return storedCurrent
+    }
+    fileprivate func accepts(_ pair: EPUBPairIdentity) -> Bool {
+        guard requiresSource else { return true }
+        guard let source else { return false }
+        // Opaque ebookSourceID/revisions are still caller assertions, not resolved file identity.
+        return pair.ebookItem.itemID.utf8.elementsEqual(source.request.itemID.utf8)
+    }
+
     /// Captured by the operation's origin, never obtained again by a stale callback.
     public var sessionToken: SessionToken? { current?.token }
     private let id = UUID()
@@ -147,16 +157,18 @@ public final class EPUBPairingSessionAuthority {
     private var exhausted = false
 
     /// The nonzero starting values are test seams for overflow.
-    init(initialGeneration: UInt64 = 0, initialIntentGeneration: UInt64 = 0) {
+    init(initialGeneration: UInt64 = 0, initialIntentGeneration: UInt64 = 0, source: ReaderContentSource? = nil) {
+        self.source = source
+        requiresSource = source != nil
         generation = initialGeneration
         self.initialIntentGeneration = initialIntentGeneration
     }
 
-    /// Used only by a future trusted producer; each activation is a new authority instance,
+    /// Each activation is a new authority instance,
     /// even if the lifecycle session ID and account happen to be equal to the previous ones.
     func activate(account: SessionIdentity, sessionID: UInt64) {
         guard advance(), !account.userID.isBlank else { return }
-        current = Session(
+        storedCurrent = Session(
             account: account, token: SessionToken(authorityID: id, sessionID: sessionID, generation: generation))
     }
 
@@ -167,7 +179,7 @@ public final class EPUBPairingSessionAuthority {
 
     /// Never wrap: exhaustion permanently leaves this authority unavailable.
     private func advance() -> Bool {
-        current = nil
+        storedCurrent = nil
         guard !exhausted, generation < UInt64.max else {
             exhausted = true
             return false
@@ -277,7 +289,8 @@ public final class EPUBPairing {
         // Never wrap and allow an old intent to become current again.
         guard intentGeneration < UInt64.max else { return nil }
         intentGeneration += 1
-        guard let pair = suggestion?.pair, sameAccount(pair.account, current.account)
+        guard let pair = suggestion?.pair, sameAccount(pair.account, current.account),
+            authority?.accepts(pair) == true
         else { return nil }
         let intent = SelectionIntent(ownerID: ownerID, generation: intentGeneration)
         pendingSelection = PendingSelection(intent: intent, pair: pair, session: current)
