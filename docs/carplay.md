@@ -8,8 +8,11 @@ not contain `com.apple.developer.carplay-audio`.
 A signed iOS device-target Debug build was verified at commit `b050b504`: the
 app's signature and its unexpired embedded provisioning profile both contain
 the CarPlay audio entitlement. This was not an installation on a physical
-device. TestFlight signing and real-CarPlay behavior remain unverified
-([#739](https://github.com/djensenius/audiobookshelf-apple/issues/739)).
+device. Later, iOS TestFlight 0.1.0 (5) processed VALID, with the entitlement
+recorded in its retained archive. On 2026-12-12 the owner confirmed CarPlay works
+on a real system, and [#739](https://github.com/djensenius/audiobookshelf-apple/issues/739)
+was closed. That confirmation does not identify the tested build/device or attest
+to every scenario below; retain those as per-release regression checks in #210.
 
 ## Signing
 
@@ -44,7 +47,8 @@ distribution signing.
 ## Device and CarPlay checks
 
 On a signed TestFlight build and a real CarPlay system, record the build number,
-device and results on [#739](https://github.com/djensenius/audiobookshelf-apple/issues/739):
+device and results on [#210](https://github.com/djensenius/audiobookshelf-apple/issues/210)
+for each release candidate (#739 records the original owner acceptance):
 
 - Confirm the app appears in CarPlay; browse, play and resume.
 - Check Now Playing metadata, transport, rate, chapters and sleep timer.

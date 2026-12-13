@@ -60,7 +60,9 @@ CarPlay: the scene and `CarPlaySceneDelegate` exist. The owner reports Apple gra
 `com.apple.developer.carplay-audio` entitlement, which belongs in
 `Audiobookshelf/Audiobookshelf-iOS.entitlements` (used for the `iphoneos` and
 `iphonesimulator` SDKs), not in the macOS `Audiobookshelf/Audiobookshelf.entitlements`.
-Signed-device and real-CarPlay validation remain outstanding.
+The owner confirmed real CarPlay/head-unit operation on 2026-12-12 (#739 closed).
+Broader per-build device and regression evidence remains tracked in #210; see
+[the release checklist](docs/release-checklist.md).
 
 `strings/` is read-only except for upstream sync; see
 [docs/localization.md](docs/localization.md) for the import flow.
