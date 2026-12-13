@@ -17,6 +17,33 @@ public struct ReadySession: Hashable, Sendable {
     public let identity: SessionIdentity
     let sessionID: UInt64
     var readerActivation: ReaderAccountActivation? = nil
+
+    // Reader proof is not ordinary lifecycle identity. Account actions and ConnectBackend must
+    // remain valid when only credential proof becomes known or changes within the same session.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity && lhs.sessionID == rhs.sessionID
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(identity)
+        hasher.combine(sessionID)
+    }
+}
+
+/// A derived-content-specific readiness key. Unlike ordinary ReadySession equality, this also
+/// tracks credential proof, so a trusted readiness change can bind a NEW book/open source.
+/// Captured values never upgrade themselves; stale work must retain its original source.
+public struct ReaderContentReadiness: Hashable, Sendable {
+    public let session: ReadySession
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session == rhs.session && lhs.session.readerActivation == rhs.session.readerActivation
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(session)
+        hasher.combine(session.readerActivation)
+    }
 }
 
 /// Starts and ends the per-account session, in an order that keeps the library's progress seed
@@ -102,6 +129,26 @@ public final class SessionLifecycle {
         }
         return ReadySession(
             identity: identity, sessionID: running.context.sessionID, readerActivation: running.readerActivation)
+    }
+
+    /// Trusted derived-ready projection. The immutable lifecycle-start fence/epoch is a ceiling:
+    /// same-epoch unlock/migration/reauth can supply NEW proof, but departure/ABA cannot promote
+    /// a stale lifecycle. No old ReadySession, source or callback is mutated or refreshed.
+    public var readerContentReadiness: ReaderContentReadiness? {
+        guard let ready = readySession, let anchor = ready.readerActivation,
+            case .active(let live, _) = source.phase,
+            live.connectionID == ready.identity.connectionID,
+            live.userID.utf8.elementsEqual(ready.identity.userID.utf8)
+        else { return nil }
+        // Observe legitimate client replacement as well as account state. Token-only legacy
+        // migration has no UI notification; it waits for a later trusted state/client event.
+        _ = source.client
+        guard let current = source.readerActivation(for: ready.identity),
+            anchor.hasSameSourceEpoch(as: current), current.isCurrent
+        else { return nil }
+        var projected = ready
+        projected.readerActivation = current
+        return ReaderContentReadiness(session: projected)
     }
 
     /// Checks the ready gate, running session and live source synchronously, including offline
@@ -595,8 +642,9 @@ public final class SessionLifecycle {
         }
         let isComplete = startedSources.count == progressSources.count && !sourceHasLeft(context.identity)
         session = RunningSession(
-            context: context, readerActivation: readerActivation, seeder: startedConnect.isEmpty ? nil : seeder, connect: startedConnect,
-            progressSources: startedSources, seed: isComplete ? startSeed(seeder, context) : nil)
+            context: context, readerActivation: readerActivation, seeder: startedConnect.isEmpty ? nil : seeder,
+            connect: startedConnect, progressSources: startedSources,
+            seed: isComplete ? startSeed(seeder, context) : nil)
     }
 
     /// Runs the online part of the pipeline again when the identity came back online or got a

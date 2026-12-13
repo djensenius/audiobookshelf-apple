@@ -386,7 +386,8 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         let ready = try #require(lifecycle.readySession)
         let request = readerRequest(id)
         let source = try #require(manager.makeReaderContentSource(request: request, ready: ready))
-        let model = ReaderContainerModel(request: request, kind: .epub,
+        let model = ReaderContainerModel(
+            request: request, kind: .epub,
             loader: EbookFileLoader(directory: readerTemporaryDirectory(), fetcher: FakeEbookFetcher()),
             progress: nil, serverProgress: nil, derivedContentSource: source)
         #expect(model.admitProvisionalText("not loaded", from: source) == nil)
@@ -395,14 +396,19 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         let authority = try #require(model.pairingAuthority)
         let session = try #require(authority.sessionToken)
         let item = try #require(EPUBPairIdentity.Item(libraryID: "lib", itemID: "book"))
-        let pair = try #require(EPUBPairIdentity(account: ready.identity, ebookItem: item,
-            ebookSourceID: "ebook", audioItem: item, audioSourceIDs: ["audio"]))
+        let pair = try #require(
+            EPUBPairIdentity(
+                account: ready.identity, ebookItem: item, ebookSourceID: "ebook",
+                audioItem: item, audioSourceIDs: ["audio"]))
         let wrongItem = try #require(EPUBPairIdentity.Item(libraryID: "lib", itemID: "different-book"))
-        let wrongPair = try #require(EPUBPairIdentity(account: ready.identity, ebookItem: wrongItem,
-            ebookSourceID: "ebook", audioItem: item, audioSourceIDs: ["audio"]))
-        #expect(authority.pairing.beginSelection(session: session, suggestion: EPUBPairSuggestion(pair: wrongPair)) == nil)
-        let intent = try #require(authority.pairing.beginSelection(session: session,
-            suggestion: EPUBPairSuggestion(pair: pair)))
+        let wrongPair = try #require(
+            EPUBPairIdentity(
+                account: ready.identity, ebookItem: wrongItem, ebookSourceID: "ebook",
+                audioItem: item, audioSourceIDs: ["audio"]))
+        #expect(
+            authority.pairing.beginSelection(session: session, suggestion: EPUBPairSuggestion(pair: wrongPair)) == nil)
+        let intent = try #require(
+            authority.pairing.beginSelection(session: session, suggestion: EPUBPairSuggestion(pair: pair)))
         #expect(authority.pairing.applyEvidence(intent, evidence: .unverifiable))
         let selection = try #require(authority.pairing.selectionToken(for: session))
         let question = try #require(authority.pairing.requestConfirmation(for: selection))
@@ -416,17 +422,180 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         #expect(reopened.admitProvisionalText("new")?.bookLifetime != admitted.bookLifetime)
         #expect(model.admitProvisionalText("wrong origin", from: reopened) == nil)
         #expect(authority.sessionToken == nil)
-        let replacement = try #require(manager.makeReaderContentSource(request: readerRequest(id, item: "other"), ready: ready))
+        let replacement = try #require(
+            manager.makeReaderContentSource(request: readerRequest(id, item: "other"), ready: ready))
         #expect(replacement.request != source.request)
         var primaryRequest = request
         primaryRequest.fileIno = nil
         let primary = try #require(manager.makeReaderContentSource(request: primaryRequest, ready: ready))
         #expect(primary.request != reopened.request)
-        #expect(primary.admitProvisionalText("primary")?.bookLifetime != reopened.admitProvisionalText("specified")?.bookLifetime)
+        #expect(
+            primary.admitProvisionalText("primary")?.bookLifetime
+                != reopened.admitProvisionalText("specified")?.bookLifetime)
         primary.retire()
         #expect(primary.admitProvisionalText("late primary") == nil)
         #expect(reopened.admitProvisionalText("still open specified") != nil)
         #expect(source.admitProvisionalText("old") == nil)
+    }
+
+    @Test func readerCloseRevokesDerivedIntentButKeepsFilePinnedUntilDisappear() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let id = try await signIn(manager, to: FakeServer())
+        let lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager))
+        await lifecycle.start()
+        let readiness = try #require(lifecycle.readerContentReadiness)
+        let request = readerRequest(id)
+        let source = try #require(manager.makeReaderContentSource(request: request, ready: readiness.session))
+        let model = ReaderContainerModel(
+            request: request, kind: .epub,
+            loader: EbookFileLoader(directory: readerTemporaryDirectory(), fetcher: FakeEbookFetcher()),
+            progress: nil, serverProgress: nil, derivedContentSource: source)
+        defer { model.releaseFile() }
+        await model.load()
+        guard case .ready(let url) = model.content else { Issue.record("Reader not loaded"); return }
+        #expect(EbookFileLoader.pins.isPinned(url))
+        model.closeDerivedContent()
+        #expect(source.admitProvisionalText("after Close") == nil)
+        #expect(model.content == .ready(url))
+        #expect(EbookFileLoader.pins.isPinned(url))
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        // A readiness callback during dismissal cannot rearm the closed model.
+        let next = try #require(manager.makeReaderContentSource(request: request, ready: readiness.session))
+        model.bindDerivedContentSource(next)
+        #expect(model.derivedContentSource === source)
+        #expect(model.admitProvisionalText("late readiness", from: next) == nil)
+        // This is the onDisappear step, not the Close intent.
+        model.releaseFile()
+        #expect(!EbookFileLoader.pins.isPinned(url))
+    }
+
+    @Test func readerLateReadinessRebindKeepsOrdinaryModelFileAndProgress() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let id = try await signIn(manager, to: FakeServer())
+        let lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager))
+        let request = readerRequest(id)
+        let fetcher = FakeEbookFetcher()
+        let model = ReaderContainerModel(
+            request: request, kind: .epub,
+            loader: EbookFileLoader(directory: readerTemporaryDirectory(), fetcher: fetcher),
+            progress: nil, serverProgress: nil)
+        defer { model.releaseFile() }
+        await model.load()
+        let modelID = ObjectIdentifier(model)
+        let location = EbookLocation.cfi("epubcfi(/6/2!/4/2/1:0)")
+        model.record(location, progress: 0.25)
+        let content = model.content
+        #expect(lifecycle.readerContentReadiness == nil)
+        #expect(model.derivedContentSource == nil)
+        await lifecycle.start()
+        let readiness = try #require(lifecycle.readerContentReadiness)
+        let first = try #require(manager.makeReaderContentSource(request: request, ready: readiness.session))
+        model.bindDerivedContentSource(first)
+        let admitted = try #require(model.admitProvisionalText("generated", from: first))
+        let held = StubGate()
+        defer { held.open() }
+        let oldCallback = Task { @MainActor in
+            await held.pass()
+            return model.admitProvisionalText("held old callback", from: first)
+        }
+        await held.arrived()
+        // A new trusted binding intent retires the previous origin even for the exact same file.
+        model.bindDerivedContentSource(nil)
+        #expect(model.admitProvisionalText("held old callback", from: first) == nil)
+        let second = try #require(manager.makeReaderContentSource(request: request, ready: readiness.session))
+        model.bindDerivedContentSource(second)
+        let rebound = try #require(model.admitProvisionalText("new intent", from: second))
+        held.open()
+        #expect(await oldCallback.value == nil)
+        #expect(rebound.bookLifetime != admitted.bookLifetime)
+        #expect(first.admitProvisionalText("old source cannot adopt new binding") == nil)
+        #expect(model.admitProvisionalText("wrong origin", from: first) == nil)
+        #expect(ObjectIdentifier(model) == modelID)
+        #expect(model.content == content)
+        #expect(model.location == location && model.progress == 0.25)
+        #expect(fetcher.calls.value.count == 1)
+        if case .ready(let url) = content { #expect(EbookFileLoader.pins.isPinned(url)) }
+    }
+
+    @Test func readerLockedLaunchRecoversNewProofOnlyWithinOriginalSourceEpoch() async throws {
+        let harness = try Harness()
+        let server = FakeServer()
+        let initial = harness.makeManager()
+        let id = try await signIn(initial, to: server)
+        harness.keychain.failReads(with: errSecInteractionNotAllowed)
+        let manager = harness.makeManager()
+        await manager.restoreSession()
+        let lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager))
+        await lifecycle.start()
+        let old = try #require(lifecycle.readySession)
+        #expect(lifecycle.readerContentReadiness == nil)
+        harness.keychain.failReads(with: nil)
+        await manager.reconnect(id)
+        let recovered = try #require(lifecycle.readerContentReadiness)
+        let request = readerRequest(id)
+        #expect(manager.makeReaderContentSource(request: request, ready: old) == nil)
+        let source = try #require(manager.makeReaderContentSource(request: request, ready: recovered.session))
+        #expect(source.admitProvisionalText("unlocked") != nil)
+        // Derived proof changes do not invalidate ordinary account-action equality or hashing.
+        #expect(old == recovered.session)
+        #expect(Set([old, recovered.session]).count == 1)
+        manager.endActivation(of: id)
+        #expect(lifecycle.readerContentReadiness == nil)
+        #expect(source.admitProvisionalText("after departure") == nil)
+    }
+
+    @Test func readerSameAccountReauthProjectsNewProofWithoutUpgradingOldOrigins() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager))
+        await lifecycle.start()
+        let before = try #require(lifecycle.readerContentReadiness)
+        let request = readerRequest(id)
+        let source = try #require(manager.makeReaderContentSource(request: request, ready: before.session))
+        let admitted = try #require(source.admitProvisionalText("before reauth"))
+        #expect(try await signIn(manager, to: server) == id)
+        let after = try #require(lifecycle.readerContentReadiness)
+        #expect(after != before)
+        #expect(before.session == after.session)
+        #expect(Set([before.session, after.session]).count == 1)
+        #expect(source.admitProvisionalText("held callback") == nil)
+        #expect(manager.makeReaderContentSource(request: request, ready: before.session) == nil)
+        let next = try #require(manager.makeReaderContentSource(request: request, ready: after.session))
+        let current = try #require(next.admitProvisionalText("after reauth"))
+        #expect(current.bookLifetime != admitted.bookLifetime)
+        #expect(current.request == admitted.request)
+    }
+
+    @Test func readerLateLegacyMigrationRecoversAtNextTrustedReconnect() async throws {
+        let harness = try Harness()
+        let server = FakeServer()
+        let initial = harness.makeManager()
+        let id = try await signIn(initial, to: server)
+        let session = try #require(try harness.session(id))
+        try CredentialVault(keychain: harness.keychain).setCredentials(
+            session: session, customHeaders: [:], sessionInstanceID: nil, for: id)
+        harness.keychain.failWrites(with: errSecInteractionNotAllowed)
+        let manager = harness.makeManager()
+        await manager.restoreSession()
+        let lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager))
+        await lifecycle.start()
+        let old = try #require(lifecycle.readySession)
+        #expect(lifecycle.readerContentReadiness == nil)
+        harness.keychain.failWrites(with: nil)
+        // A token-only load can persist migration, but does not send a MainActor UI notification.
+        _ = try await manager.credentials(for: id).load()
+        // Reconnect is the next trusted source/client event that can deliver the new projection.
+        await manager.restoreSession()
+        let migrated = try #require(lifecycle.readerContentReadiness)
+        let request = readerRequest(id)
+        #expect(manager.makeReaderContentSource(request: request, ready: old) == nil)
+        let source = try #require(manager.makeReaderContentSource(request: request, ready: migrated.session))
+        #expect(source.admitProvisionalText("migrated") != nil)
+        #expect(old == migrated.session)
     }
 
     @Test func readerSourceRoutedLogoutRevokesBeforeParticipantCallback() async throws {
@@ -463,11 +632,20 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         let ready = try #require(lifecycle.readySession)
         #expect(manager.state == .offline(try #require(manager.state.user)))
         #expect(manager.makeReaderContentSource(request: readerRequest(id), ready: ready) == nil)
-        let model = ReaderContainerModel(request: readerRequest(id), kind: .epub,
-            loader: EbookFileLoader(directory: readerTemporaryDirectory(), fetcher: FakeEbookFetcher()),
-            progress: nil, serverProgress: nil)
+        let directory = readerTemporaryDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloaded = directory.appending(path: "downloaded.epub")
+        try Data("generated downloaded bytes".utf8).write(to: downloaded)
+        let fetcher = FakeEbookFetcher()
+        let loader = EbookFileLoader(directory: directory.appending(path: "cache"), fetcher: fetcher) { _ in
+            downloaded
+        }
+        let model = ReaderContainerModel(
+            request: readerRequest(id), kind: .epub, loader: loader, progress: nil, serverProgress: nil)
         await model.load()
-        guard case .ready = model.content else { Issue.record("Ordinary reading was disabled"); return }
+        #expect(model.content == .ready(downloaded))
+        #expect(fetcher.calls.value.isEmpty)
         model.releaseFile()
     }
 

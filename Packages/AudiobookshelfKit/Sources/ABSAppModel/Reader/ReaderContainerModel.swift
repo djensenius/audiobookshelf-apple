@@ -55,15 +55,34 @@ public final class ReaderContainerModel {
 
     public let request: EbookFileRequest
     public let kind: ReaderKind
-    /// Captured once when this book model is created; never reacquired by late callbacks.
-    public let derivedContentSource: ReaderContentSource?
+    /// The current derived binding. Each request captures its own origin before suspending.
+    /// Only a trusted readiness/book-open event may replace it, never an extraction completion.
+    public private(set) var derivedContentSource: ReaderContentSource?
+
+    /// Begins a NEW derived book/open intent without reloading or releasing the ordinary reader.
+    /// The caller is the trusted readiness owner; old captured sources remain permanently retired.
+    public func bindDerivedContentSource(_ source: ReaderContentSource?) {
+        guard !isReleased, !isDerivedContentClosed else { return }
+        guard source !== derivedContentSource else { return }
+        derivedContentSource?.retire()
+        derivedContentSource = source?.matches(request) == true ? source : nil
+    }
+
+    /// Synchronous Close intent: revoke derived work, but keep the file pinned during dismissal.
+    /// Readiness changes cannot rearm this model before onDisappear releases its file.
+    public func closeDerivedContent() {
+        isDerivedContentClosed = true
+        derivedContentSource?.retire()
+    }
 
     public var pairingAuthority: EPUBPairingSessionAuthority? { derivedContentSource?.pairingAuthority }
 
     /// Admission/retrieval only: the caller must independently establish safe rendered content.
-    /// Retain the original source before starting asynchronous work and pass it back unchanged.
+    /// Retain the request's original source before asynchronous work and pass it back unchanged.
     public func admitProvisionalText(_ text: String, from origin: ReaderContentSource) -> ReaderProvisionalText? {
-        guard !isReleased, case .ready = content, origin === derivedContentSource else { return nil }
+        guard !isReleased, !isDerivedContentClosed, case .ready = content,
+            origin === derivedContentSource
+        else { return nil }
         return origin.admitProvisionalText(text)
     }
     public private(set) var content = Content.loading
@@ -80,6 +99,7 @@ public final class ReaderContainerModel {
     @ObservationIgnored private var loadedFile: URL?
     /// The reader has closed: a load finishing later releases its file at once.
     @ObservationIgnored private var isReleased = false
+    @ObservationIgnored private var isDerivedContentClosed = false
     @ObservationIgnored private let progressModel: EbookProgressModel?
     /// Resolves the progress known for the item when the book loads.
     @ObservationIgnored private let serverProgress: @MainActor () async -> MediaProgress?
@@ -95,8 +115,10 @@ public final class ReaderContainerModel {
         request: EbookFileRequest, kind: ReaderKind, loader: EbookFileLoader, progress: EbookProgressModel?,
         serverProgress: MediaProgress?, derivedContentSource: ReaderContentSource? = nil
     ) {
-        self.init(request: request, kind: kind, loader: loader, progress: progress,
-            derivedContentSource: derivedContentSource) { serverProgress }
+        self.init(
+            request: request, kind: kind, loader: loader, progress: progress,
+            derivedContentSource: derivedContentSource
+        ) { serverProgress }
     }
 
     /// - Parameters:
@@ -256,7 +278,7 @@ public final class ReaderContainerModel {
 
     /// Lets the cache delete the loaded file: call when the reader closes or is replaced.
     public func releaseFile() {
-        derivedContentSource?.retire()
+        closeDerivedContent()
         isReleased = true
         if let loadedFile { loader.release(loadedFile) }
         loadedFile = nil

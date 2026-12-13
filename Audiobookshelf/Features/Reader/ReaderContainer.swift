@@ -28,12 +28,30 @@ extension EnvironmentValues {
     /// Finds an ebook's downloaded copy (``EbookFileLoader/downloadedFileLookup(items:locations:)``);
     /// `nil` without the on-device store.
     @Entry var downloadedEbookFile: (@Sendable (EbookFileRequest) async -> URL?)?
+    /// A trusted readiness event, separate from ordinary reader file/client/progress identity.
+    @Entry var readerContentReadiness: ReaderContentReadiness?
+    /// Source-owned derived-content binding; nil never disables ordinary/offline reading.
+    @Entry var makeReaderContentSource:
+        (@MainActor (EbookFileRequest, ReaderContentReadiness) -> ReaderContentSource?)?
     /// The generation-checked credentials ebook fetches use, shared with downloads
     /// (``AccountDownloadCredentials`` over `AccountManager.downloadAccess(for:read:)`); `nil`
     /// without an account manager, when the fetch uses the serving client.
-    /// Source-owned derived-content binding; nil never disables ordinary/offline reading.
-    @Entry var makeReaderContentSource: (@MainActor (EbookFileRequest) -> ReaderContentSource?)?
     @Entry var ebookCredentials: (any DownloadCredentialProviding)?
+}
+
+/// Observes trusted session/account state in a View body, including for restored reader windows.
+/// The factory uses the event's captured provenance; it never asks for permission on its behalf.
+struct ReaderContentEnvironment: ViewModifier {
+    let lifecycle: SessionLifecycle
+    let accounts: AccountManager?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.readerContentReadiness, lifecycle.readerContentReadiness)
+            .environment(\.makeReaderContentSource, { request, readiness in
+                accounts?.makeReaderContentSource(request: request, ready: readiness.session)
+            })
+    }
 }
 
 /// Where readers keep what they fetch and generate; the system may purge both.
@@ -60,12 +78,15 @@ struct ReaderContainer: View {
     @Environment(\.downloadedEbookFile) private var downloadedEbookFile
     @Environment(\.ebookCredentials) private var ebookCredentials
     @Environment(\.makeReaderContentSource) private var makeReaderContentSource
+    @Environment(\.readerContentReadiness) private var readerContentReadiness
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: ReaderContainerModel?
     /// The account ``model`` was built for.
     @State private var modelSource: Source?
     @State private var isUnavailable = false
     @State private var serverURL: URL?
+    /// Close intent survives any account/client-driven ordinary model replacement during dismissal.
+    @State private var isClosing = false
 
     /// The book, the client of the account serving it, if the store is on its connection, and the
     /// session's progress factory: the store attaches an account before its session's playback
@@ -101,6 +122,7 @@ struct ReaderContainer: View {
             }
         }
         .task(id: source) {
+            guard !isClosing else { return }
             let source = source
             if modelSource != source {
                 if let model {
@@ -117,6 +139,12 @@ struct ReaderContainer: View {
             // The account may have changed while it loaded; the next run replaces the model.
             guard !Task.isCancelled, self.source == source else { return }
             serverURL = try? await store?.makeServices()?.serverURL()
+        }
+        .onChange(of: readerContentReadiness, initial: true) { _, readiness in
+            guard !isClosing, let model else { return }
+            // Trusted state event, never a load/extraction completion. Only the derived binding
+            // changes: the ordinary model, file pin, reader location and progress remain intact.
+            model.bindDerivedContentSource(makeDerivedContentSource(for: readiness))
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background, let model { Task { await model.flush() } }
@@ -148,15 +176,21 @@ struct ReaderContainer: View {
         return ReaderContainerModel(
             request: presentation.request, kind: kind, loader: loader,
             progress: ReaderContainerModel.opens(kind) ? makeEbookProgress?(key, kind, serverProgress) : nil,
-            derivedContentSource: makeReaderContentSource?(presentation.request)
+            derivedContentSource: makeDerivedContentSource(for: readerContentReadiness)
         ) { [store] in
             await store.seededProgress(libraryItemID: itemID)
         }
     }
 
-    /// Progress is flushed as the reader disappears.
+    private func makeDerivedContentSource(for readiness: ReaderContentReadiness?) -> ReaderContentSource? {
+        guard !isClosing, let readiness else { return nil }
+        return makeReaderContentSource?(presentation.request, readiness)
+    }
+
+    /// Progress is flushed and the file unpinned only when the reader actually disappears.
     private func close() {
-        model?.releaseFile()
+        isClosing = true
+        model?.closeDerivedContent()
         onClose()
     }
 }

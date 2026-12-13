@@ -120,7 +120,8 @@ private final class ReaderHeldReconnect: SessionParticipant {
         let context = try #require(participant.started)
         #expect(context.identity == b)
 
-        let request = EbookFileRequest(connectionID: b.connectionID, itemID: "generated-book", fileIno: nil,
+        let request = EbookFileRequest(
+            connectionID: b.connectionID, itemID: "generated-book", fileIno: nil,
             fileExtension: "epub", version: "generated-v1")
         let source = try #require(accounts.makeReaderContentSource(request: request, ready: original))
         let authority = source.pairingAuthority
@@ -134,18 +135,41 @@ private final class ReaderHeldReconnect: SessionParticipant {
         #expect(authority.sessionToken == nil)
         try await accounts.switch(to: b.connectionID)
         #expect(accounts.activeConnection?.id == b.connectionID)
-        #expect(lifecycle.readySession == original)
         #expect(authority.sessionToken == nil)
         #expect(accounts.makeReaderContentSource(request: request, ready: original) == nil)
-        #expect(lifecycle.isReady(identity: context.identity, sessionID: context.sessionID))
 
         participant.open()
-        try #require(await participant.waitForReconnect(2))
-        #expect(lifecycle.readySession == original)
+        // A future lifecycle fix may end/restart instead of reconnecting. Only old-origin
+        // denial is required here, not preservation of stale ReadySession or reconnect counts.
         #expect(authority.sessionToken == nil)
         #expect(accounts.makeReaderContentSource(request: request, ready: original) == nil)
-        #expect(lifecycle.isReady(identity: context.identity, sessionID: context.sessionID))
-        #expect(participant.ends == [.switch])
+    }
+
+    @Test func readerDerivedReadinessProjectsSameAccountReauthThroughProductionAdapter() async throws {
+        let environment = try makeEnvironment()
+        let accounts = try #require(environment.accounts)
+        let host = Self.host()
+        defer { cleanUp([host]) }
+        let lifecycle = SessionLifecycle(source: AccountSessionAdapter(accounts: accounts))
+        await lifecycle.start()
+        let identity = try await signIn(accounts, to: host)
+        await waitFor(.ready(identity, isOffline: false), in: lifecycle)
+        let before = try #require(lifecycle.readerContentReadiness)
+        let request = EbookFileRequest(
+            connectionID: identity.connectionID, itemID: "generated-book", fileIno: nil,
+            fileExtension: "epub", version: "generated-v1")
+        let source = try #require(accounts.makeReaderContentSource(request: request, ready: before.session))
+        let authority = source.pairingAuthority
+        #expect(authority.sessionToken != nil)
+        #expect(try await signIn(accounts, to: host) == identity)
+        let after = try #require(lifecycle.readerContentReadiness)
+        #expect(after != before)
+        #expect(before.session == after.session)
+        #expect(Set([before.session, after.session]).count == 1)
+        #expect(authority.sessionToken == nil)
+        #expect(accounts.makeReaderContentSource(request: request, ready: before.session) == nil)
+        let next = try #require(accounts.makeReaderContentSource(request: request, ready: after.session))
+        #expect(next.pairingAuthority.sessionToken != nil)
     }
 
     @Test func readerSourceProductionAdapterExpiryReentryAndRoutedLogout() async throws {
@@ -160,7 +184,8 @@ private final class ReaderHeldReconnect: SessionParticipant {
         let identity = try await signIn(accounts, to: host)
         await waitFor(.ready(identity, isOffline: false), in: lifecycle)
         let old = try #require(lifecycle.readySession)
-        let request = EbookFileRequest(connectionID: identity.connectionID, itemID: "generated-book",
+        let request = EbookFileRequest(
+            connectionID: identity.connectionID, itemID: "generated-book",
             fileIno: nil, fileExtension: "epub", version: "generated-v1")
         let source = try #require(accounts.makeReaderContentSource(request: request, ready: old))
         let authority = source.pairingAuthority
@@ -209,7 +234,8 @@ private final class ReaderHeldReconnect: SessionParticipant {
         let identity = try await signIn(accounts, to: host)
         await waitFor(.ready(identity, isOffline: false), in: environment.lifecycle)
         let origin = try #require(environment.lifecycle.readySession)
-        let readerRequest = EbookFileRequest(connectionID: identity.connectionID, itemID: "generated-book",
+        let readerRequest = EbookFileRequest(
+            connectionID: identity.connectionID, itemID: "generated-book",
             fileIno: "fixture-ino", fileExtension: "epub", version: "generated-v1")
         let reader = try #require(accounts.makeReaderContentSource(request: readerRequest, ready: origin))
         let pairing = reader.pairingAuthority

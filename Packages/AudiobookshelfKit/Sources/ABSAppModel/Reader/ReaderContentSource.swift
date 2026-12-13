@@ -9,7 +9,7 @@ public struct ReaderProvisionalText: Sendable, Equatable {
     public let bookLifetime: UUID
 }
 
-/// One opened book, bound once to lifecycle-start account provenance. Only AccountManager mints it.
+/// One derived book/open intent, bound once to trusted account provenance. Only AccountManager mints it.
 /// Capture this object at request origin; a stale completion must never ask for a newer source.
 @MainActor
 public final class ReaderContentSource {

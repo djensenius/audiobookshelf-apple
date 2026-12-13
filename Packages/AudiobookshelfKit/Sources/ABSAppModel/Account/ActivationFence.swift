@@ -46,6 +46,10 @@ public struct ReaderAccountActivation: Sendable, Hashable {
 
     var isCurrent: Bool { fence.admits(self) }
 
+    func hasSameSourceEpoch(as other: Self) -> Bool {
+        fence === other.fence && epoch == other.epoch
+    }
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.fence === rhs.fence && lhs.epoch == rhs.epoch && lhs.identity == rhs.identity
     }

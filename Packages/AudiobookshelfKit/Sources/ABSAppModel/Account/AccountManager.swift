@@ -1047,15 +1047,15 @@ public final class AccountManager {
         return credentials[identity.connectionID]?.activationFence.readerActivation()
     }
 
-    /// Creates one book lifetime from the genuinely started session's captured source activation.
-    /// A coalesced A→B→A cannot mint a new binding from an old, equal ReadySession.
+    /// Creates one book lifetime from captured derived-ready provenance, never reacquiring proof
+    /// for an old ReadySession. A coalesced A→B→A cannot mint from that stale origin.
     public func makeReaderContentSource(request: EbookFileRequest, ready: ReadySession) -> ReaderContentSource? {
         guard request.connectionID == ready.identity.connectionID,
             let activation = ready.readerActivation,
             readerActivation(for: ready.identity) == activation, activation.isCurrent
         else { return nil }
-        return ReaderContentSource(request: request, account: ready.identity, activation: activation,
-            sessionID: ready.sessionID)
+        return ReaderContentSource(
+            request: request, account: ready.identity, activation: activation, sessionID: ready.sessionID)
     }
 
     /// Revokes in-flight rejection and derived-reader authority before lifecycle teardown can suspend.
