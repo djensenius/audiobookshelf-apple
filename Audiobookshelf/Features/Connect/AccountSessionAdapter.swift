@@ -26,6 +26,8 @@ final class AccountSessionAdapter: AccountSessionSource {
 
     var client: APIClient? { accounts.client }
 
+    func endActivation(of identity: SessionIdentity) { accounts.endActivation(of: identity.connectionID) }
+
     func restore() async throws { await accounts.restoreSession() }
     func logout() async -> URL? { await accounts.logout() }
     func logout(connectionID: UUID) async -> URL? { await accounts.logout(connectionID: connectionID) }

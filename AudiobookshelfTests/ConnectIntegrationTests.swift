@@ -43,6 +43,12 @@ final class ConnectTestKeychain: KeychainStoring {
 final class ConnectTestProtocol: URLProtocol {
     static let requests = Mutex<[String: [URLRequest]]>([:])
     private static let revoked = Mutex<Set<String>>([])
+    private static let refreshArrivals = Mutex<[String: AsyncStream<Void>.Continuation]>([:])
+
+    /// Used with a `hold-refresh-` host; registered before the request starts.
+    static func nextRefresh(_ host: String) -> AsyncStream<Void> {
+        AsyncStream { continuation in refreshArrivals.withLock { $0[host] = continuation } }
+    }
     private static let held = Mutex<(responses: [String: [HeldResponse]], released: Set<String>)>(([:], []))
     static let endSessionURL = URL(string: "https://idp.example.com/logout?state=test-state")!
 
@@ -79,6 +85,7 @@ final class ConnectTestProtocol: URLProtocol {
     static func forget(_ host: String) {
         requests.withLock { $0[host] = nil }
         revoked.withLock { _ = $0.remove(host) }
+        refreshArrivals.withLock { $0.removeValue(forKey: host) }?.finish()
         held.withLock { state in
             state.responses[host] = nil
             state.released.remove(host)
@@ -138,12 +145,19 @@ final class ConnectTestProtocol: URLProtocol {
             client?.urlProtocol(self, didLoad: Data(json.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
-        let holds = url.path() == "/api/authorize" && host.hasPrefix("hold-")
+        let holds =
+            (url.path() == "/api/authorize" && host.hasPrefix("hold-") && !host.hasPrefix("hold-refresh-"))
+            || (url.path() == "/auth/refresh" && host.hasPrefix("hold-refresh-"))
         let isHeld = Self.held.withLock { state in
             guard holds, !state.released.contains(host) else { return false }
             let held = HeldResponse(request: ObjectIdentifier(self), runLoop: CFRunLoopGetCurrent(), answer: answer)
             state.responses[host, default: []].append(held)
             return true
+        }
+        if url.path() == "/auth/refresh" {
+            let arrival = Self.refreshArrivals.withLock { $0.removeValue(forKey: host) }
+            arrival?.yield(())
+            arrival?.finish()
         }
         if !isHeld { answer() }
     }

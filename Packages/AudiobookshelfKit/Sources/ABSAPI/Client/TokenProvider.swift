@@ -40,16 +40,16 @@ extension ExternalCredentialSnapshot: CustomStringConvertible, CustomDebugString
 /// or included in external credentials or HTTP requests.
 /// Client receipt and lineage cache keys omit the cell; in-flight snapshots still retain it.
 public final class SessionExpiryProof: Sendable {
-    private let expired = Mutex(false)
+    private let expired = Atomic(false)
 
     public init() {}
 
-    public var wasExpiredByServer: Bool { expired.withLock { $0 } }
+    public var wasExpiredByServer: Bool { expired.load(ordering: .acquiring) }
 
     /// Only call inside a successful guarded server-expiry operation, before clearing the
     /// session or suspending. Sign-out, removal and replacement must not mark the old cell.
     public func recordServerExpiry() {
-        expired.withLock { $0 = true }
+        expired.store(true, ordering: .releasing)
     }
 }
 
@@ -65,16 +65,19 @@ public struct TokenSnapshot: Sendable, Hashable {
     public let sessionInitialTokens: AuthTokens?
     public let sessionInstanceID: UUID?
     public let expiryProof: SessionExpiryProof?
+    /// Process-local request rejection authority, deliberately excluded from shared-flight keys.
+    public let activationEpoch: UInt64?
 
     public init(
         tokens: AuthTokens, sessionGeneration: Int? = nil, sessionInitialTokens: AuthTokens? = nil,
-        sessionInstanceID: UUID? = nil, expiryProof: SessionExpiryProof? = nil
+        sessionInstanceID: UUID? = nil, expiryProof: SessionExpiryProof? = nil, activationEpoch: UInt64? = nil
     ) {
         self.tokens = tokens
         self.sessionGeneration = sessionGeneration
         self.sessionInitialTokens = sessionInitialTokens
         self.sessionInstanceID = sessionInstanceID
         self.expiryProof = expiryProof
+        self.activationEpoch = activationEpoch
     }
 
     var accessToken: String { tokens.accessToken }
@@ -92,6 +95,13 @@ public struct TokenSnapshot: Sendable, Hashable {
         hasher.combine(sessionGeneration)
         hasher.combine(sessionInitialTokens)
     }
+}
+
+/// Outcome of an origin-bound expiry attempt. Revocation is not server-expiry proof.
+public enum SessionExpiryResult: Sendable, Equatable {
+    case expired
+    case notCurrent
+    case revoked
 }
 
 /// Supplies and persists the tokens ``APIClient`` uses for one server connection.
@@ -140,6 +150,14 @@ public protocol TokenProvider: Sendable {
     /// replace with a newer pair, and compare only then. The default doesn't wait.
     func expireSessionAfterRefreshes(ifCurrent rejected: AuthTokens) async -> Bool
 
+    /// Atomically compares request authority, generation and pair at the expiry memory commit.
+    /// `authority` is captured once by the request, never borrowed from a later snapshot.
+    func expireSession(
+        ifCurrent rejected: TokenSnapshot, authority: UInt64?, afterRefreshes: Bool
+    ) async -> SessionExpiryResult
+    /// Advisory retry admission only; correctness requires the atomic expiry operation above.
+    nonisolated func isActivationCurrent(_ authority: UInt64?) -> Bool
+
     /// Reads the pair, session identity and initial pair atomically. The initial pair is the pair
     /// saved by sign-in, or first loaded in this process; it does not change on refresh. Providers
     /// that can replace a session with identical tokens must implement all snapshot operations
@@ -165,6 +183,18 @@ public protocol TokenProvider: Sendable {
 }
 
 extension TokenProvider {
+    public nonisolated func isActivationCurrent(_ authority: UInt64?) -> Bool { true }
+
+    public func expireSession(
+        ifCurrent rejected: TokenSnapshot, authority: UInt64?, afterRefreshes: Bool
+    ) async -> SessionExpiryResult {
+        let expired =
+            afterRefreshes
+            ? await expireSessionAfterRefreshes(ifCurrent: rejected)
+            : await expireSession(ifCurrent: rejected)
+        return expired ? .expired : .notCurrent
+    }
+
     /// Legacy providers retain pair-based behavior; providers with replaceable sessions should
     /// implement these requirements with an identity and atomic comparisons.
     public func tokenSnapshot() async -> TokenSnapshot? {

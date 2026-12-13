@@ -73,6 +73,9 @@ final class FakeAccountSource: AccountSessionSource {
     /// Runs inside ``switch(to:)``, before it changes anything.
     @ObservationIgnored var onSwitch: (@MainActor () -> Void)?
     @ObservationIgnored private(set) var restoreCount = 0
+    @ObservationIgnored var onEndActivation: ((SessionIdentity) -> Void)?
+
+    func endActivation(of identity: SessionIdentity) { onEndActivation?(identity) }
 
     init(log: CallLog) {
         self.log = log

@@ -631,6 +631,7 @@ public final class SessionLifecycle {
     private func end(_ reason: SessionEndReason) async {
         guard let running = session else { return }
         session = nil
+        source.endActivation(of: running.context.identity)
         lastExpiredSession = reason == .expired ? running.context.sessionID : nil
         running.seed?.cancel()
         if let workers = flushWorkers.removeValue(forKey: running.context.sessionID) {

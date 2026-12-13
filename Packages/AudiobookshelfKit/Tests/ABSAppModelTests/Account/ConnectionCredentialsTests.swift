@@ -42,6 +42,66 @@ private final class CallCounter: Sendable {
     private let first = AuthTokens(accessToken: "access-1", refreshToken: "refresh-1")
     private let second = AuthTokens(accessToken: "access-2", refreshToken: "refresh-2")
 
+    @Test func revokedExpiryDoesNotWriteMarkProofOrNotify() async throws {
+        let keychain = InMemoryKeychain()
+        let credentials = ConnectionCredentials(connectionID: UUID(), vault: CredentialVault(keychain: keychain)) {
+            _, _ in Issue.record("Revoked expiry notified the manager")
+        }
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: [:])
+        let snapshot = try #require(await credentials.tokenSnapshot())
+        let writes = CallCounter()
+        keychain.failWrites(with: errSecInteractionNotAllowed) { _ in
+            writes.record(); return true
+        }
+        let capability = try #require(await credentials.transcriptWriterCapability())
+        let permit = try #require(capability.reserve())
+        defer { permit.complete() }
+        credentials.activationFence.revoke()
+        let result = await credentials.expireSession(
+            ifCurrent: snapshot, authority: snapshot.activationEpoch, afterRefreshes: false)
+        #expect(result == .revoked)
+        #expect(writes.count == 0)
+        #expect(snapshot.expiryProof?.wasExpiredByServer == false)
+        #expect(permit.isAuthorized)
+        #expect(await credentials.tokens() == first)
+    }
+
+    @Test func committedExpiryKeepsFailedClearNotificationAfterRevocation() async throws {
+        let keychain = InMemoryKeychain()
+        let notifying = StubGate()
+        defer { notifying.open() }
+        let failed = Mutex<Bool?>(nil)
+        let credentials = ConnectionCredentials(connectionID: UUID(), vault: CredentialVault(keychain: keychain)) {
+            _, _, deleteFailed in
+            failed.withLock { $0 = deleteFailed }
+            await notifying.pass()
+        }
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: [:])
+        let snapshot = try #require(await credentials.tokenSnapshot())
+        let capability = try #require(await credentials.transcriptWriterCapability())
+        let permit = try #require(capability.reserve())
+        defer { permit.complete() }
+        keychain.failWrites(with: errSecInteractionNotAllowed) { _ in
+            // Persistence runs after memory cleared, but previously issued writer permits must
+            // already be denied. This callback is outside the activation-fence lock.
+            #expect(snapshot.expiryProof?.wasExpiredByServer == true)
+            #expect(!permit.isAuthorized)
+            return true
+        }
+        let expiry = Task {
+            await credentials.expireSession(
+                ifCurrent: snapshot, authority: snapshot.activationEpoch, afterRefreshes: false)
+        }
+        await notifying.arrived()
+        credentials.activationFence.revoke()
+        #expect(snapshot.expiryProof?.wasExpiredByServer == true)
+        #expect(!permit.isAuthorized)
+        #expect(failed.withLock { $0 } == true)
+        #expect(await credentials.tokens() == nil)
+        notifying.open()
+        #expect(await expiry.value == .expired)
+    }
+
     @Test func refreshedTokensStayInMemoryUntilTheKeychainTakesThem() async throws {
         let keychain = InMemoryKeychain()
         let vault = CredentialVault(keychain: keychain)

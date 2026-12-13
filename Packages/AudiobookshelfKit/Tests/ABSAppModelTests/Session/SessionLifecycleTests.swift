@@ -64,6 +64,28 @@ private func teardown(_ reason: String) -> [String] {
 
 @MainActor
 @Suite struct SessionLifecycleTests {
+    @Test(arguments: ["switch", "expired", "signOut", "reconnect"])
+    func activationRevocationPrecedesParticipantTeardown(transition: String) async throws {
+        let h = Harness()
+        try await h.started()
+        var revoked: [SessionIdentity] = []
+        h.source.onEndActivation = { identity in
+            revoked.append(identity)
+            #expect(!h.log.entries.contains { $0.contains(".end(") || $0.contains(".clear(") })
+        }
+        switch transition {
+        case "switch": try await h.lifecycle.switchAccount(to: identityB.connectionID)
+        case "signOut": await h.lifecycle.signOut()
+        case "expired":
+            h.source.expire()
+            try #require(await eventually { h.lifecycle.endedSessions == 1 })
+        default:
+            await h.source.reconnect(client: try makeClient())
+            try #require(await eventually { h.log.entries.contains("socket.reconnect(a)") })
+        }
+        #expect(revoked == (transition == "reconnect" ? [] : [identityA]))
+    }
+
     // MARK: Start
 
     @Test func startConnectsThenBeginsSeedThenStartsSourcesThenSeeds() async {
