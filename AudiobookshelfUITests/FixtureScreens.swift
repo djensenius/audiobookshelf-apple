@@ -132,6 +132,9 @@ extension XCTestCase {
             let play = app.buttons["item.play"].firstMatch
             if !(play.exists && play.isHittable) { open(.item, in: app) }
             XCTAssertTrue(play.waitForEnabled(timeout: Self.fixtureTimeout), "The item's Play button isn't enabled")
+            #if os(iOS)
+                bringBetweenBars(play, in: app)
+            #endif
             play.press()
             let mini = app.buttons["player.mini"].firstMatch
             XCTAssertTrue(mini.waitForExistence(timeout: Self.fixtureTimeout), "The mini player didn't appear")
