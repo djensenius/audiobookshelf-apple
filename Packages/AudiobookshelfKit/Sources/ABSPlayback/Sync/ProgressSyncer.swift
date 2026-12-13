@@ -58,6 +58,18 @@ private let logger = Logger(subsystem: "org.davidjensenius.Audiobookshelf", cate
 ///   The server answers 404 before applying anything, so the 404'd report's listening time is
 ///   carried to the media's next session (``CloseRetryQueue/carried``), and so is the time
 ///   played after it, which the session's `/close` meets 404 with (#383).
+/// - **Ambiguous 403 (#724).** A `/sync` or `/close` answered 403 stops its automatic retries:
+///   Audiobookshelf 2.38 sends it for another user's open session, and a proxy sends the same
+///   status, so it is neither confirmed account expiry nor a 404. The session sends no more
+///   `/sync`, keeping its listening time for the `/close`, and a `/close` that meets 403 stays in
+///   its connection's close queue, skipped by every automatic drain. Nothing is dropped, carried
+///   to another session or sent for another account. The time is retried when a drain asks to
+///   release the quarantine (``drainPendingProgress(releasingQuarantine:)``): at sign-in, on a
+///   reconnect, or the user's Retry sync. One that meets 403 again is quarantined again.
+///   ``quarantinedListening`` and ``onQuarantinedListeningChange`` report what is kept; a quarantine
+///   lasts one syncer's lifetime, and a new scope's first drain releases it, so a relaunch retries.
+///   The live session's unsent time is in memory until its close stores it, as for every `/sync`
+///   failure.
 /// - **Durable queue.** ``drainPendingProgress()`` PATCHes the connection's dirty rows, one group
 ///   per request from `LocalProgressStore.beginSend`, in its order (audio, finished, ebook). It
 ///   runs after every successful `/sync` and on ``flush()``; call it on reconnect and at launch.
@@ -147,6 +159,9 @@ public final class ProgressSyncer {
         /// A PATCH of this abandoned session's row was rejected for good (the item is likely
         /// gone): its triggers only save the position, so they don't re-PATCH and log each time.
         var isRowRejected = false
+        /// The server answered `/sync` with 403 (ambiguous, #724): no more `/sync` until a drain
+        /// releases the quarantine; the listening time stays in ``listened`` for the `/close`.
+        var isSyncQuarantined = false
     }
 
     private weak var source: (any PlaybackProgressSource)?
@@ -230,6 +245,15 @@ public final class ProgressSyncer {
     var pathHandled: (@MainActor (NetworkPath, Bool) -> Void)?
     /// Closes the coordinator couldn't confirm, kept to retry (#382).
     let closeQueue = CloseRetryQueue()
+    /// The listening time kept after an ambiguous 403 (#724): the live session's unsent time and
+    /// the closes in ``CloseRetryQueue/quarantined``.
+    public private(set) var quarantinedListening = QuarantinedListening.empty
+    /// Called on the main actor whenever ``quarantinedListening`` changes.
+    public var onQuarantinedListeningChange: (@MainActor (QuarantinedListening) -> Void)?
+    /// A drain asked to release the quarantine and hasn't started yet.
+    private var releaseQuarantinePending = false
+    /// The drain running now releases the quarantine: it resends quarantined closes.
+    private(set) var drainReleasesQuarantine = false
 
     /// Starts following `source`: observes its events and supplies its `finalCloseReport`.
     /// - Parameter store: Reuse the same writer across account-scope lifetimes. Independent
@@ -324,11 +348,23 @@ public final class ProgressSyncer {
     /// PATCHes dirty rows, confirms outstanding ACKs and refreshes the still-loaded baseline;
     /// returns when done. Call on launch and, without a path source, when the network comes back.
     public func drainPendingProgress() async {
-        requestDrain()
+        await drainPendingProgress(releasingQuarantine: false)
+    }
+
+    /// ``drainPendingProgress()``, which with `releasingQuarantine` also retries the listening time
+    /// kept after an ambiguous 403 (#724): the live session sends `/sync` again and each quarantined
+    /// `/close` is resent. Pass `true` only for a sign-in, a reconnect or the user's Retry sync; a
+    /// drain that retries by itself (a backoff, a successful `/sync`, the background) never releases it.
+    public func drainPendingProgress(releasingQuarantine: Bool) async {
+        requestDrain(releasingQuarantine: releasingQuarantine)
         await waitForIdle()
     }
 
-    private func requestDrain() {
+    private func requestDrain(releasingQuarantine: Bool = false) {
+        if releasingQuarantine {
+            releaseQuarantinePending = true
+            releaseSessionQuarantine()
+        }
         guard !isDrainQueued else { return }
         isDrainQueued = true
         enqueue { [weak self] in
@@ -349,7 +385,7 @@ public final class ProgressSyncer {
                 let reconnected =
                     previous.map { path.isOnline && (!$0.isOnline || path.onlineEpoch != $0.onlineEpoch) } ?? false
                 previous = path
-                if reconnected { self.requestDrain() }
+                if reconnected { self.requestDrain(releasingQuarantine: true) }
                 self.pathHandled?(path, reconnected)
             }
         }
@@ -451,6 +487,7 @@ public final class ProgressSyncer {
             if current?.sessionID == closing.sessionID {
                 current = nil
                 cancelSyncWake()
+                publishQuarantinedListening()
             }
             isPlaying = false
             lastTick = nil
@@ -678,6 +715,12 @@ public final class ProgressSyncer {
             return
         }
         lastSyncAt = now
+        if session.isSyncQuarantined {
+            // No `/sync` until the quarantine is released; the position still reaches the server by PATCH.
+            publishQuarantinedListening()
+            requestDrain()
+            return
+        }
         if session.isAbandoned {
             if !session.isRowRejected { requestDrain() }
             return
@@ -722,6 +765,10 @@ public final class ProgressSyncer {
         else { return }
         // A failure answered while this report was queued may have abandoned or backed off the
         // session; its listening time stays for the next report.
+        if session.isSyncQuarantined {
+            await drain()
+            return
+        }
         if session.isAbandoned {
             if !session.isRowRejected { await drain() }
             return
@@ -789,6 +836,7 @@ public final class ProgressSyncer {
                 current?.syncFailures = 0
                 current?.retryAt = nil
                 cancelSyncWake()
+                publishQuarantinedListening()
             }
         } catch {
             historyResult = .failed(message: Self.caseName(error))
@@ -830,6 +878,7 @@ public final class ProgressSyncer {
                     )
                 }
             }
+            publishQuarantinedListening()
             await settleSessionAudio(evidence, outcome: outcome)
             // The saved position still reaches the server, through PATCH.
             if abandoned { await drain() }
@@ -919,8 +968,8 @@ public final class ProgressSyncer {
         creditCarriedListening()
     }
 
-    /// Records a server's answer to a failed `/sync`: 404 abandons the session, and 5xx, 408 and
-    /// 429 back it off. Returns whether the session was abandoned.
+    /// Records a server's answer to a failed `/sync`: 404 abandons the session, 403 quarantines it
+    /// (#724), and 5xx, 408 and 429 back it off. Returns whether the session was abandoned.
     private func noteSyncFailure(_ error: any Error, sessionID: String) -> Bool {
         guard current?.sessionID == sessionID, let error = error as? APIError else { return false }
         switch error {
@@ -928,6 +977,11 @@ public final class ProgressSyncer {
             current?.isAbandoned = true
             logger.error("The server no longer has the playback session; reporting its position by PATCH")
             return true
+        case .forbidden:
+            // Ambiguous (#724): not retried by itself. Its listening time stays for the close.
+            current?.isSyncQuarantined = true
+            logger.error("The server answered the playback session's report with 403; keeping its listening time")
+            return false
         case .http(let status, _) where status == 408 || status == 429 || (500..<600).contains(status):
             let failures = (current?.syncFailures ?? 0) + 1
             let backoff = Self.syncBackoff(afterFailures: failures)
@@ -956,6 +1010,31 @@ public final class ProgressSyncer {
         default:
             return false
         }
+    }
+
+    /// The live session sends `/sync` again after a quarantine (#724). A report that meets 403 again
+    /// quarantines it again.
+    private func releaseSessionQuarantine() {
+        guard current?.isSyncQuarantined == true else { return }
+        current?.isSyncQuarantined = false
+        requestSync(ignoringBackoff: true)
+        publishQuarantinedListening()
+    }
+
+    /// Recomputes ``quarantinedListening`` and tells ``onQuarantinedListeningChange`` if it moved.
+    func publishQuarantinedListening() {
+        var sessions = closeQueue.quarantined.count
+        var seconds = closeQueue.quarantined.values.reduce(0, +)
+        if let session = current, session.isSyncQuarantined, session.listened > 0,
+            closeQueue.quarantined[session.sessionID] == nil
+        {
+            sessions += 1
+            seconds += session.listened
+        }
+        let latest = QuarantinedListening(sessionCount: sessions, seconds: seconds)
+        guard latest != quarantinedListening else { return }
+        quarantinedListening = latest
+        onQuarantinedListeningChange?(latest)
     }
 
     private func cancelSyncWake() {
@@ -1058,6 +1137,8 @@ public final class ProgressSyncer {
     /// One drain pass. One that stopped on a failure schedules another, backed off like `/sync`.
     private func drain() async {
         drainOutcome = (false, false)
+        drainReleasesQuarantine = releaseQuarantinePending
+        releaseQuarantinePending = false
         await drainPass()
         defer { afterDrain?() }
         guard !isDetached, !isTransportQuiesced else { return }
@@ -1371,6 +1452,13 @@ public final class ProgressSyncer {
         case .notAuthenticated, .sessionExpired, .unauthorized, .forbidden, .invalidURL, .encoding: true
         default: false
         }
+    }
+
+    /// A 403 from a session endpoint (#724): another user's open session or a proxy, so neither a 404
+    /// nor confirmed account expiry. Its listening time is quarantined, never dropped or replayed
+    /// automatically.
+    static func isAmbiguousForbidden(_ error: any Error) -> Bool {
+        if case .forbidden = error as? APIError { true } else { false }
     }
 
     /// A `/sync` the server turned away before its session handler ran (408 request timeout,

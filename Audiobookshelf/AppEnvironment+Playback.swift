@@ -208,8 +208,8 @@ struct AppPlayback {
     }
 }
 
-/// Sets `\.playItem`, `\.bookmarkStore`, `\.sleepTimer` and `\.playbackQueue` from the running account session's
-/// playback, each `nil` between sessions. Each session's sleep timer is its scope's own (#600), so
+/// Sets `\.playItem`, `\.bookmarkStore`, `\.sleepTimer`, `\.playbackQueue` and `\.quarantinedSync` from the
+/// running account session's playback, each `nil` between sessions. Each session's sleep timer is its scope's own (#600), so
 /// it never outlives the account. A view modifier, so it follows the participant as each session
 /// starts and ends. The signed-in shell passes the participant only while it serves the shell's
 /// account (``RootView/playback(_:accounts:for:)``).
@@ -222,5 +222,6 @@ struct PlaybackEnvironment: ViewModifier {
             .environment(\.bookmarkStore, participant?.bookmarks)
             .environment(\.sleepTimer, participant?.sleepTimer)
             .environment(\.playbackQueue, participant?.queue)
+            .environment(\.quarantinedSync, participant?.quarantinedSync)
     }
 }

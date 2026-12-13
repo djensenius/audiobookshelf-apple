@@ -72,6 +72,15 @@ private final class FakeScope: PlaybackScopeHandle {
 
     var onProgress: (@MainActor (PlaybackProgressUpdate) -> Void)?
 
+    var quarantinedListening = QuarantinedListening.empty
+    var onQuarantinedListeningChange: (@MainActor (QuarantinedListening) -> Void)?
+    private(set) var quarantineRetries = 0
+
+    func retryQuarantinedSync() async {
+        quarantineRetries += 1
+        log.record("\(name).retryQuarantined")
+    }
+
     func syncWithServer(isFirstSync: Bool) {
         log.record("\(name).sync(\(isFirstSync ? "first" : "reconnect"))")
     }
@@ -561,6 +570,39 @@ private struct Harness {
 
         await harness.lifecycle.signOut()
         #expect(harness.participant.ebookProgress == nil)
+    }
+
+    /// Listening time kept after an ambiguous 403 is the current session's: the control starts with the
+    /// scope's, follows its changes, retries through the scope and says whether time is still kept, and
+    /// a session's end or a switch leaves none.
+    @Test func quarantinedSyncFollowsTheCurrentSession() async throws {
+        let harness = try Harness()
+        try await harness.started()
+        let scope = try #require(harness.scopes.last)
+        let control = try #require(harness.participant.quarantinedSync)
+        #expect(control.listening.isEmpty && !control.lastRetryLeftTimeKept)
+
+        let kept = QuarantinedListening(sessionCount: 1, seconds: 90)
+        scope.quarantinedListening = kept
+        scope.onQuarantinedListeningChange?(kept)
+        #expect(control.listening == kept)
+
+        await control.retry()
+        #expect(scope.quarantineRetries == 1)
+        #expect(control.lastRetryLeftTimeKept && !control.isRetrying)
+
+        scope.quarantinedListening = .empty
+        scope.onQuarantinedListeningChange?(.empty)
+        await control.retry()
+        #expect(scope.quarantineRetries == 2)
+        #expect(!control.lastRetryLeftTimeKept)
+
+        try await harness.lifecycle.switchAccount(to: identityB.connectionID)
+        #expect(await eventually { harness.log.entries.contains("b.restore") })
+        #expect(scope.onQuarantinedListeningChange == nil)
+        #expect(harness.participant.quarantinedSync !== control)
+        await harness.lifecycle.signOut()
+        #expect(harness.participant.quarantinedSync == nil)
     }
 
     /// Each session gets a bookmark store of its own, connected to its client, and the last

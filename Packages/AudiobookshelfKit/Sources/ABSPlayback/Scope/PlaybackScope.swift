@@ -192,6 +192,8 @@ public final class PlaybackScope {
     private var serverSync: Task<Void, Never>?
     /// The `isFirstSync` of the server sync that waits to start; `nil` when none waits.
     private var queuedServerSync: Bool?
+    /// Whether a sync that waits also releases the quarantine of 403'd listening time (#724).
+    private var queuedReleasesQuarantine = false
     /// Follows the network path, for ``syncWithServer(isFirstSync:)`` on reconnects, until
     /// ``retire(reason:)``.
     private(set) var pathTask: Task<Void, Never>?
@@ -273,7 +275,8 @@ public final class PlaybackScope {
         // reconnect's sync uploads them. Through the scope's guarded sync, so a save that lands
         // after retirement starts no upload with the retired account's client (#74).
         localSync?.setLocalSaveHandler { [weak scope] in
-            Task { @MainActor in scope?.syncWithServer(isFirstSync: false) }
+            // A local save is no sign-in or reconnect: it doesn't release the quarantine.
+            Task { @MainActor in scope?.syncWithServer(isFirstSync: false, releasingQuarantine: false) }
         }
         return scope
     }
@@ -473,30 +476,60 @@ public final class PlaybackScope {
     /// when the network path comes back online. A call while one runs waits for it, and calls
     /// while one waits join that one, so a flapping path never stacks syncs. Nothing once
     /// retired, and retirement stops one under way: it starts no request after.
+    ///
+    /// The sync also releases the listening time kept after an ambiguous 403 (#724), since each
+    /// call but the local-save one is a sign-in or a reconnect.
     public func syncWithServer(isFirstSync: Bool) {
+        syncWithServer(isFirstSync: isFirstSync, releasingQuarantine: true)
+    }
+
+    /// ``syncWithServer(isFirstSync:)`` with a choice of releasing the quarantine; only the scope's own
+    /// local-save sync, which is no sign-in or reconnect, passes `false`.
+    func syncWithServer(isFirstSync: Bool, releasingQuarantine: Bool) {
         guard !isRetired else { return }
         if let queued = queuedServerSync {
             queuedServerSync = queued || isFirstSync
+            queuedReleasesQuarantine = queuedReleasesQuarantine || releasingQuarantine
             return
         }
         queuedServerSync = isFirstSync
+        queuedReleasesQuarantine = releasingQuarantine
         let previous = serverSync
         let (syncer, uploader) = (syncer, uploader)
         serverSync = Task { [weak self] in
             await previous?.value
-            guard let isFirstSync = self?.startQueuedServerSync() else { return }
-            await syncer.drainPendingProgress()
+            guard let (isFirstSync, releasing) = self?.startQueuedServerSync() else { return }
+            await syncer.drainPendingProgress(releasingQuarantine: releasing)
             guard self?.isRetired == false, !Task.isCancelled, let uploader else { return }
             await uploader.sync(isFirstSync: isFirstSync)
         }
     }
 
-    /// Starts the server sync that waited: its `isFirstSync`, or `nil` once retired or cancelled.
-    private func startQueuedServerSync() -> Bool? {
+    /// Starts the server sync that waited: its `isFirstSync` and whether it releases the
+    /// quarantine, or `nil` once retired or cancelled.
+    private func startQueuedServerSync() -> (isFirstSync: Bool, releasingQuarantine: Bool)? {
         let isFirstSync = queuedServerSync ?? false
+        let releasing = queuedReleasesQuarantine
         queuedServerSync = nil
+        queuedReleasesQuarantine = false
         guard !isRetired, !Task.isCancelled else { return nil }
-        return isFirstSync
+        return (isFirstSync, releasing)
+    }
+
+    /// The listening time kept after an ambiguous 403 (``ProgressSyncer/quarantinedListening``).
+    public var quarantinedListening: QuarantinedListening { syncer.quarantinedListening }
+
+    /// Called whenever ``quarantinedListening`` changes.
+    public var onQuarantinedListeningChange: (@MainActor (QuarantinedListening) -> Void)? {
+        get { syncer.onQuarantinedListeningChange }
+        set { syncer.onQuarantinedListeningChange = newValue }
+    }
+
+    /// The user's Retry sync: resends the listening time kept after an ambiguous 403 and
+    /// returns when the drain is done. Nothing once retired.
+    public func retryQuarantinedSync() async {
+        guard !isRetired else { return }
+        await syncer.drainPendingProgress(releasingQuarantine: true)
     }
 
     /// Runs ``syncWithServer(isFirstSync:)`` on each offline-to-online transition, by the

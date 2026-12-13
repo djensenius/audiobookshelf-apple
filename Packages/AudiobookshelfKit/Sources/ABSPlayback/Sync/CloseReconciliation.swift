@@ -78,6 +78,12 @@ extension ProgressSyncer {
         } catch let error where Self.isPermanent(error) {
             logger.error("Looking up a closed session was refused: \(Self.caseName(error), privacy: .public)")
             verdict = .undecidable
+        } catch let error where Self.isAmbiguousForbidden(error) {
+            // The same ambiguity as the close's 403 (#724): no verdict, so the close stays, quarantined.
+            logger.error("Looking up a closed session was answered 403; keeping its listening time")
+            closeQueue.quarantined[close.sessionID] = close.timeListened
+            publishQuarantinedListening()
+            return true
         } catch {
             logger.error("Looking up a closed session failed: \(Self.caseName(error), privacy: .public)")
             // Offline or cancelled, nothing was learned. A stopped syncer saves nothing either: a
@@ -116,6 +122,8 @@ extension ProgressSyncer {
                 return false
             }
         }
+        closeQueue.quarantined[close.sessionID] = nil
+        publishQuarantinedListening()
         switch verdict {
         case .applied:
             logger.info("A closed session's stored record already counts its close")
