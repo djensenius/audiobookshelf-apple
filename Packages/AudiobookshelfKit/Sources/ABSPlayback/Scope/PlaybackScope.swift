@@ -249,7 +249,9 @@ public final class PlaybackScope {
             mediaLeases: configuration.mediaLeases)
         let syncer = ProgressSyncer(
             source: coordinator, service: localSync ?? services, store: configuration.writer,
-            tickInterval: configuration.tickInterval, paths: configuration.networkPaths, history: configuration.history)
+            tickInterval: configuration.tickInterval, paths: configuration.networkPaths, history: configuration.history,
+            // The scope watches the same paths and releases through its own sync.
+            releasesQuarantineOnReconnect: false)
         let sleepTimer = configuration.makeSleepTimer?(coordinator)
         let queue = PlaybackQueue(serverConnectionID: configuration.connectionID, store: configuration.queueStore)
         let episodes = APIPodcastEpisodeSource(

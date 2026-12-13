@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import ABSAPI
+@testable import ABSData
 @testable import ABSPlayback
 
 /// #724: what releases listening time kept after an ambiguous 403, and what never does. See
@@ -483,5 +484,109 @@ struct ForbiddenSessionSyncTests {
 
         let closes = try await store.sessionCloses(for: connectionID)
         #expect(closes.map(\.timeListened) == (reason == .accountRemoved ? [] : [30]))
+    }
+
+    // MARK: Failing stores (Copilot C1, C2)
+
+    /// The final close adds time to an older snapshot row, meets 403, and its settlement can't be
+    /// saved: the newest state is held in memory, a drain that releases nothing saves it, and the
+    /// extra time isn't lost to the stale row.
+    @Test func aFailedSaveOfTheFinalCloseKeepsTheNewestTimeNotTheStaleSnapshot() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 35)
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        f.s.h.service.state.withLock { $0.closeFailure = .forbidden(message: nil) }
+        // The closing position commits only once the `/close` failed, so no attempt is stored first.
+        let persistence = Gate()
+        defer { persistence.open() }
+        f.s.syncer.beforePositionPersistence = { await persistence.wait() }
+        f.s.syncer.closeQueue.reached = { step in
+            if step == .transportSettled { await f.s.store.failNextCommit(with: CocoaError(.fileWriteNoPermission)) }
+        }
+        f.s.coordinator.stop()
+        await f.s.coordinator.waitForPendingCloses()
+        persistence.open()
+        await f.s.syncer.closeQueue.waitForCaptures()
+        f.s.syncer.closeQueue.reached = nil
+
+        #expect(f.s.syncer.closeQueue.unsaved.map(\.timeListened) == [35])
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        #expect(f.s.syncer.quarantinedListening.sessionCount == 1)
+
+        await f.drainWhenDue()
+
+        #expect(f.s.syncer.closeQueue.unsaved.isEmpty)
+        #expect(try await f.queued().map(\.timeListened) == [35])
+        #expect(f.s.service.closes.isEmpty)
+    }
+
+    /// A retried close meets its first 403 and its outcome can't be saved: it is marked quarantined
+    /// anyway, so the failing store can't restart the automatic retries, and the newest state is
+    /// saved by the next drain without another `/close`.
+    @Test func aFailedSaveOfAFirst403DoesNotRestartTheAutomaticRetries() async throws {
+        let f = try CloseRetryFixture()
+        f.s.h.service.state.withLock { $0.closeFailure = .network(.notConnectedToInternet) }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 20)
+        f.s.coordinator.stop()
+        await f.s.coordinator.waitForPendingCloses()
+        await f.s.settle()
+        await f.s.syncer.closeQueue.waitForCaptures()
+        #expect(f.s.syncer.quarantinedListening.isEmpty)
+        f.s.service.state.withLock { $0.closeErrors = [.forbidden(message: nil)] }
+        f.s.syncer.closeQueue.reached = { step in
+            if step == .attemptSaved { await f.s.store.failNextCommit(with: CocoaError(.fileWriteNoPermission)) }
+        }
+
+        await f.drainWhenDue()
+        f.s.syncer.closeQueue.reached = nil
+
+        #expect(f.s.service.closes.count == 1)
+        #expect(f.s.syncer.quarantinedListening.sessionCount == 1)
+        #expect(f.s.syncer.closeQueue.unsaved.map(\.sessionID) == ["session-1"])
+
+        await f.drainWhenDue()
+        await f.drainWhenDue()
+
+        #expect(f.s.service.closes.count == 1)
+        #expect(f.s.syncer.closeQueue.unsaved.isEmpty)
+        #expect(try await f.queued().first?.attempts == 2)
+    }
+
+    // MARK: A failed live retry (Copilot C4)
+
+    /// A live retry that never reaches the server keeps the notice, with the safe time, and the
+    /// next Retry sync sends the report again though the session is no longer quarantined.
+    @Test func aFailedLiveRetryKeepsTheNoticeAndTheNextRetryResends() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil), .network(.cannotConnectToHost)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.service.reports.count == 2)
+        #expect(f.s.syncer.quarantinedListening == QuarantinedListening(sessionCount: 1, seconds: 30))
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.service.reports.map(\.timeListened) == [15, 30, 30])
+        #expect(f.s.syncer.quarantinedListening == .empty)
+        #expect(try await f.queued().isEmpty)
+        #expect(try await f.listened("session-1") == 30)
+    }
+
+    /// An ambiguous failed retry shows no time: the possibly applied report isn't counted as kept.
+    @Test func anAmbiguousLiveRetryIsNotPublishedAsKept() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil), .timedOut] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.syncer.quarantinedListening == .empty)
     }
 }

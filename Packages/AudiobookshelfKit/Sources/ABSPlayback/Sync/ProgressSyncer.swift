@@ -196,6 +196,7 @@ public final class ProgressSyncer {
     let store: LocalProgressStore
     let clock: ProgressSyncClock
     private let tickInterval: TimeInterval
+    private let releasesQuarantineOnReconnect: Bool
     private var observer: PlaybackObserverToken?
 
     private(set) var current: CurrentSession?
@@ -287,6 +288,8 @@ public final class ProgressSyncer {
     /// The request the drain running now serves; `nil` for an automatic drain.
     private(set) var drainReleaseRequest: Int?
     var drainReleasesQuarantine: Bool { drainReleaseRequest != nil }
+    /// How many releases were requested (tests).
+    var releaseRequestCount: Int { releaseRequests }
     /// Whether a release is owed (tests).
     var isReleaseOwed: Bool { releaseRequests > releaseServed }
 
@@ -298,11 +301,16 @@ public final class ProgressSyncer {
     /// - Parameter paths: The network path, to drain when it comes back online (pass
     ///   `SystemNetworkPathSource`); `nil` leaves reconnect draining to the caller.
     /// - Parameter history: Records the sessions' playback history; `nil` records none.
+    /// - Parameter releasesQuarantineOnReconnect: Whether a reconnect seen by this syncer's own path
+    ///   watch also releases the listening time kept after an ambiguous 403 (#724). A
+    ///   ``PlaybackScope`` watches the same paths and releases it through its own sync, so it
+    ///   passes `false` and each reconnect is released once.
     public init(
         source: any PlaybackProgressSource, service: any ProgressSyncService, store: LocalProgressStore,
         clock: ProgressSyncClock = .live, tickInterval: TimeInterval = 0.5, paths: (any NetworkPathSource)? = nil,
-        history: (any PlaybackHistoryRecording)? = nil
+        history: (any PlaybackHistoryRecording)? = nil, releasesQuarantineOnReconnect: Bool = true
     ) {
+        self.releasesQuarantineOnReconnect = releasesQuarantineOnReconnect
         self.source = source
         self.service = service
         self.store = store
@@ -423,7 +431,7 @@ public final class ProgressSyncer {
                 let reconnected =
                     previous.map { path.isOnline && (!$0.isOnline || path.onlineEpoch != $0.onlineEpoch) } ?? false
                 previous = path
-                if reconnected { self.requestDrain(releasingQuarantine: true) }
+                if reconnected { self.requestDrain(releasingQuarantine: self.releasesQuarantineOnReconnect) }
                 self.pathHandled?(path, reconnected)
             }
         }
@@ -1133,7 +1141,9 @@ public final class ProgressSyncer {
     /// The live session sends `/sync` again after a quarantine (#724). Its stored copy stays until
     /// that report is about to go out. A report that meets 403 again quarantines it again.
     private func releaseLiveQuarantine() {
-        guard current?.isSyncQuarantined == true else { return }
+        // A session that failed a released report without reaching the server is no longer
+        // quarantined but still holds unsent time: a retry reports it again.
+        guard current?.isSyncQuarantined == true || current?.needsSnapshot == true else { return }
         current?.isSyncQuarantined = false
         publishQuarantinedListening()
         requestSync(ignoringBackoff: true)
@@ -1143,7 +1153,9 @@ public final class ProgressSyncer {
     func publishQuarantinedListening() {
         var sessions = closeQueue.quarantined.count
         var seconds = closeQueue.quarantined.values.reduce(0, +)
-        if let session = current, session.isSyncQuarantined, session.listened > 0,
+        // The live part is the unsent time the server certainly lacks: a quarantined session's, or what a
+        // failed release restored (`needsSnapshot`), never a possibly applied report.
+        if let session = current, session.isSyncQuarantined || session.needsSnapshot, session.listened > 0,
             closeQueue.quarantined[session.sessionID] == nil
         {
             sessions += 1

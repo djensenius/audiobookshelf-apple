@@ -101,8 +101,12 @@ final class CloseRetryQueue {
         capturing.contains(sessionID) || passCaptures?.contains(sessionID) == true
     }
 
-    /// Holds a close the store couldn't save until a drain saves it.
+    /// Holds a close the store couldn't save until a drain saves it. A close of the same session
+    /// replaces the older one: the newest state is the one a retry saves.
     func holdUnsaved(_ close: PendingSessionCloseDTO) {
+        unsaved.removeAll {
+            $0.key.serverConnectionID == close.key.serverConnectionID && $0.sessionID == close.sessionID
+        }
         unsaved.append(close)
         while unsaved.count > Self.unsavedLimit {
             ProgressSyncer.logDroppedClose(unsaved.removeFirst().timeListened, reason: "too many couldn't be saved")
@@ -226,9 +230,11 @@ extension ProgressSyncer {
             }
             // Kept to retry but never saved (the attempt failed before it could be, or its save
             // failed too): nothing but memory holds it now.
+            // An older stored row (a quarantined session's snapshot) doesn't hold the newest state: a
+            // failed save of the final close is kept too, so its extra time isn't lost (#724).
             var unsaved: PendingSessionCloseDTO?
-            if settlement == .storeFailed, !stored {
-                if case .failure(let error) = result {
+            if settlement == .storeFailed {
+                if case .failure(let error) = result, !Self.isPermanent(error) {
                     unsaved = Self.keptClose(close, after: error, now: now)
                 } else if keepsSuppressed {
                     unsaved = close
@@ -384,8 +390,15 @@ extension ProgressSyncer {
                 continue
             }
             let settlement = await Self.settleClose(close, after: result, store: store, now: clock.now())
-            if settlement == .quarantined {
+            var isForbidden = false
+            if case .failure(let error) = result { isForbidden = Self.isAmbiguousForbidden(error) }
+            if settlement == .quarantined || (settlement == .storeFailed && isForbidden) {
+                // A 403 is marked whether or not its outcome was saved, so a failing store can't
+                // restart the automatic retries; the newest state waits to be saved (#724).
                 closeQueue.quarantined[close.sessionID] = close.timeListened
+                if settlement == .storeFailed, case .failure(let error) = result {
+                    closeQueue.holdUnsaved(Self.keptClose(close, after: error, now: clock.now()))
+                }
             } else if settlement != .storeFailed {
                 closeQueue.quarantined[close.sessionID] = nil
             }

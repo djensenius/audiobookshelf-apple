@@ -86,6 +86,34 @@ struct PlaybackScopeSyncTests {
         #expect(scope.pathTask == nil)
     }
 
+    /// The scope and its syncer follow the same paths, but one reconnect releases the quarantined
+    /// listening time once: a second release after the first report's 403 would retry it twice (#724).
+    @Test func oneReconnectReleasesTheQuarantineOnceInAProductionScope() async throws {
+        let paths = RecoveryPathSource()
+        let scope = try madeScope(networkPaths: paths)
+        let (scopeEvents, scopeSink) = AsyncStream.makeStream(of: Bool.self)
+        let (syncerEvents, syncerSink) = AsyncStream.makeStream(of: Bool.self)
+        scope.pathHandled = { _, reconnected in scopeSink.yield(reconnected) }
+        scope.syncer.pathHandled = { _, reconnected in syncerSink.yield(reconnected) }
+        var scopeHandled = scopeEvents.makeAsyncIterator()
+        var syncerHandled = syncerEvents.makeAsyncIterator()
+        _ = await scopeHandled.next(isolation: #isolation)
+        _ = await syncerHandled.next(isolation: #isolation)
+        paths.isOnline = false
+        _ = await scopeHandled.next(isolation: #isolation)
+        _ = await syncerHandled.next(isolation: #isolation)
+
+        paths.isOnline = true
+        let scopeReconnected = await scopeHandled.next(isolation: #isolation)
+        let syncerReconnected = await syncerHandled.next(isolation: #isolation)
+        await scope.waitForServerSync()
+        await scope.syncer.waitForIdle()
+
+        #expect(scopeReconnected == true && syncerReconnected == true)
+        #expect(scope.syncer.releaseRequestCount == 1)
+        scope.retire(reason: .accountSwitch)
+    }
+
     /// The negative control: without a network path, neither the syncer nor the scope follows one.
     @Test func makeWithoutANetworkPathLeavesTheSyncerWithout() throws {
         let scope = try madeScope(networkPaths: nil)
