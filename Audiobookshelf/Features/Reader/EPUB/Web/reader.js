@@ -1576,11 +1576,27 @@
     }
   }
 
+  function preparationView(shown) {
+    const views = shown && shown.manager && shown.manager.views && shown.manager.views._views
+    if (!Array.isArray(views)) return { status: 'unavailable' }
+    if (views.length > 3) return { status: 'limitExceeded' }
+    let current = null
+    for (const view of views) {
+      // Continuous-manager trim can leave destroyed placeholders in _views. They are not
+      // attached documents, and must not hide a surviving view's original provenance.
+      if (!view.iframe || !view.iframe.isConnected) continue
+      if (current) return { status: 'ambiguous' }
+      current = view
+    }
+    return current ? { view: current } : { status: 'unavailable' }
+  }
+
   function preparationCurrent(requestID, epoch, openGeneration) {
     const receipt = preparedReceipt, metadata = receipt && receipt.metadata
     if (!receipt || receipt.requestID !== requestID || receipt.epoch !== epoch || preparationEpoch !== epoch ||
       receipt.generation !== openGeneration || generation !== openGeneration || session !== receipt.state ||
-      session.preparationBinding !== metadata || !metadata.frame || !metadata.frame.isConnected ||
+      session.preparationBindings.get(metadata.view) !== metadata ||
+      preparationView(rendition).view !== metadata.view || !metadata.frame || !metadata.frame.isConnected ||
       metadata.frame.contentDocument !== metadata.document || metadata.view.document !== metadata.document ||
       metadata.view.load !== metadata.load || metadata.view.destroy !== metadata.destroy ||
       metadata.view.onLoad !== metadata.knownOnLoad ||
@@ -1594,64 +1610,85 @@
     return true
   }
 
-  function clearPreparationBinding(state) {
-    const binding = state && state.preparationBinding
-    if (!binding) return
-    if (binding.frameObserver) binding.frameObserver.disconnect()
-    if (binding.attachmentObserver) binding.attachmentObserver.disconnect()
-    if (binding.frame && binding.frame.onload === binding.onload) binding.frame.onload = binding.originalOnload
-    binding.payload = binding.document = binding.section = null
-    binding.view = binding.frame = binding.onload = binding.originalOnload = null
-    state.preparationBinding = null
-    cancelPreparation()
+  // At most three entries and 65,536 aggregate retained payload units. Never retain a rejected
+  // view/payload in a second map; only its existing view wrapper owns a scalar limit flag.
+  function clearPreparationBinding(state, view) {
+    const bindings = state && state.preparationBindings
+    if (!bindings) return
+    const all = arguments.length === 1
+    for (const [key, binding] of bindings) {
+      if (!all && key !== view) continue
+      bindings.delete(key)
+      state.preparationUnits -= binding.payload.length
+      if ((activePreparation && activePreparation.metadata === binding) ||
+        (preparedReceipt && preparedReceipt.metadata === binding)) cancelPreparation()
+      binding.frameObserver.disconnect()
+      binding.attachmentObserver.disconnect()
+      if (binding.frame.onload === binding.onload) binding.frame.onload = binding.originalOnload
+      binding.payload = binding.document = binding.section = null
+      binding.view = binding.frame = binding.onload = binding.originalOnload = null
+    }
   }
 
-  // Constant-time length/type and object provenance ONLY before consent: NO parse, traversal,
-  // text copy/hash, DOM snapshot, CFI or serialization. Keep at most ONE bounded existing string.
+  // Before consent: only original string reference/type/length and object provenance; no parse,
+  // traversal, copy/hash, snapshot or CFI. Neighbour load/trim must not discard the current view.
   function installPreparationBinding(opened, shown, state) {
     const owner = state.preparationOwner
     if (!owner) return
+    state.preparationBindings = new Map()
+    state.preparationUnits = state.preparationLimited = 0
     function createView() {
       const view = owner.createView.apply(this, arguments)
       if (!view || view.load !== owner.load || view.onLoad !== owner.onLoad || view.destroy !== owner.destroy) return view
+      let limited = false
+      function forget() {
+        clearPreparationBinding(state, view)
+        if (limited) { state.preparationLimited--; limited = false }
+      }
       function destroy() {
-        if (state.preparationBinding && state.preparationBinding.view === view) clearPreparationBinding(state)
+        forget()
         return owner.destroy.apply(this, arguments)
       }
       function load(payload) {
-        clearPreparationBinding(state)
+        forget()
         const frame = view.iframe
         let binding = null
-        if (typeof payload === 'string' && payload.length <= 65536 && frame &&
-          view.settings.method === 'srcdoc' && frame.getAttribute('sandbox') === 'allow-same-origin') {
-          binding = state.preparationBinding = { view: view, frame: frame, section: view.section,
-            payload: payload, load: load, destroy: destroy, knownOnLoad: owner.onLoad }
+        if (typeof payload === 'string' && (payload.length > 65536 ||
+          state.preparationBindings.size >= 3 || payload.length > 65536 - state.preparationUnits)) {
+          limited = true
+          state.preparationLimited++
+        } else if (typeof payload === 'string' && frame && view.settings.method === 'srcdoc' &&
+          frame.getAttribute('sandbox') === 'allow-same-origin') {
+          binding = { view: view, frame: frame, section: view.section, payload: payload,
+            load: load, destroy: destroy, knownOnLoad: owner.onLoad }
         }
         let result
-        try { result = owner.load.apply(this, arguments) } catch (error) {
-          clearPreparationBinding(state); throw error
-        }
+        try { result = owner.load.apply(this, arguments) } catch (error) { forget(); throw error }
         if (!binding) return result
         const onload = frame.onload
-        if (typeof onload !== 'function') { clearPreparationBinding(state); return result }
+        if (typeof onload !== 'function') return result
         binding.originalOnload = onload
         binding.onload = function (event) {
-          if (state.preparationBinding === binding) {
+          if (state.preparationBindings.get(view) === binding) {
             if (binding.document || !frame.isConnected || frame.getAttribute('sandbox') !== 'allow-same-origin') {
-              clearPreparationBinding(state)
+              clearPreparationBinding(state, view)
             } else binding.document = frame.contentDocument
           }
           return onload.call(this, event)
         }
         frame.onload = binding.onload
         binding.frameObserver = new MutationObserver(function () {
-          if (state.preparationBinding === binding) clearPreparationBinding(state)
+          if (state.preparationBindings.get(view) === binding) clearPreparationBinding(state, view)
         })
         binding.frameObserver.observe(frame, { attributes: true, attributeFilter: ['src', 'srcdoc', 'sandbox'] })
         binding.attachmentObserver = new MutationObserver(function (records) {
-          if (state.preparationBinding === binding && bindingDetached(binding, records)) clearPreparationBinding(state)
+          if (state.preparationBindings.get(view) === binding && bindingDetached(binding, records)) {
+            clearPreparationBinding(state, view)
+          }
         })
         binding.attachmentObserver.observe(document.getElementById('viewer'), { childList: true, subtree: true })
+        state.preparationBindings.set(view, binding)
+        state.preparationUnits += payload.length
         return result
       }
       view.load = load
@@ -1661,6 +1698,8 @@
     owner.wrapper = createView
     owner.manager.createView = createView
     shown.on('resized', cancelPreparation)
+    // Actual rendition relocation invalidates renderer work, unlike a progress-only native
+    // postCurrentLocation refresh after locationsReady, which does not emit this event.
     shown.on('relocated', cancelPreparation)
   }
 
@@ -1681,13 +1720,15 @@
   async function prepareSection(target, requestID) {
     if (activePreparation) return { status: 'busy' }
     const state = session, opened = book, shown = rendition
-    const metadata = state && state.preparationBinding, owner = state && state.preparationOwner
+    const owner = state && state.preparationOwner
     if (typeof target !== 'string' || target.length > 2048 || !target.startsWith('epubcfi(') ||
       typeof requestID !== 'string' || requestID.length < 1 || requestID.length > 64) {
       return { status: 'unavailable' }
     }
-    const initialViews = shown && shown.manager && shown.manager.views && shown.manager.views._views
-    if (Array.isArray(initialViews) && initialViews.length > 1) return { status: 'ambiguous' }
+    const selected = preparationView(shown)
+    if (selected.status) return { status: selected.status }
+    const metadata = state && state.preparationBindings && state.preparationBindings.get(selected.view)
+    if (!metadata && state && state.preparationLimited) return { status: 'limitExceeded' }
     if (!metadata || !metadata.document || displaying || state.pendingDisplays ||
       !lastRelocation || lastRelocation.startCfi !== target || !preparationForeground(metadata.document) ||
       !preparationOwned(shown, owner)) return { status: 'unavailable' }
@@ -1695,10 +1736,10 @@
       shown.settings.flow !== 'paginated') return { status: 'contentUnsupported' }
     cancelPreparation()
     const epoch = preparationEpoch, openGeneration = generation
-    const intent = activePreparation = { requestID: requestID }
+    const intent = activePreparation = { requestID: requestID, metadata: metadata }
     const current = function () {
       return epoch === preparationEpoch && session === state && book === opened && rendition === shown &&
-        state.preparationBinding === metadata && metadata.document && metadata.view.onLoad === owner.onLoad &&
+        state.preparationBindings.get(metadata.view) === metadata && metadata.document && metadata.view.onLoad === owner.onLoad &&
         preparationOwned(shown, owner)
     }
     let binding, mutations, resize, completed = false
@@ -1725,9 +1766,9 @@
       if (!current() || mutations.takeRecords().length || !preparationForeground(metadata.document)) {
         return { status: 'stale' }
       }
-      const views = shown.manager.views && shown.manager.views._views
-      if (!Array.isArray(views) || views.length !== 1) return { status: 'ambiguous' }
-      if (views[0] !== metadata.view) return { status: 'stale' }
+      const selected = preparationView(shown)
+      if (selected.status) return { status: selected.status }
+      if (selected.view !== metadata.view) return { status: 'stale' }
       // Lexical safety and bounds BEFORE either inert parse; never an authored marker as proof.
       const input = bindingPayload(metadata.payload)
       if (input.status !== 'candidate') return { status: input.status === 'limitExceeded' ? 'limitExceeded' : 'contentUnsupported' }
@@ -1736,7 +1777,7 @@
         sourceSize: input.size, status: 'candidate', documentObserver: mutations
       })
       if (!bindingCurrent(state, opened, shown, binding)) {
-        clearPreparationBinding(state)
+        clearPreparationBinding(state, metadata.view)
         return { status: 'stale' }
       }
       bindingRendered(state, opened, shown, binding.section, binding.view, binding)
@@ -1758,7 +1799,8 @@
         return { status: 'contentUnsupported' }
       }
       const segments = [], contents = binding.view.contents
-      let offset = 0, cfiUnits = 0
+      let offset = 0, cfiUnits = 0, paragraph = -1, previousBlock = null
+      const blocks = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
       for (const node of nodes) {
         // Attribute-free source body paths: bound CFI construction BEFORE epub.js allocates it.
         let depth = 0
@@ -1784,7 +1826,10 @@
           restored.toString() !== node.data) return { status: 'contentUnsupported' }
         cfiUnits += cfi.length
         if (cfiUnits > 32768) return { status: 'limitExceeded' }
-        segments.push({ text: node.data, start: offset, end: offset + node.length, cfi: cfi })
+        let block = node.parentElement
+        while (block !== doc.body && !blocks.has(block.localName)) block = block.parentElement
+        if (block !== previousBlock) { paragraph++; previousBlock = block }
+        segments.push({ text: node.data, start: offset, end: offset + node.length, cfi: cfi, paragraph: paragraph })
         offset += node.length
       }
       // No await between final actual frame/document/generation checks and bounded serialization.

@@ -64,12 +64,22 @@ struct EPUBReaderView: View {
                         }
                     }
                     .animation(.default, value: model.isChromeVisible)
-                    .onChange(of: model.derivedContentSource.map(ObjectIdentifier.init)) { _, _ in session.cancelPreparation() }
+                    .onChange(of: model.derivedContentSource.map(ObjectIdentifier.init)) { _, _ in
+                        session.cancelPreparation()
+                    }
                     .sheet(isPresented: Bindable(session).isPreparationPresented) {
                         VStack(alignment: .leading, spacing: ABSSpacing.medium) {
                             Text(verbatim: L10n.string(session.preparationDisplayStatus.messageKey))
-                            if let text = session.preparedSectionText {
-                                ScrollView { Text(verbatim: text) }
+                            if session.preparedSectionText != nil {
+                                ScrollView {
+                                    LazyVStack(alignment: .leading, spacing: ABSSpacing.medium) {
+                                        ForEach(
+                                            Array(session.preparedSectionParagraphs.enumerated()), id: \.offset
+                                        ) { _, text in
+                                            Text(verbatim: text)
+                                        }
+                                    }
+                                }
                             }
                             Button(L10n.string("ButtonDone")) { session.isPreparationPresented = false }
                         }
@@ -153,6 +163,12 @@ final class EPUBReaderSession {
     @ObservationIgnored private var preparationTask: Task<Void, Never>?
     @ObservationIgnored private var preparationIntent = 0
     @ObservationIgnored private var preparedText: ReaderProvisionalText?
+    @ObservationIgnored private var preparationCFI: String?
+    @ObservationIgnored private var preparedParagraphs: [String] = []
+
+    var preparedSectionParagraphs: [String] {
+        preparedSectionText == nil ? [] : preparedParagraphs
+    }
     private(set) var preparationStatus = EPUBPreparedSection.Status.unavailable
 
     var preparationDisplayStatus: EPUBPreparedSection.Status {
@@ -208,7 +224,7 @@ final class EPUBReaderSession {
 
     func turn(_ command: EPUBBridgeCommand) {
         guard isOpen else { return }
-        cancelPreparation()
+        cancelPreparation(showStatus: isPreparing)
         send(command)
     }
 
@@ -220,7 +236,7 @@ final class EPUBReaderSession {
     /// Shows a table of contents entry, closing the sheet. Chosen before the book has opened
     /// (the page can list its contents first), it's shown once the book has.
     func show(_ entry: EPUBContentsEntry) {
-        cancelPreparation()
+        cancelPreparation(showStatus: isPreparing)
         let command = contents.select(entry)
         guard isOpen else {
             pendingDestination = command
@@ -230,7 +246,7 @@ final class EPUBReaderSession {
     }
 
     func apply(_ payload: ReaderSettingsPayload) {
-        cancelPreparation()
+        cancelPreparation(showStatus: isPreparing)
         self.payload = payload
         guard isOpen, let settings = try? EPUBSettingsJSON(encoding: payload) else { return }
         send(.applySettings(settings))
@@ -252,6 +268,7 @@ final class EPUBReaderSession {
         }
         let intent = preparationIntent
         preparationOrigin = origin
+        preparationCFI = cfi
         isPreparing = true
         preparationTask = Task { [weak self] in
             guard let self else { return }
@@ -263,7 +280,9 @@ final class EPUBReaderSession {
                 isPreparing = false
                 preparationTask = nil
                 if error is CancellationError { preparationStatus = .cancelled }
-                else if error as? EPUBReaderController.CommandError == .inspectionInProgress { preparationStatus = .busy }
+                else if error as? EPUBReaderController.CommandError == .inspectionInProgress {
+                    preparationStatus = .busy
+                }
                 else { preparationStatus = .unavailable }
                 isPreparationPresented = true
                 return
@@ -287,20 +306,23 @@ final class EPUBReaderSession {
                     return
                 }
                 preparedText = admitted
+                preparedParagraphs = result.paragraphs
             }
             isPreparationPresented = true
         }
     }
 
-    func cancelPreparation() {
+    func cancelPreparation(showStatus: Bool = false) {
         controller.invalidatePreparedSection()
         preparationIntent += 1
         preparationTask?.cancel()
         preparationTask = nil
         isPreparing = false
         preparationStatus = .cancelled
-        isPreparationPresented = false
+        isPreparationPresented = showStatus
         preparedText = nil
+        preparedParagraphs = []
+        preparationCFI = nil
         preparationOrigin = nil
     }
 
@@ -318,7 +340,9 @@ final class EPUBReaderSession {
             Task { await open() }
         case .relocated(let relocation):
             // Always preserve ordinary reading progress; only the derived intent is invalidated.
-            if isPreparing || preparedText != nil { cancelPreparation() }
+            if let cfi = preparationCFI, !cfi.utf8.elementsEqual(relocation.startCfi.utf8) {
+                cancelPreparation(showStatus: isPreparing)
+            }
             isRightToLeft = relocation.rightToLeft
             contents.relocated(to: relocation.href)
             if awaitsOpeningLocation {

@@ -29,12 +29,17 @@ progress or admit a delayed preparation report. No vendor queue rewrite is made.
 
 Selected for this bounded slice. At bootstrap/per-open setup, before first section
 display, record the bundled factory, manager/View/load/onLoad/destroy and hook
-objects. The owned actual view-load boundary retains at most one existing payload
-string reference, with constant-time type/65,536-UTF-16-length admission, plus
-view/frame/document/section identities. There is no extra lexical parse, traversal,
+objects. The owned actual view-load boundary retains a map of at most three
+view/payload references, with BOTH per-payload and aggregate 65,536-UTF-16-unit
+caps and constant-time type/length admission, plus frame/document/section identities. There is no extra lexical parse, traversal,
 text copy/hash, snapshot, CFI construction or serialization before consent.
-Oversized/replaced/destroyed/closed bindings clear references. Multiple/preloaded
-views are explicitly ambiguous rather than silently selecting a section.
+Replaced/destroyed/closed bindings clear references independently; neighbour load
+or trim does not evict a surviving view. Rejected loads retain no view/payload in
+a second map: only a scalar flag in the existing view wrapper and a scalar count.
+At limits, return `limitExceeded`, not permanent `unavailable`; a rejected payload
+needs a subsequent ordinary load after capacity frees. More than one attached
+frame is ambiguous; destroyed manager placeholders do not count as documents.
+The manager-window check itself examines at most three entries.
 
 ## Decision
 
@@ -52,6 +57,7 @@ foreground rAF, visible documents, loaded fonts, and the sole current attached
 script-disabled srcdoc frame with the exact current contentDocument. Native
 window occlusion is allowed; no per-pixel compositor or arbitrary-layout claim
 is made. Reject uncertainty, rather than removing author styles to accept it.
+DOCTYPE, author styles and resource-bearing markup remain unsupported.
 
 Preserve original text-node text/UTF-16 boundaries and verify each generated CFI
 by restoring the identical nodes and offsets. Bound DOM, text, paths, CFIs and
@@ -61,15 +67,25 @@ Capture the original model source and CFI once at user intent. A random native
 request nonce is returned with the JS book/render epoch and checked against the
 current JS receipt before serialization. Navigation, settings, source retirement,
 frame/document replacement, mutation, resize, visibility change and cancellation
-invalidate derived work, not ordinary reading. Receipt observers retain no text
+invalidate derived work, not ordinary reading. Native progress-only relocation
+with the captured start CFI (including locationsReady/coarse completion) updates
+ordinary progress without dismissing preparation. Actual renderer relocations
+still invalidate JS work; changed native start CFI cancels derived intent. In-flight
+navigation/settings cancellation shows a typed status; explicit dismissal, close
+and source revocation clear it. Receipt observers retain no text
 snapshot and are cleared on invalidation/new preparation/close. Cancellation
 settles the native waiter but keeps its single shared invocation slot until JS
 actually ends or the reader closes. Old cancellation cannot invalidate a different
-request nonce. Completion never mints/reacquires a new source.
+request nonce. Native delivery owns its nonce before releasing the invocation
+slot/resuming the task; every submitted throwing path retires that exact nonce,
+including cancellation/decode failure in the delivery gap. Completion never
+mints/reacquires a new source.
 
 The real session admits immutable historical text only through its original
 source. Its ephemeral local preview rechecks that source; close/replacement and
-ordinary navigation/settings clear it. No export/persistence, pairing, narration,
+ordinary navigation/settings clear it. Paragraph grouping supplies presentation spacing only: the admitted text and
+CFI UTF-16 offsets contain no inserted separators or Unicode normalization.
+No export/persistence, pairing, narration,
 Speech, audio timeline, highlight or seek permission is produced. Historical
 copies/pixels are not recalled instantaneously after revocation.
 

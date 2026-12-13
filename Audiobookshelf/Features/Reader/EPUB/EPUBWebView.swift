@@ -44,12 +44,26 @@ final class EPUBReaderController {
         var waiter: CheckedContinuation<String, any Error>?
     }
 
+    private final class PreparationRequest {
+        let id = UUID().uuidString
+        var submitted = false
+    }
+
     private var inspection: Inspection?
     private var completedPreparationID: String?
+    #if DEBUG
+        /// Deterministic app-test seam at delivery, after slot release but before waiter resumption.
+        var preparationDidDeliver: (() -> Void)?
+    #endif
 
     func invalidatePreparedSection() {
         guard !isClosed, let requestID = inspection?.preparationID ?? completedPreparationID else { return }
-        completedPreparationID = nil
+        invalidatePreparation(requestID)
+    }
+
+    private func invalidatePreparation(_ requestID: String) {
+        if completedPreparationID == requestID { completedPreparationID = nil }
+        guard !isClosed else { return }
         webView.callAsyncJavaScript(
             "window.absReader.cancelPreparation(requestID)", arguments: ["requestID": requestID],
             in: nil, in: .page, completionHandler: nil)
@@ -126,7 +140,12 @@ final class EPUBReaderController {
 
     /// Consent is owned by EPUBReaderSession; this controller never accepts caller-asserted authority.
     func prepareSection(at cfi: String) async throws -> EPUBPreparedSection {
-        let requestID = UUID().uuidString
+        let request = PreparationRequest()
+        let requestID = request.id
+        var accepted = false
+        defer {
+            if request.submitted && !accepted { invalidatePreparation(requestID) }
+        }
         let raw = try await inspect(
             """
             const result = await window.absReader.prepareSection(target, requestID)
@@ -136,7 +155,7 @@ final class EPUBReaderController {
             }
             return JSON.stringify(result)
             """,
-            arguments: ["target": cfi, "requestID": requestID], preparationID: requestID)
+            arguments: ["target": cfi, "requestID": requestID], preparation: request)
         try Task.checkCancellation()
         guard !isClosed else { throw CommandError.closed }
         guard raw.utf8.count <= 256 * 1024 else { throw CommandError.invalidInspectionResult }
@@ -146,12 +165,12 @@ final class EPUBReaderController {
                 result.validatedText != nil
             else { throw CommandError.invalidInspectionResult }
         }
-        completedPreparationID = result.status == .prepared ? requestID : nil
+        accepted = result.status == .prepared
         return result
     }
 
     private func inspect(
-        _ script: String, arguments: [String: Any], preparationID: String? = nil
+        _ script: String, arguments: [String: Any], preparation: PreparationRequest? = nil
     ) async throws -> String {
         let id = UUID()
         return try await withTaskCancellationHandler {
@@ -168,13 +187,23 @@ final class EPUBReaderController {
                     continuation.resume(throwing: CommandError.inspectionInProgress)
                     return
                 }
-                inspection = Inspection(id: id, preparationID: preparationID, waiter: continuation)
+                inspection = Inspection(id: id, preparationID: preparation?.id, waiter: continuation)
+                preparation?.submitted = true
                 webView.callAsyncJavaScript(
                     script, arguments: arguments, in: nil, in: .page
                 ) { [weak self] result in
                     MainActor.assumeIsolated {
                         guard let self, let inspection = self.inspection, inspection.id == id else { return }
+                        // Own the exact delivered nonce BEFORE clearing the slot/resuming. A task
+                        // cancelled or failing decode in the delivery/resume gap can still retire it.
+                        if let requestID = inspection.preparationID { completedPreparationID = requestID }
                         self.inspection = nil
+                        #if DEBUG
+                            if inspection.preparationID != nil { preparationDidDeliver?() }
+                        #endif
+                        if inspection.waiter == nil, let requestID = inspection.preparationID {
+                            invalidatePreparation(requestID)
+                        }
                         inspection.waiter?.resume(
                             with: result.flatMap { value in
                                 guard let raw = value as? String else {
@@ -190,9 +219,7 @@ final class EPUBReaderController {
                 guard let self, inspection?.id == id, let waiter = inspection?.waiter else { return }
                 // Cancelling the waiter doesn't cancel work already submitted to WebKit.
                 if let preparationID = inspection?.preparationID {
-                    webView.callAsyncJavaScript(
-                        "window.absReader.cancelPreparation(requestID)", arguments: ["requestID": preparationID],
-                        in: nil, in: .page, completionHandler: nil)
+                    invalidatePreparation(preparationID)
                 }
                 inspection?.waiter = nil
                 waiter.resume(throwing: CancellationError())
@@ -209,6 +236,9 @@ final class EPUBReaderController {
         guard !isClosed else { return }
         isClosed = true
         completedPreparationID = nil
+        #if DEBUG
+            preparationDidDeliver = nil
+        #endif
         let stranded = pending.values
         pending = [:]
         for continuation in stranded { continuation.resume(throwing: CommandError.closed) }

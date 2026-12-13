@@ -169,14 +169,19 @@ contract. Its new API is not an approval mode of either diagnostic. Ordinary
 unarmed opens retain only bounded existing-payload/object provenance at the actual
 load boundary; they do not run preparation parsing, traversal, snapshots, CFIs or
 serialization. Armed diagnostic opens continue their existing observation path
-and are not preparation-capable. Reference retention is one payload per open,
-at most 65,536 UTF-16 units, cleared on invalid writer/replacement/destroy/close.
+and are not preparation-capable. Reference retention is at most three per-view
+entries, each AND in aggregate at most 65,536 UTF-16 units, with per-view cleanup
+on invalid writer/replacement/destroy and all-entry cleanup on close. No rejected
+view/string graveyard exists: existing wrappers hold scalar limit flags only.
+A capped load returns `limitExceeded` until an ordinary reload can admit it;
+neighbour load/trim preserves other entries. At most three manager entries are
+examined; destroyed placeholders do not count as attached documents.
 
 On explicit explained consent, preparation validates that exact current view,
 iframe, contentDocument and supported source/render path, using the rejection
 helpers only as necessary checks. It accepts only horizontal reflowable LTR
 paginated simple prose; authored CSS/resources, shadow/custom/built-in controls,
-multiple views and unknown layouts are unsupported. Body text is limited to
+multiple attached frames and unknown layouts are unsupported. Body text is limited to
 128 nonempty nodes/16,384 UTF-16 units, with depth/CFI projections before CFI
 construction and a 256 KiB worst-case serialized-result bound. Original node text
 and offsets must round-trip exactly through real epub.js CFIs. No normalization,
@@ -208,3 +213,15 @@ which mutate CSSOM, visibility properties, frame/document or view methods are
 explicit privileged branch controls, not EPUB attacks or proof against native
 compromise. No passing gate is asserted by this documentation: exact-head runtime,
 full local and hosted macOS validation/review remain required.
+
+Progress-only native postCurrentLocation after uncached locations generation is
+not a renderer relocation: same captured start CFI preserves preparation/preview
+while updating the model percentage without an opening edit. Real JS rendition
+relocation/resize and changed native start CFI still invalidate derived work;
+in-flight navigation/settings show typed cancellation rather than silent hiding.
+Delivered nonce ownership precedes native slot release; cancellation or decode
+failure retires exactly that nonce, never a newer one. A DEBUG-only delivery seam
+exercises that gap using the real extractor and observer-disconnect controls.
+Paragraph IDs affect preview layout only; joining groups exactly reproduces the
+admitted UTF-16 snapshot and inserts no unmapped characters into CFI coordinates.
+These additional regressions remain uncompiled/unexecuted under the resource hold.

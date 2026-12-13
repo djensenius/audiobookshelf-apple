@@ -261,7 +261,12 @@ public final class ReaderContainerModel {
     /// turn.
     public func record(_ location: EbookLocation, progress: Double?) {
         guard location.isValid(for: kind) else { return }
-        if !turned, location == resumePoint.location || location == openedAt { return }
+        if !turned, location == resumePoint.location || location == openedAt {
+            // Location generation can refine the opening page's percentage without a turn/edit.
+            self.location = location
+            self.progress = EbookResumePoint.normalized(progress)
+            return
+        }
         turned = true
         self.location = location
         self.progress = EbookResumePoint.normalized(progress)

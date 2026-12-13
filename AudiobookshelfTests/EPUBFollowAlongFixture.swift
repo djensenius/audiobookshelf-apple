@@ -35,6 +35,7 @@ final class EPUBFollowAlongFixture {
     private var ready = false
     private(set) var currentCFI: String?
     private(set) var relocationCount = 0
+    private(set) var locationsReadyCount = 0
     private var closed = false
     private var instrumentationInstalled = false
     private var timeObserver: Any?
@@ -109,6 +110,7 @@ final class EPUBFollowAlongFixture {
             previousEvent(data)
             let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             if event?["type"] as? String == "ready" { self?.ready = true }
+            if event?["type"] as? String == "locationsReady" { self?.locationsReadyCount += 1 }
             if event?["type"] as? String == "relocated" {
                 self?.currentCFI = event?["startCfi"] as? String
                 self?.relocationCount += 1

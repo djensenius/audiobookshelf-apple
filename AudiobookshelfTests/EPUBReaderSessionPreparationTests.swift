@@ -26,7 +26,10 @@ struct EPUBReaderSessionPreparationTests {
         let fixture: EPUBFollowAlongFixture
         let payload: ReaderSettingsPayload
 
-        init(proof: Bool = true, unsupported: Bool = false) async throws {
+        init(
+            proof: Bool = true, unsupported: Bool = false, cachedLocations: Bool = true,
+            beforeOpen: String? = nil
+        ) async throws {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let fence = ActivationFence()
             fence.setReaderIdentity(UUID())
@@ -49,8 +52,17 @@ struct EPUBReaderSessionPreparationTests {
             let key = EPUBLocationsKey(
                 connectionID: request.connectionID, itemID: request.itemID,
                 ebookFileIno: "\u{0}\(request.version)")
-            await ReaderCaches.locations.store("[\"epubcfi(/6/2!/4/2/1:0)\"]", for: key)
+            if cachedLocations { await ReaderCaches.locations.store("[\"epubcfi(/6/2!/4/2/1:0)\"]", for: key) }
             let session = EPUBReaderSession(model: model, fileURL: url, payload: payload)
+            let receive = session.controller.onEvent
+            var ready: Data?
+            if beforeOpen != nil {
+                session.controller.onEvent = { data in
+                    let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    if event?["type"] as? String == "ready" { ready = data }
+                    else { receive(data) }
+                }
+            }
             let fixture = try EPUBFollowAlongFixture(readerController: session.controller)
             self.root = root
             self.fence = fence
@@ -60,8 +72,14 @@ struct EPUBReaderSessionPreparationTests {
             self.fixture = fixture
             self.payload = payload
             do {
+                if let beforeOpen {
+                    try await fixture.wait("reader bootstrap before actual session open") { ready != nil }
+                    _ = try await fixture.js(beforeOpen)
+                    receive(try #require(ready))
+                }
                 try await fixture.wait("actual session open") { session.isReadyForPreparation && model.location != nil }
-                _ = try await fixture.js("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return {}")
+                _ = try await fixture.js(
+                    "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return {}")
             } catch {
                 close()
                 throw error
@@ -180,7 +198,63 @@ struct EPUBReaderSessionPreparationTests {
         #expect(!h.session.isPreparing)
         #expect(h.session.preparedSectionText == nil)
         #expect(h.session.preparationStatus == .cancelled)
-        if control == "close" { #expect(h.session.isClosed) }
-        else { _ = try await h.fixture.js("window.finishPreparation(); return {}") }
+        if control == "close" {
+            #expect(h.session.isClosed)
+            #expect(!h.session.isPreparationPresented)
+        } else {
+            #expect(h.session.isPreparationPresented)
+            _ = try await h.fixture.js("window.finishPreparation(); return {}")
+        }
     }
+
+    @Test(arguments: [false, true])
+    func uncachedLocationsReadyRefinesProgressWithoutCancellingSameCFI(inFlight: Bool) async throws {
+        // Hold only the real locations job's start, not rAF or extraction. Release executes the
+        // actual generateLocations -> locationsReady -> postCurrentLocation production path.
+        let h = try await Harness(cachedLocations: false, beforeOpen: """
+            const render = window.ePub.Book.prototype.renderTo
+            window.ePub.Book.prototype.renderTo = function (...args) {
+              const generate = this.locations.generate, locations = this.locations
+              locations.generate = (...input) => new Promise((resolve, reject) => {
+                window.finishLocations = () => generate.apply(locations, input).then(resolve, reject)
+              })
+              return render.apply(this, args)
+            }
+            return {}
+            """)
+        defer { h.close() }
+        let cfi = h.model.location
+        #expect(h.fixture.locationsReadyCount == 0)
+        #expect(h.model.progress == 0)
+        if inFlight { try await h.hold() }
+        else { h.session.prepareSection(); try await h.finish() }
+        _ = try await h.fixture.js("window.finishLocations(); return {}")
+        try await h.fixture.wait("real locations ready and refined percentage") {
+            h.fixture.locationsReadyCount == 1 && (h.model.progress ?? 0) > 0
+        }
+        #expect(h.model.location == cfi)
+        if inFlight {
+            #expect(h.session.isPreparing)
+            let receipt = try await h.fixture.js("""
+                const r = window.heldPreparation
+                return { current: window.absReader.preparationCurrent(r.requestID, r.rendererEpoch, r.openGeneration) }
+                """)
+            #expect(receipt["current"] as? Bool == true)
+            _ = try await h.fixture.js("window.finishPreparation(); return {}")
+            try await h.finish()
+        }
+        #expect(h.session.preparationStatus == .prepared)
+        #expect(h.session.isPreparationPresented)
+        #expect(h.session.preparedSectionText != nil)
+        #expect(h.session.preparedSectionParagraphs.count == 50)
+        #expect(h.session.preparedSectionParagraphs.joined().utf16.elementsEqual(
+            try #require(h.session.preparedSectionText).utf16))
+        let progress = h.model.progress ?? 0
+        try await h.session.controller.send(EPUBBridgeCommand.next.jsonData())
+        try await h.fixture.wait("real page turn still updates ordinary progress") { h.model.location != cfi }
+        #expect((h.model.progress ?? 0) > progress)
+        #expect(h.session.preparedSectionText == nil)
+        #expect(!h.session.isPreparationPresented)
+    }
+
 }

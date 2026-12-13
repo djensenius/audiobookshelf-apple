@@ -332,6 +332,8 @@ private func comicData(pages: Int) throws -> Data {
         let pageStart = EbookLocation.cfi("epubcfi(/6/4!/4/2/1:0)")
         model.recordOpening(pageStart, progress: 0.1)
         model.record(pageStart, progress: 0.1)
+        model.record(pageStart, progress: 0.35)
+        #expect(model.progress == 0.35)
         await model.flush()
         #expect(model.location == pageStart)
         #expect(try await harness.row()?.ebookDirty != true)
