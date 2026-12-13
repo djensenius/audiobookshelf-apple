@@ -2,6 +2,7 @@ import ABSAPI
 import ABSCore
 import ABSData
 import Foundation
+import Synchronization
 
 /// Why a part failed. Stable, unlike the English message.
 public enum DownloadFailureCode: String, Sendable, Equatable {
@@ -2096,6 +2097,24 @@ public actor DownloadEngine {
         var staged: URL?
         var attemptID: UUID?
         var transferFailures: Int?
+        let publication = CompletionPublication()
+    }
+
+    /// Evidence belongs only to this in-memory completion, not a path or part. The store's
+    /// @Sendable closure may run outside the engine actor; serialize publication and recording
+    /// its success together, including when a failed save is retried reentrantly. No await or
+    /// callback runs under this completion-private mutex. Store attempt checks still run before
+    /// entering it; this evidence never authorizes a deleted or superseded attempt.
+    private final class CompletionPublication: Sendable {
+        private let published = Mutex(false)
+
+        func publish(_ staged: URL, destination: URL?, cover: DownloadedCoverPublisher.Destination?) throws {
+            try published.withLock { published in
+                guard !published else { return }
+                try DownloadEngine.publish(staged, destination: destination, cover: cover)
+                published = true
+            }
+        }
     }
 
     /// A staged file couldn't be published; the part is retried, or fails for good when the
@@ -2122,7 +2141,8 @@ public actor DownloadEngine {
 
     /// Publishes a staged file to the part's destination: a cover through
     /// ``DownloadedCoverPublisher``, then its staged copy goes; any other file is moved. A
-    /// staged file that is gone was published by an earlier try whose save failed: the move
+    /// missing staged file is an actual publication error, not proof of an earlier move.
+    /// `CompletionPublication` remembers successful publication across a failed save: the move
     /// isn't rolled back with the store. Activation finds a file moved before a crash
     /// (``movedFileSize(_:_:)``); a part of unknown size (which includes covers, planned
     /// without a size), or one whose file's size differs from the planned size because the
@@ -2135,7 +2155,6 @@ public actor DownloadEngine {
     private static func publish(_ staged: URL, destination: URL?, cover: DownloadedCoverPublisher.Destination?)
         throws
     {
-        guard FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)) else { return }
         do {
             if let cover {
                 try DownloadedCoverPublisher().publish(at: staged, to: cover)
@@ -2167,10 +2186,11 @@ public actor DownloadEngine {
             if let attemptID = completion.attemptID {
                 // The size the server declared, if it changed, is saved in the attempt's write.
                 let (staged, destination, cover) = (completion.staged, context.destination, context.cover)
+                let publication = completion.publication
                 completed = try await store.completePart(
                     partID: partID, attemptID: attemptID, finalBytes: bytes, now: date
                 ) {
-                    if let staged { try Self.publish(staged, destination: destination, cover: cover) }
+                    if let staged { try publication.publish(staged, destination: destination, cover: cover) }
                 }
             } else {
                 if context.expectedBytes > 0, bytes != context.expectedBytes {
