@@ -54,6 +54,7 @@ struct QuarantinedSyncSection: View {
 
     /// The wide form ("1 hour, 2 minutes"), which a screen reader also speaks as it is.
     private func message(seconds: TimeInterval) -> String {
-        L10n.string("MessageListeningTimeNotSynced", DurationStyle.elapsed().accessibilityString(seconds, locale: locale))
+        L10n.string(
+            "MessageListeningTimeNotSynced", DurationStyle.elapsed().accessibilityString(seconds, locale: locale))
     }
 }

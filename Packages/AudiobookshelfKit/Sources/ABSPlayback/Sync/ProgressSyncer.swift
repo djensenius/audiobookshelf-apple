@@ -1076,7 +1076,8 @@ public final class ProgressSyncer {
                 try await store.deleteSessionClose(
                     serverConnectionID: service.serverConnectionID, sessionID: session.sessionID)
             } catch {
-                logger.error("Deleting a quarantined session's snapshot failed: \(Self.caseName(error), privacy: .public)")
+                logger.error(
+                    "Deleting a quarantined session's snapshot failed: \(Self.caseName(error), privacy: .public)")
                 drainOutcome.failed = true
                 return
             }
