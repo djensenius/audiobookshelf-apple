@@ -77,12 +77,13 @@ private let logger = Logger(subsystem: "org.davidjensenius.Audiobookshelf", cate
 ///     covers is untried, so an early stop (a failed PATCH, a held close, a retry delay) re-arms
 ///     only what it never reached, and a lookup that keeps failing before the close step does not
 ///     keep re-releasing the live session.
-///   - *Stored until acknowledged.* A session that was quarantined keeps its unsent time stored
-///     after a release, until a `/sync` is acknowledged: the stored copy is deleted when the report
-///     is about to go out, and written again after a failure that didn't reach the server (offline,
-///     408, 429). After an ambiguous failure only the remainder is stored, never the report that
-///     may have applied, so a relaunch can't send it twice. If the server applies a report and the
-///     device dies before its answer, the time is lost, never counted twice.
+///   - *Stored safe remainder.* A session that was quarantined keeps its safe unsent time stored
+///     after a release: the stored copy is deleted when the report is about to go out, and written
+///     again after a failure that didn't reach the server (offline, 408, 429). After an ambiguous
+///     failure only the remainder is stored, never the report that may have applied, so a relaunch
+///     can't send it twice. If no safe remainder remains, snapshotting ends; later reconciled or
+///     added time uses ordinary in-memory reporting until another 403. If the server applies a
+///     report and the device dies before its answer, the time is lost, never counted twice.
 ///   - *What it doesn't promise.* The quarantine mark is memory-only: a new scope's first drain
 ///     releases, so a relaunch retries every stored close. Released closes follow the ordinary
 ///     404 and 72-hour reconciliation (their time may be carried to the media's next session or
@@ -184,9 +185,9 @@ public final class ProgressSyncer {
         /// A snapshot row of this quarantined session may be stored (#724): the close or the
         /// release must delete it, or a relaunch would send its time twice.
         var hasSnapshotRow = false
-        /// Unsent time of this session must stay stored until a `/sync` is acknowledged (#724): set by
-        /// the first 403 and kept after a release, until the report that carries it succeeds, so a
-        /// release that fails without reaching the server doesn't leave the time memory-only.
+        /// Safe unsent time of this session needs a stored snapshot (#724): set by the first 403
+        /// and kept after a release while an undelivered remainder exists. Ends on acknowledgement
+        /// or when all remaining time has an ambiguous outcome and cannot safely be resent.
         var needsSnapshot = false
     }
 
@@ -286,8 +287,6 @@ public final class ProgressSyncer {
     /// The request the drain running now serves; `nil` for an automatic drain.
     private(set) var drainReleaseRequest: Int?
     var drainReleasesQuarantine: Bool { drainReleaseRequest != nil }
-    /// Why the account ended, once its transport was quiesced by an end that sends no `/close`.
-    private(set) var accountEndReason: PlaybackStopReason?
     /// Whether a release is owed (tests).
     var isReleaseOwed: Bool { releaseRequests > releaseServed }
 
@@ -364,7 +363,7 @@ public final class ProgressSyncer {
     /// Permanently prevents queued/new sync and PATCH calls and cancels issued calls best-effort.
     /// Does not detach the final-position reporter or cancel any local write; never calls `flush`.
     public func quiesceTransport() {
-        if let reason = source?.accountEndReason { accountEndReason = reason }
+        if let reason = source?.accountEndReason { closeQueue.accountEndReason = reason }
         isTransportQuiesced = true
         pathTask?.cancel()
         pathTask = nil

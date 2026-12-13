@@ -35,6 +35,9 @@ final class CloseRetryQueue {
     /// those begun since. Drains run one at a time, so one pass owns it; `nil` outside a pass.
     fileprivate(set) var passCaptures: Set<String>?
     fileprivate var captures: [UUID: Task<Void, Never>] = [:]
+    /// Retained captures outlive their syncer. Keep the final account-end reason here so
+    /// sign-out/expiry retention does not depend on that syncer still existing at settlement.
+    var accountEndReason: PlaybackStopReason?
     /// Test seam: hears each admission verdict, in order. Nothing keeps them otherwise.
     var verdictGiven: (@MainActor (_ sessionID: String, _ verdict: DeferredReportAdmission) -> Void)?
     /// Captured closes kept to retry that the store couldn't save, their first save included:
@@ -198,7 +201,7 @@ extension ProgressSyncer {
             let now = clock.now()
             let settlement: CloseSettlement
             // Read when the close settles: a sign-out can cancel a close that is out (#724).
-            let endReason = self?.accountEndReason
+            let endReason = queue.accountEndReason
             let keepsSuppressed = quarantine.keepsTime && (endReason == .signOut || endReason == .expired)
             if case .success(false) = result, keepsSuppressed {
                 // The account ended by sign-out or expiry, which sends nothing: the quarantined

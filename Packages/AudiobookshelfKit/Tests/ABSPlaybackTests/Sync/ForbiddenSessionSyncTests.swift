@@ -447,4 +447,41 @@ struct ForbiddenSessionSyncTests {
         #expect(next.s.service.closes.map(\.id) == ["session-1"])
         #expect(try await f.listened("session-1") == 30)
     }
+
+    /// Retirement may release the syncer before a retained close settles. Its queue must
+    /// remember why transport ended so a sign-out or expiry still keeps quarantined time.
+    @Test(arguments: [PlaybackStopReason.signOut, .expired, .accountRemoved])
+    func aQuarantinedCloseKeepsItsEndReasonAfterTheSyncerIsReleased(reason: PlaybackStopReason) async throws {
+        var fixture: CloseRetryFixture? = try CloseRetryFixture()
+        let coordinator = try #require(fixture?.s.coordinator)
+        let store = try #require(fixture?.s.store)
+        let connectionID = try #require(fixture?.s.h.connectionID)
+        let queue = try #require(fixture?.s.syncer.closeQueue)
+        weak var releasedSyncer = fixture?.s.syncer
+        fixture?.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await coordinator.play(itemID: "a")
+        await fixture?.s.play(for: 30)
+        let settled = Gate()
+        let release = Gate()
+        defer { release.open() }
+        queue.reached = { step in
+            if step == .transportSettled {
+                settled.open()
+                await release.wait()
+            }
+        }
+
+        coordinator.stop(reason: reason)
+        await settled.wait()
+        await coordinator.waitForPendingCloses()
+        fixture?.s.syncer.detach()
+        fixture = nil
+        #expect(releasedSyncer == nil)
+        release.open()
+        await queue.waitForCaptures()
+        queue.reached = nil
+
+        let closes = try await store.sessionCloses(for: connectionID)
+        #expect(closes.map(\.timeListened) == (reason == .accountRemoved ? [] : [30]))
+    }
 }
