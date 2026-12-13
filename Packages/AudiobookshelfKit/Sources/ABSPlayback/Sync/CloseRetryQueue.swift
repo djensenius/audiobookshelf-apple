@@ -201,7 +201,7 @@ extension ProgressSyncer {
             if (try? await handoff.position.wait()) != nil, let token {
                 editedAt = await store.committedPlaybackEdit(token, for: closing.key)
             }
-            let close = PendingSessionCloseDTO(
+            var close = PendingSessionCloseDTO(
                 key: closing.key, sessionID: closing.sessionID, currentTime: report.currentTime,
                 timeListened: report.timeListened, duration: report.duration, positionEditedAt: editedAt,
                 capturedAt: clock.now(), ackedTotal: ackedTotal, inFlightTotal: inFlightTotal)
@@ -233,8 +233,10 @@ extension ProgressSyncer {
             let endReason = queue.accountEndReason
             let keepsSuppressed = quarantine.keepsTime && (endReason == .signOut || endReason == .expired)
             if case .success(false) = result, keepsSuppressed {
-                // The account ended by sign-out or expiry, which sends nothing: the quarantined
-                // time is stored for the next sign-in (#724) instead of dropped.
+                // A cancelled issued request may still run remotely. Preserve the ambiguity
+                // delay even when suppression cannot tell whether anything was sent (#724).
+                close.lastAttemptAt = now
+                // Store the quarantined time for the next sign-in instead of dropping it.
                 do {
                     try await store.saveSessionClose(close)
                     stored = true

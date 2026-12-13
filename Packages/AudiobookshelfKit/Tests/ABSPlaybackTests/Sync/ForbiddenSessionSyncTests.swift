@@ -449,6 +449,47 @@ struct ForbiddenSessionSyncTests {
         #expect(try await f.listened("session-1") == 30)
     }
 
+    /// A suppressed/cancelled close may still execute remotely. Re-entry must retain the
+    /// ordinary ambiguity delay rather than replacing the stored attempt timestamp with nil.
+    @Test(arguments: [PlaybackStopReason.signOut, .expired], [false, true])
+    func rapidReentryWaitsBeforeRetryingASuppressedQuarantinedClose(
+        reason: PlaybackStopReason, alreadyIssued: Bool
+    ) async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 35)
+        let original = CloseRetryFixture.Request()
+        defer { original.release() }
+        if alreadyIssued {
+            await f.model.enqueue(original, for: .close)
+            f.s.coordinator.stop()
+            await original.arrived.wait()
+        }
+        f.s.coordinator.stop(reason: reason)
+        await f.s.syncer.closeQueue.waitForCaptures()
+        let retained = try #require(try await f.queued().first)
+        #expect(retained.timeListened == 35)
+        #expect(retained.lastAttemptAt == f.s.h.clock.now)
+        f.s.syncer.detach()
+
+        let next = try CloseRetryFixture(progressStore: f.s.store, connectionID: f.s.h.connectionID, model: f.model)
+        next.s.h.clock.advance(by: f.s.h.clock.now.timeIntervalSince(next.s.h.clock.now))
+        await next.s.syncer.drainPendingProgress(releasingQuarantine: true)
+        #expect(next.s.service.closes.isEmpty)
+        #expect(try await f.queued().map(\.timeListened) == [35])
+
+        // Let the original operation finish, then allow one resend only after the delay.
+        // The model is atomic; this checks the client's barrier, not server race ordering.
+        original.release()
+        if alreadyIssued { await original.completed.wait() }
+        next.s.h.clock.advance(by: next.s.syncer.reconcileDelay)
+        await next.s.syncer.drainPendingProgress(releasingQuarantine: true)
+        #expect(next.s.service.closes.map(\.id) == ["session-1"])
+        #expect(try await f.queued().isEmpty)
+        #expect(try await f.listened("session-1") == 35)
+    }
+
     /// Retirement may release the syncer before a retained close settles. Its queue must
     /// remember why transport ended so a sign-out or expiry still keeps quarantined time.
     @Test(arguments: [PlaybackStopReason.signOut, .expired, .accountRemoved])
