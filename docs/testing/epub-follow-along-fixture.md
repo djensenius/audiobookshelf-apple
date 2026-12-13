@@ -1,8 +1,10 @@
 # Generated EPUB follow-along control (#890)
 
-**Status: NOT BUILT / NOT RUN.** This is draft test source, not demonstrated
-feasibility. See [current results and unexecuted gates](epub-follow-along-results.md).
-There are no local result bundles or runtime passes for this lane yet.
+**Status: focused iOS generated control passed 5/5 on 2026-12-13.**
+The real reader/epub.js + raw-AVPlayer journey executed without a scheduler shim.
+See [failing-first/passing results and remaining gates](epub-follow-along-results.md).
+This is fixture feasibility, not production-library support or publication approval;
+macOS compilation/hosted execution and full repository gates remain outstanding.
 
 On 2026-12-13 the owner promoted EPUB/audiobook follow-along ahead of the
 remaining account-correctness backlog, superseding EPUB-last ordering. See the
@@ -13,7 +15,7 @@ or validation gate was waived. Pairing still requires user confirmation.
 Processing the currently loaded section despite native occlusion is allowed;
 document-hidden, non-rendered and unsafe content remains excluded.
 
-## Draft scope
+## Scope
 
 `AudiobookshelfTests/EPUBFollowAlongTests.swift` consumes
 `EPUBFollowAlongFixture.swift`, the actual bundled `reader.html`, `reader.js`,
@@ -31,22 +33,24 @@ offset**. No app-engine loading, track switching or arrangement mapping is
 exercised. A synthetic transcript is not Speech output, narration identity or
 same-edition evidence. No network, user media, model, dependency or target is
 needed. The fixture's cleanup removes its WAV; no persistent pairing/transcript
-storage is added. None of these runtime paths has executed yet.
+storage is added. The focused iOS run exercised these paths; this does not
+establish app-engine or physical-device behavior.
 
-The draft cross-platform harness owns an iOS `UIWindow` in a foreground-active
+The cross-platform source owns an iOS `UIWindow` in a foreground-active
 scene or a visible macOS `NSWindow` in an already-active host application. It
 changes no global activation policy, security setting or unrelated window.
 It checks native foreground state and visible parent/iframe documents, the
 browser function's native-code signature and unchanged `requestAnimationFrame`,
 and requires two original browser frames. There is **no timer shim**. The
 signature check is a fixture assertion, not defense against arbitrary privileged
-function spoofing. WebKit normal-rendering support remains unproven on both paths.
+function spoofing. The iOS run delivered original frames and passed these checks;
+macOS compilation and hosted normal-rendering support remain unproven.
 A hidden/inactive host fails rather than substituting scheduling or pretending
 that rectangles alone prove visibility.
 
-## Proposed live and reverse journey
+## Exercised iOS live and reverse journey
 
-The first test is intended to exercise actual raw-AVPlayer paused seeks at
+The passing first test exercises actual raw-AVPlayer paused seeks at
 0.25/2.25/0.5 seconds and bounded text/CFI round trips, followed by independently
 constructed paragraph-two text-node Selection endpoints and an audio seek to
 2.0 seconds. It does not feed an anchor's stored CFI back as its reverse control.
@@ -62,7 +66,10 @@ installs a real `AVPlayer.addPeriodicTimeObserver`, looks up the observed item
 time in `TimedTranscript`, and updates the actual attached epub.js highlight
 while playback continues. The test requires both cues' highlighted text during
 playback, a changed CFI and attached SVG rectangles before pausing/closing.
-It remains **NOT RUN**, so this is an intended assertion, not playback proof.
+The focused iOS run passed this live transition, bounded update-state and
+close-during-playback control. Intermediate raw CFI strings/timestamps were not
+printed; the evidence is the source assertions plus the retained passing result,
+not invented trace samples or a physical-device claim.
 
 The observer uses the main queue, one drain task/in-flight WebKit update and
 one coalesced latest time, not an accumulating task/tick queue. Closing removes
@@ -115,10 +122,10 @@ checks, not generic account authority or durable source-byte identity.
 
 ## Parent validation route
 
-The tests/helper are now compiled for **both macOS and iOS**, so normal hosted
-macOS `test:app` includes the suite rather than silently excluding an iOS-only
-file. This creates a coverage path; it does **not** establish successful hosted
-foreground rendering. Local macOS app-hosted execution remains blocked by #801:
+The tests/helper are included in source for **both macOS and iOS**, so normal
+hosted macOS `test:app` can compile/run the suite rather than silently exclude
+an iOS-only file. Only iOS has been compiled/executed so far. This creates a
+macOS coverage path; it does **not** establish successful hosted rendering. Local macOS app-hosted execution remains blocked by #801:
 do not retry it or change global activation/security to manufacture evidence.
 
 After an authorized truly available slot and disk preflight, a focused **HOSTED
@@ -137,14 +144,16 @@ This is a parent/hosted gate recipe, **not a command executed by this lane**.
 The required full hosted `test:app` gate still applies. If the hosted host cannot
 supply normal foreground rendering, preserve the exact failed stage and request
 a focused iOS gate decision; do not fall back to timers/offscreen probes or a
-new large CI runner. The parent approved this future assessment path, not an
-execution slot: a failed required macOS check stays failed until an evidence-backed
-harness fix or explicitly scoped gate change is reviewed; iOS is not a substitute
-macOS pass. An authorized iOS run uses the same existing `test:ui`
+new large CI runner. Parent separately authorized the recorded local iOS gate
+after resource recovery, plus one rerun for a concrete collection-API bug; this
+was not a macOS substitute. A failed required macOS check stays failed until
+an evidence-backed harness fix or explicitly scoped gate change is reviewed.
+An authorized iOS run uses the same existing `test:ui`
 selector forwarding with `ABS_UI_PLATFORM=ios IOS_SIMULATOR_ID=<owned-udid>`.
 Use only an exclusively owned simulator, record its name/UDID and clean up only
 that device. Recheck >=25 GiB before app builds/device creation; stop below20 GiB.
-No Apple command or device work is authorized during the current resource hold.
+The recorded two devices were verified deleted after their runs. Further Apple
+slots or device work require parent coordination; no old device may be borrowed.
 
 ## Remaining production gates
 
@@ -162,5 +171,6 @@ user-confirmed pairing (#809), real narration/transcription alignment quality
 and confidence evaluation (#803), multi-track/offset/rate/interruptions,
 privacy/storage/removal policy, offline/reopened anchors and physical-device/
 accessibility validation. This fixture proves no rights/permission to process
-user media. Formatting, lint/package/tools/project gates, exact-head hosted
-execution and independent review remain outstanding.
+user media. Changed-file Swift formatting/lint and the focused iOS gate passed;
+full lint/package/tools/project gates, macOS compilation/hosted execution and
+independent exact-head review remain outstanding.

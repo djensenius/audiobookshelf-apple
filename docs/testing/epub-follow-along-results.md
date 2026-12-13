@@ -1,63 +1,124 @@
 # #890 generated-fixture evidence checkpoint
 
-**2026-12-13 — NOT BUILT / NOT RUN. FROZEN FOR PARENT GATE.**
+**2026-12-13 — focused iOS control PASSED 5/5; remaining gates required.**
 
-The [draft control](epub-follow-along-fixture.md) has no executed end-to-end
-feasibility result. Its tests are source, not passing evidence. No local
-result bundles exist yet. The original source base is
-`1d62f6273746ccb85cf2c64778e2624b7da08ee0`; any local draft checkpoint must
-remain labelled uncompiled/unexecuted until actual gate evidence is recorded.
+The [generated control](epub-follow-along-fixture.md) now has an executed
+reader/epub.js + raw-AVPlayer journey without a timer shim. This demonstrates
+only the original, plain-XHTML synthetic fixture—not production extraction,
+real narration alignment, AudioEngine support, macOS behavior or release readiness.
 
-## What happened
+## Source and bounded gate
 
-- The initial 120-second shared-lock admission expired before formatting/building.
-- A parent-approved coordinated 600-second admission also expired, exit75,
-  `lockf: ... xbuild-david.lock: already locked`.
-- Logs are preserved locally under `.build/epub890-evidence/` as
-  `build-admission-first.log` and `coordinated-first.log`. They are resource
-  admission failures, **not failed tests or proof of feature infeasibility**.
-- Neither runner entered. No Swift format/compiler/build/test command executed,
-  no EPUB/WAV runtime fixture was generated and no simulator was created.
-  There is no device UDID, playback evidence, foreground CFI result or xcresult.
-- Parent imposed a resource hold: no Apple build/test/format/device retries by
-  this lane. The static correction pass did not request another slot.
+Original base: `1d62f6273746ccb85cf2c64778e2624b7da08ee0`.
+The static draft `d466d8fdc60cbd0e1971f01509297bbd60c3232d` had never run.
+Parent lifted the resource hold after coordinated cleanup restored headroom and
+authorized one first gate, then one concrete harness-API correction/rerun.
+Passing Swift files are identified by `built-source-hashes.json` in the second
+run directory; the implementation handoff records the resulting local commit.
 
-## Static correction scope (not runtime passes)
+Both gates used Xcode.app, the same canonical `xbuild-${USER}.lock`, two build
+jobs, changed-file Swift formatting/strict lint, `build-for-testing` and selected
+`test-without-building`. Build and test children had bounded timeouts. Both
+checked >=25GiB after lock acquisition and before device creation. No local
+macOS test:app attempt, script-policy/global setting change or new runtime was used.
 
-The follow-up corrects start endpoint bias, reverse selection matching using
-UTF-16 offsets rather than CFI spelling, native pre-serialization input limits,
-bounded live-DOM snapshots, exact sandbox matching, native browser-rAF/visible
-checks and exact UTF-16 assertions. It adds observer-driven highlighting while
-raw AVPlayer is playing, bounded one-in-flight/coalesced state and close/stale
-invalidation assertions. It also makes the helper/tests cross-platform with
-owned UIWindow/NSWindow hosts so normal hosted macOS app tests include them.
-These changes have **not been compiled or executed on either platform**.
+## Failing-first evidence
 
-Permitted Node syntax, shell syntax, whitespace/source checks are reported in
-the implementation handoff. They cannot establish DOM, CFI, foreground layout,
-WebKit lifecycle, real audio-player behavior or Swift type correctness. No
-fake/shim DOM or scheduler result counts as runtime evidence.
+Early 120/600-second resource admissions are retained at
+`.build/epub890-evidence/build-admission-first.log` and `coordinated-first.log`;
+they never entered the runner and are not test failures.
 
-## Required next evidence
+The first **actual** run is retained under:
 
-1. Parent review of the final static diff and exact draft source SHA.
-2. A truly available serialized Apple slot and >=25 GiB free before app/device
-   work; formatting and build with concurrency2. No lock preemption/cache purge.
-3. Focused hosted macOS tests using original browser rAF, then the normal
-   required hosted app gate. Local macOS host #801 is not to be retried unchanged.
-   Foreground NSWindow/host behavior is explicitly unproven; if it fails,
-   preserve ONE precise lifecycle/visibility/rAF stage failure and assess host
-   versus harness, not feature infeasibility. Parent approved seeking a separately
-   authorized focused owned-iOS app-test alternative, not executing it now. A
-   failed required macOS check remains failed until a reviewed evidence-backed
-   fix or explicitly scoped gate change; an iOS pass cannot replace it.
-4. Actual returned exact UTF-16 text, CFI endpoint/boundary, player seek and
-   observer-driven highlight results, including rejection/close controls.
-5. Unique logs/xcresult and owned-device cleanup record if iOS is authorized.
-6. Applicable package/tools/lint/project gates and independent exact-head review.
+`.build/epub890-evidence/gate-61c2505b-20261213/`
 
-No scripts, unsafe-eval, vendor changes, production extraction or user media are
-introduced. Raw AVPlayer is not the app's AudioEngine; one track with no start
-offset does not validate multi-track arrangements or source/account identity.
-The [release priority update](../release-checklist.md#scope-and-decisions)
-promotes EPUB work but waives none of these gates or #803/#818's production work.
+- Changed-file format/strict lint and iOS build-for-testing: exit0.
+- Five tests executed: **0 passed / 5 failed**, xcodebuild exit65.
+- All failed at capture with `TypeError: undefined is not an object
+  (evaluating 'view.iframe')` after native-rAF/foreground setup.
+- The concrete bug was using `rendition.views()[0]`: vendored epub.js returns
+  a Views collection with a length, not a subscriptable array. The fix uses the
+  audited `manager.views._views` array consistently, checks Array/single-view,
+  displayed/current iframe/document identity and rejects unavailable state.
+- `foreground-first.log` and `foreground-first.xcresult` preserve the failure.
+  No timer shim, relaxed assertion or generic rendering-failure retry was used.
+- Xcode's post-test diagnostic collector separately reported an internal
+  unprefixed `xcrun simctl` error72. Direct prefixed commands worked; this warning
+  is not established as the cause of the JavaScript test failures.
+
+## Passing incremental run
+
+Retained under:
+
+`.build/epub890-evidence/gate-61c2505b-api-fix-20261213/`
+
+Changed-file format, strict lint, incremental build-for-testing, boot and
+selected test-without-building all exited0. The Swift Testing result reports
+**5 tests in1 suite passed in14.575seconds** (not the empty XCTest wrapper).
+
+| Test | Result / duration |
+| --- | --- |
+| `generatedCFIsFollowRawPlayerWhilePlayingAndIndependentSelectionSeeks` | passed,4.031s |
+| `mismatchedRepeatedReorderedAndNativeBoundedControlsDoNotGuess` | passed,2.616s |
+| `replacementAndActiveFrameNavigationInvalidateIdenticalText` | passed,3.986s |
+| `oversizedStaleDOMRejectsBeforeSnapshotSerialization` | passed,1.958s |
+| `sandboxMustHaveExactlyTheProductionToken` | passed,1.976s |
+
+Evidence includes `foreground-first.log`, `foreground-first.xcresult`, build and
+format logs, individual exit-status files, exact runner scripts, source hashes,
+ownership/cleanup records and disk preflights. No completed log was overwritten.
+
+The passing assertions exercise original native browser rAF, visible parent and
+iframe, exact script-disabled sandbox, exact UTF-16 text and CFI text-node
+round trips. The two returned section ranges match `[0,27)` and `[27,75)`.
+The text includes `The lantern 😀 meets cafe\u0301.` (decomposed accent) and
+`Beyond the bridge, stars return. A bell. A bell.`. Actual paused-player time
+was within20ms of0.25/2.25/0.5seconds and the independently constructed
+paragraph-two selection mapped to an audio seek within20ms of2seconds.
+
+A real periodic AVPlayer observer updated attached epub.js highlight marks
+while `player.rate > 0`, first before2seconds and then at/after2seconds. The
+passing control requires at least2 updates, maximum1 in flight, at most1 pending
+time and no late result publication/observer/pending/in-flight update after close.
+Mismatch, repeated passage, reordering, native count/UTF-16 limits, body/oversized
+DOM mutations, same-text replacement, frame navigation and extra sandbox tokens
+also passed their rejection assertions.
+
+Successful raw CFI strings and intermediate player timestamp samples were not
+printed as a separate trace. Do not invent them: the retained result plus exact
+source assertions are the evidence. Nothing establishes glyph visibility for
+arbitrary styled content, physical audio quality or real narration confidence.
+
+## Owned devices and headroom
+
+Both were exclusively created for this lane on installed iOS27.2, iPhone17Pro:
+
+- First: `82C19EEF-230E-4328-833A-2D5B9B1F1D78`,
+  `abs-epub890-61c2505b-20261213-owned`.
+- Incremental: `E12C3696-62F1-4D76-8833-1AA8DB48E4FD`,
+  `abs-epub890-61c2505b-api-fix-owned`.
+
+Each runner installed its EXIT cleanup trap before creation, recorded exact
+unique name/owner first and UDID immediately, verified ownership before boot
+and cleanup, preserved original test exit separately, then shutdown/deleted
+ONLY that device. Both cleanup exits are0 and exact name/UDID absence was
+verified. No borrowed/reset/unrelated device was touched. Latest post-cleanup
+sample was66692088KiB free (about63.6GiB); future work must recheck headroom.
+
+## Still required before publication
+
+1. Independent exact-head review of the actual tested helper and updated docs.
+2. Full local lint/package/tools/project gates; changed-file strict lint is not
+   the full repository gate. Known WaitBudget/server/opt-in skips are not passes.
+3. macOS compilation (a separately coordinated build-for-testing slot if needed)
+   and focused/full **HOSTED macOS** execution under #801. Do not retry the broken
+   local macOS host unchanged. Original-rAF foreground NSWindow support is unproven.
+4. Preserve one precise stage if hosted normal rendering fails; assess harness
+   versus environment. A failed required macOS check stays failed until a reviewed
+   evidence-backed fix or scoped gate change; this iOS pass cannot replace it.
+
+Raw AVPlayer is not the app's AudioEngine. One zero-offset track does not validate
+multi-track arrangements, source/account identity, pairing confirmation,
+real alignment quality, privacy/storage policy or physical accessibility.
+The [priority promotion](../release-checklist.md#scope-and-decisions) waived none
+of these #803/#818 production boundaries or publication gates.

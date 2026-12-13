@@ -4,13 +4,13 @@ import AVFoundation
 import Foundation
 import WebKit
 
+@testable import Audiobookshelf
+
 #if os(iOS)
     import UIKit
 #elseif os(macOS)
     import AppKit
 #endif
-
-@testable import Audiobookshelf
 
 /// Test-owned original bytes only, using raw AVPlayer, not the app's AudioEngine.
 /// Global cue time equals player-item time ONLY for this one track with zero start offset.
@@ -74,8 +74,9 @@ final class EPUBFollowAlongFixture {
             return TinyEPUB.data(chapterBody: Self.body)
         }
         #if os(iOS)
-            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .first(where: { $0.activationState == .foregroundActive })
+            guard
+                let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                    .first(where: { $0.activationState == .foregroundActive })
             else {
                 controller.close()
                 player.replaceCurrentItem(with: nil)
@@ -407,10 +408,17 @@ final class EPUBFollowAlongFixture {
           return nativeRAF && window.requestAnimationFrame === raf && document.hidden === false &&
             document.visibilityState === 'visible' && doc.hidden === false && doc.visibilityState === 'visible'
         }
+        function liveViews() {
+          const manager = active && active.rendition.manager
+          const views = manager && manager.views && manager.views._views
+          return Array.isArray(views) ? views : null
+        }
         function current() {
           if (!captured || !active || active !== captured.active || revision !== captured.revision) return false
-          const views = active.rendition.views()
-          if (views.length !== 1 || views[0] !== captured.view || !captured.frame.isConnected ||
+          const views = liveViews()
+          if (!views || views.length !== 1 || views[0] !== captured.view || !captured.view.displayed ||
+              captured.view.iframe !== captured.frame || captured.view.document !== captured.doc ||
+              !captured.frame.isConnected || !captured.view.contents ||
               captured.frame.getAttribute('sandbox') !== 'allow-same-origin' ||
               captured.frame.contentDocument !== captured.doc || captured.view.contents.document !== captured.doc ||
               !foreground(captured.doc)) return false
@@ -463,9 +471,14 @@ final class EPUBFollowAlongFixture {
               new Promise(resolve => raf(() => raf(resolve))),
               new Promise((_, reject) => setTimeout(() => reject(Error('No foreground animation frames')), 5000))
             ])
-            const views = active.rendition.views()
-            if (views.length !== 1) throw Error('Ambiguous view')
-            const view = views[0], frame = view.iframe, doc = frame.contentDocument
+            const views = liveViews()
+            if (!views || views.length !== 1) throw Error('Missing or ambiguous view array')
+            const view = views[0]
+            if (!view || !view.displayed || !view.iframe || !view.contents) throw Error('Unavailable rendered view')
+            const frame = view.iframe, doc = frame.contentDocument
+            if (!frame.isConnected || !doc || view.document !== doc || view.contents.document !== doc) {
+              throw Error('Active frame/document mismatch')
+            }
             if (frame.getAttribute('sandbox') !== 'allow-same-origin') throw Error('Unsafe sandbox')
             if (!foreground(doc)) throw Error('Document hidden or scheduler replaced')
             const baseline = snapshot(doc)
