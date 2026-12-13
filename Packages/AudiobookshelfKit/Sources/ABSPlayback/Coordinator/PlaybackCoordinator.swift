@@ -62,6 +62,8 @@ public final class PlaybackCoordinator {
     public private(set) var phase: Phase = .idle
     /// Account end permanently retires the coordinator. A later account needs a new instance.
     public private(set) var isRetired = false
+    /// Why the account ended, from the stop that retired this coordinator; `nil` until then.
+    public private(set) var accountEndReason: PlaybackStopReason?
     /// The current media (book or podcast episode); stable across sessions of the same media.
     public private(set) var mediaKey: MediaKey?
     /// The current server session: display metadata, chapters and the expanded library item.
@@ -1036,6 +1038,7 @@ public final class PlaybackCoordinator {
         cancelAutoAdvance()
         if reason != .user {
             isRetired = true
+            accountEndReason = reason
             startTask?.cancel()
             for task in resolvingTasks.values { task.cancel() }
             quiesceProgressTransport?()

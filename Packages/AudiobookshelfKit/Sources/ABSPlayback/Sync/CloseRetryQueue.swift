@@ -133,7 +133,7 @@ extension ProgressSyncer {
     /// for a later 404's lookup.
     func retainClose(
         _ handoff: PlaybackCloseHandoff, for closing: ClosingSession, ackedTotal: TimeInterval,
-        inFlightTotal: TimeInterval, token: PlaybackPositionToken?
+        inFlightTotal: TimeInterval, token: PlaybackPositionToken?, quarantine: QuarantinedClose = .none
     ) {
         guard handoff.report.timeListened > 0, closing.key.serverConnectionID == service.serverConnectionID
         else { return }
@@ -158,7 +158,8 @@ extension ProgressSyncer {
                 key: closing.key, sessionID: closing.sessionID, currentTime: report.currentTime,
                 timeListened: report.timeListened, duration: report.duration, positionEditedAt: editedAt,
                 capturedAt: clock.now(), ackedTotal: ackedTotal, inFlightTotal: inFlightTotal)
-            var stored = false
+            // A quarantined session's snapshot row (#724) is this close's row: settling it deletes it.
+            var stored = quarantine.hasSnapshotRow
             if handoff.transport.result == nil, editedAt != nil {
                 // The attempt may reach the server: a relaunch waits before resending it.
                 var inFlight = close
@@ -181,7 +182,18 @@ extension ProgressSyncer {
             await queue.reached?(.transportSettled)
             let now = clock.now()
             let settlement: CloseSettlement
-            if case .failure(let error) = result, Self.isNotFound(error), let self, !self.isDetached,
+            if case .success(false) = result, quarantine.isQuarantined, quarantine.retainsWhenSuppressed {
+                // The account ended by sign-out or expiry, which sends nothing: the quarantined
+                // time is stored for the next sign-in (#724) instead of dropped.
+                do {
+                    try await store.saveSessionClose(close)
+                    stored = true
+                    settlement = .quarantined
+                } catch {
+                    logger.error("Saving a quarantined close failed: \(Self.caseName(error), privacy: .public)")
+                    settlement = .storeFailed
+                }
+            } else if case .failure(let error) = result, Self.isNotFound(error), let self, !self.isDetached,
                 !self.isTransportQuiesced
             {
                 // The server no longer had the session when the attempt arrived, so nothing
@@ -194,15 +206,20 @@ extension ProgressSyncer {
             // Kept to retry but never saved (the attempt failed before it could be, or its save
             // failed too): nothing but memory holds it now.
             var unsaved: PendingSessionCloseDTO?
-            if settlement == .storeFailed, !stored, case .failure(let error) = result {
-                unsaved = Self.keptClose(close, after: error, now: now)
+            if settlement == .storeFailed, !stored {
+                if case .failure(let error) = result {
+                    unsaved = Self.keptClose(close, after: error, now: now)
+                } else if quarantine.isQuarantined, quarantine.retainsWhenSuppressed {
+                    unsaved = close
+                }
             }
-            if case .failure(let error) = result, Self.isAmbiguousForbidden(error), settlement != .finished,
-                let self, !self.isDetached, !self.isTransportQuiesced
-            {
-                queue.quarantined[closing.sessionID] = close.timeListened
-                self.publishQuarantinedListening()
-            }
+            // The mark follows the settlement: set for a 403, or a suppressed quarantined close
+            // kept for sign-in, and cleared when anything else settled it (success, 404, another error).
+            var isForbidden = false
+            if case .failure(let error) = result { isForbidden = Self.isAmbiguousForbidden(error) }
+            let keepsQuarantine = settlement != .finished && (isForbidden || settlement == .quarantined)
+            queue.quarantined[closing.sessionID] = keepsQuarantine ? close.timeListened : nil
+            self?.publishQuarantinedListening()
             // A close kept to retry, or one whose settlement couldn't be saved, waits for a drain.
             // A drain running now would end as completed and cancel that retry: mark it failed.
             // A quarantined close waits for the drain that releases it instead (#724).
@@ -259,17 +276,24 @@ extension ProgressSyncer {
             return false
         }
         // Another scope may have settled a quarantined close since: only stored or unsaved ones count.
-        let known = Set(closes.map(\.sessionID) + closeQueue.unsaved.map(\.sessionID))
+        let known = Set(
+            closes.map(\.sessionID) + closeQueue.unsaved.map(\.sessionID) + Array(closeQueue.capturing))
         closeQueue.quarantined = closeQueue.quarantined.filter { known.contains($0.key) }
         publishQuarantinedListening()
+        // A quarantined close this releasing pass couldn't try (a delay, a held row): the release stays owed.
+        var leftUntried = false
         for close in closes where !closeQueue.passLeavesAlone(close.sessionID) {
+            // The row of the session playing now is a snapshot of its quarantine, not a close (#724).
+            if current?.sessionID == close.sessionID { continue }
             // A 403 stopped the automatic retries (#724): only a releasing drain resends it.
-            if closeQueue.quarantined[close.sessionID] != nil, !drainReleasesQuarantine { continue }
+            let isQuarantined = closeQueue.quarantined[close.sessionID] != nil
+            if isQuarantined, !drainReleasesQuarantine { continue }
             await waitForPendingWrites()
             guard !isDetached, !isTransportQuiesced, pendingPositions.isEmpty else { return false }
             if let last = close.lastAttemptAt, clock.now() < last + closeRetryDelay(afterAttempts: close.attempts) {
                 // Not yet: the drain backs off and comes back.
                 drainOutcome.failed = true
+                leftUntried = leftUntried || isQuarantined
                 continue
             }
             if close.failedLookups > 0 || clock.now() >= close.capturedAt + Self.closeSessionLifetime {
@@ -280,6 +304,7 @@ extension ProgressSyncer {
             }
             guard !held.contains(close.key) else {
                 drainOutcome.failed = true
+                leftUntried = leftUntried || isQuarantined
                 continue
             }
             var verdict = await admitDeferredReport(
@@ -306,6 +331,7 @@ extension ProgressSyncer {
                 // the next drain reads it as saved. Or the row's finished edit must reach the
                 // server first, which a later drain sends before it (#557).
                 drainOutcome.failed = true
+                leftUntried = leftUntried || isQuarantined
                 continue
             case .skip:
                 // Never resent (a newer session or position), so its session's stored record
@@ -351,6 +377,8 @@ extension ProgressSyncer {
                 return false
             }
         }
+        // Every quarantined close was tried or left to its own turn: the releasing drain served its request.
+        closeStepServedQuarantine = !leftUntried
         return true
     }
 

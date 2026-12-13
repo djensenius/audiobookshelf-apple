@@ -56,6 +56,7 @@ struct ForbiddenSessionSyncTests {
         await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
 
         #expect(f.s.service.reports.map(\.timeListened) == [15, 30])
+        #expect(try await f.queued().isEmpty)
         #expect(f.s.syncer.quarantinedListening == .empty)
         #expect(changes.contains(where: { !$0.isEmpty }) && changes.last == QuarantinedListening.empty)
         #expect(try await f.listened("session-1") == 30)
@@ -86,10 +87,11 @@ struct ForbiddenSessionSyncTests {
         #expect(try await f.listened("session-1") == 20)
     }
 
-    /// A quarantined close older than its session's lifetime isn't reconciled, and so never dropped,
-    /// by an automatic drain; a releasing drain looks its record up, and a lookup answered 403
-    /// quarantines it again instead of counting as a failed one.
-    @Test func anOldQuarantinedCloseIsNeverDroppedByItsAge() async throws {
+    /// An automatic drain never reconciles a quarantined close by its age, which would carry or drop
+    /// its time. A releasing drain does what it does for any close past its session's lifetime: it
+    /// looks the record up (ADR 0007). A lookup answered 403 quarantines it again instead of counting
+    /// as a failed one, and the next one settles it by the record: the 5 s are carried here.
+    @Test func anAutomaticDrainNeverReconcilesAnOldQuarantinedCloseByAge() async throws {
         let f = try CloseRetryFixture()
         try await f.stopSessionOneForbidden()
         f.s.h.clock.advance(by: ProgressSyncer.closeSessionLifetime + 3600)
@@ -142,5 +144,150 @@ struct ForbiddenSessionSyncTests {
         #expect(scope.quarantinedListening == .empty)
         #expect(heard == [.empty])
         #expect(try await f.listened("session-1") == 20)
+    }
+
+    // MARK: Durable live quarantine (F2)
+
+    /// The quarantined live session's time is stored as a close row of its own session, refreshed
+    /// with each trigger, but no drain of this syncer resends it while the session plays: only a
+    /// new scope's releasing drain does, once the session is dead locally, and counts it once.
+    @Test func aQuarantinedLiveSessionIsStoredAndOnlyARelaunchResendsIt() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+
+        let row = try #require(try await f.queued().first)
+        #expect(row.sessionID == "session-1" && row.timeListened == 30 && row.currentTime == 30)
+        #expect(row.positionEditedAt != nil && row.lastAttemptAt != nil)
+
+        f.s.h.clock.advance(by: f.s.syncer.reconcileDelay)
+        await f.s.syncer.drainPendingProgress()
+        #expect(f.s.service.closes.isEmpty)
+
+        f.s.syncer.detach()
+        let relaunched = try CloseRetryFixture(
+            progressStore: f.s.store, connectionID: f.s.h.connectionID, model: f.model)
+        relaunched.s.h.clock.advance(
+            by: f.s.h.clock.now.timeIntervalSince(relaunched.s.h.clock.now) + relaunched.s.syncer.reconcileDelay)
+        await relaunched.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(relaunched.s.service.closes.map(\.id) == ["session-1"])
+        #expect(relaunched.s.service.closes.first?.report?.timeListened == 30)
+        #expect(try await f.queued().isEmpty)
+        #expect(try await f.listened("session-1") == 30)
+    }
+
+    /// A sign-out or expiry suppresses the close, and the quarantined time is stored for the next
+    /// sign-in instead of dropped; the next scope's releasing drain sends it once. Account removal
+    /// still drops it, with the snapshot row.
+    @Test(arguments: [PlaybackStopReason.signOut, .expired, .accountRemoved])
+    func aQuarantinedSessionSurvivesSignOutAndExpiryButNotRemoval(reason: PlaybackStopReason) async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+        f.s.coordinator.stop(reason: reason)
+        await f.s.coordinator.waitForPendingCloses()
+        await f.s.syncer.closeQueue.waitForCaptures()
+        f.s.syncer.detach()
+
+        #expect(f.s.service.closes.isEmpty)
+        #expect(f.s.h.service.state.withLock { $0.closes.isEmpty })
+        let kept = try await f.queued()
+        if reason == .accountRemoved {
+            #expect(kept.isEmpty)
+            return
+        }
+        #expect(kept.map(\.timeListened) == [30])
+
+        let next = try CloseRetryFixture(progressStore: f.s.store, connectionID: f.s.h.connectionID, model: f.model)
+        next.s.h.clock.advance(by: f.s.h.clock.now.timeIntervalSince(next.s.h.clock.now) + 60)
+        await next.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(next.s.service.closes.map(\.id) == ["session-1"])
+        #expect(try await f.queued().isEmpty)
+        #expect(try await f.listened("session-1") == 30)
+    }
+
+    // MARK: A release stays owed (F3)
+
+    /// A release the close step never reached (a pending row's lookup failed first) stays owed, so
+    /// the retry drain sends the close; once every quarantined close was tried, a close that meets
+    /// 403 again isn't retried by itself.
+    @Test func aReleaseStaysOwedUntilTheCloseWasTried() async throws {
+        let f = try CloseRetryFixture()
+        try await f.stopSessionOneForbidden()
+        try await f.s.store.recordEdit(ActiveRefreshFixture.edit(50), for: f.s.h.key("b"), now: f.s.h.clock.now)
+        f.s.service.state.withLock { $0.fetchErrors = [.timedOut] }
+        f.s.h.clock.advance(by: f.s.syncer.reconcileDelay)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.service.closes.isEmpty)
+        #expect(f.s.syncer.isReleaseOwed)
+        #expect(f.s.syncer.drainWake != nil)
+
+        f.s.service.state.withLock { $0.closeErrors = [.forbidden(message: nil)] }
+        f.s.h.clock.advance(by: f.s.syncer.reconcileDelay)
+        await f.s.syncer.drainPendingProgress()
+
+        #expect(f.s.service.closes.map(\.id) == ["session-1"])
+        #expect(!f.s.syncer.isReleaseOwed)
+        #expect(f.s.syncer.quarantinedListening == QuarantinedListening(sessionCount: 1, seconds: 5))
+
+        await f.drainWhenDue()
+        #expect(f.s.service.closes.count == 1)
+        #expect(f.s.syncer.drainWake == nil)
+    }
+
+    // MARK: The published total (F4)
+
+    /// A session paused before it is stopped queues no drain, yet its close's success empties the
+    /// published total at once: closing the session and settling the close both publish.
+    @Test func theTotalEmptiesWhenAPausedQuarantinedSessionCloses() async throws {
+        let f = try CloseRetryFixture()
+        var changes: [QuarantinedListening] = []
+        f.s.syncer.onQuarantinedListeningChange = { changes.append($0) }
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+        f.s.coordinator.pause()
+        await f.s.settle()
+        #expect(f.s.syncer.quarantinedListening.seconds == 30)
+
+        f.s.coordinator.stop()
+        await f.s.coordinator.waitForPendingCloses()
+        await f.s.settle()
+        await f.s.syncer.closeQueue.waitForCaptures()
+
+        #expect(f.s.syncer.quarantinedListening == .empty)
+        #expect(changes.last == QuarantinedListening.empty)
+        #expect(try await f.queued().isEmpty)
+        #expect(try await f.listened("session-1") == 30)
+    }
+
+    // MARK: The syncer's own reconnect
+
+    /// Coming back online releases the quarantine through the syncer's own path watch.
+    @Test func theSyncersOwnReconnectReleasesTheQuarantine() async throws {
+        let paths = StubNetworkPathSource()
+        let f = try CloseRetryFixture(paths: paths)
+        let (stream, continuation) = AsyncStream.makeStream(of: (NetworkPath, Bool).self)
+        f.s.syncer.pathHandled = { path, drained in continuation.yield((path, drained)) }
+        var handled = stream.makeAsyncIterator()
+        try await f.stopSessionOneForbidden()
+        f.s.h.clock.advance(by: f.s.syncer.reconcileDelay)
+
+        paths.send(.offline)
+        _ = await handled.next(isolation: #isolation)
+        paths.send(.wifi)
+        let reconnect = await handled.next(isolation: #isolation)
+        await f.s.settle()
+
+        #expect(reconnect?.1 == true)
+        #expect(f.s.service.closes.map(\.id) == ["session-1"])
+        #expect(try await f.queued().isEmpty)
+        #expect(f.s.syncer.quarantinedListening == .empty)
     }
 }

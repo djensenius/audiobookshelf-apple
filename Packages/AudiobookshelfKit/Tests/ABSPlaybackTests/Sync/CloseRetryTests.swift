@@ -20,9 +20,9 @@ struct CloseRetryFixture {
 
     init(
         progressStore: LocalProgressStore? = nil, connectionID: UUID = UUID(),
-        model: ReconciliationSessionModel? = nil
+        model: ReconciliationSessionModel? = nil, paths: (any NetworkPathSource)? = nil
     ) throws {
-        let s = try SyncHarness(progressStore: progressStore, connectionID: connectionID)
+        let s = try SyncHarness(progressStore: progressStore, connectionID: connectionID, paths: paths)
         let model = model ?? ReconciliationSessionModel(clock: s.h.clock)
         let client = SessionModelClient(model: model)
         s.h.service.state.withLock { $0.sessionClient = client }
