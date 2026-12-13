@@ -319,6 +319,13 @@ private func comicData(pages: Int) throws -> Data {
         #expect(harness.service.writes.value.map(\.update.ebookProgress) == [0.4])
     }
 
+    @Test func repeatedPDFOpeningKeepsItsExistingPercentageBehavior() {
+        let model = makeModel(.pdf)
+        model.recordOpening(.page(1), progress: 0.1)
+        model.record(.page(1), progress: 0.35)
+        #expect(model.progress == 0.1)
+    }
+
     /// epub.js reports where it rendered the book on opening: the first page of an unread book, or
     /// the start of the page holding the saved CFI. Neither is a turn.
     @Test(arguments: [nil, "epubcfi(/6/4!/4/2/1:120)"])
