@@ -53,3 +53,4 @@ topic ADR PRs for a reserved number don't edit it).
 | [0006](0006-now-playing.md) | Now Playing API | [#47](https://github.com/djensenius/audiobookshelf-apple/issues/47) (P2-01) | Accepted |
 | [0007](0007-streaming.md) | Streaming strategy and minimum server version | [#48](https://github.com/djensenius/audiobookshelf-apple/issues/48) (P2-02) | Accepted |
 | [0008](0008-readers.md) | EPUB engine, MOBI/AZW3, and CBR support | [#100](https://github.com/djensenius/audiobookshelf-apple/issues/100) (P6-10) | Accepted |
+| [0009](0009-activation-fenced-expiry.md) | Activation-fenced in-client expiry | [#832](https://github.com/djensenius/audiobookshelf-apple/issues/832) | Accepted |

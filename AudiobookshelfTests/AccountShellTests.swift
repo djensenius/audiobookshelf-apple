@@ -60,6 +60,35 @@ private final class Recorder: SessionParticipant {
 
 /// The Account tab, server list and link switch, against an in-memory `AppEnvironment`.
 @MainActor @Suite(.timeLimit(.minutes(1))) struct AccountShellTests {
+    @Test func productionAdapterRevokesRefreshBeforeFailedSwitchRestart() async throws {
+        let environment = try makeEnvironment()
+        let host = Self.host("hold-refresh-")
+        defer { ConnectTestProtocol.release(host); cleanUp([host]) }
+        let accounts = try #require(environment.accounts)
+        await environment.lifecycle.start()
+        let identity = try await signIn(accounts, to: host)
+        await waitFor(.ready(identity, isOffline: false), in: environment.lifecycle)
+        let origin = try #require(environment.lifecycle.readySession)
+        let oldClient = try #require(accounts.client)
+        let arrival = ConnectTestProtocol.nextRefresh(host)
+        ConnectTestProtocol.revoke(host)
+        let request = Task { try await oldClient.send(AuthEndpoints.authorize()) }
+        for await _ in arrival { break }
+        do {
+            try await environment.lifecycle.switchAccount(to: UUID(), from: origin)
+            Issue.record("Switch to a missing connection unexpectedly succeeded")
+        } catch {
+            #expect(error is AccountError)
+        }
+        let restarted = try #require(environment.lifecycle.readySession)
+        #expect(restarted != origin)
+        ConnectTestProtocol.release(host)
+        await #expect(throws: CancellationError.self) { try await request.value }
+        #expect(accounts.state.user?.connectionID == identity.connectionID)
+        #expect(environment.lifecycle.gate == .ready(identity, isOffline: false))
+        #expect(await oldClient.currentAccessToken() == "test-access")
+    }
+
     private let keychain = ConnectTestKeychain()
     private let suiteName = "AccountShellTests.\(UUID().uuidString)"
     private let downloads = TestDownloads()

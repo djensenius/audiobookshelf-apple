@@ -52,7 +52,7 @@ public actor APIClient {
     /// Server expirations whose provider call hasn't returned. The provider may clear the tokens
     /// before it returns, so a caller that finds them gone waits for these before deciding
     /// whether the server or a local sign-out ended the session.
-    private var pendingExpiries: [Int: Task<Bool, Never>] = [:]
+    private var pendingExpiries: [Int: Task<SessionExpiryResult, Never>] = [:]
     private var nextExpiryID = 0
 
     /// What ``accessToken(replacing:)`` knows about one pair.
@@ -95,6 +95,9 @@ public actor APIClient {
         var sessions: Set<Int> = []
         var needsAllSessions = true
     }
+
+    /// The producer's revoked rejection cannot establish expiry for a current joiner.
+    private struct ProducerRevoked: Error {}
 
     private struct RefreshFlight {
         let id: Int
@@ -206,6 +209,7 @@ public actor APIClient {
         let requestID = beginRequest(readAt: readGeneration)
         defer { endRequest(requestID) }
         guard var tokens = await initialSnapshot(for: requestID) else { throw APIError.notAuthenticated }
+        let authority = tokens.activationEpoch
         var sessions = Set(tokens.sessionGeneration.map { [$0] } ?? [])
         defer { endSessions(sessions) }
         // The pair a refresh produced for this request. That pair being rejected ends the
@@ -243,7 +247,8 @@ public actor APIClient {
                 // session is over unless a different one replaced it in the meantime.
                 let replacement =
                     refreshedSinceSend
-                    ? await tokenProvider.tokenSnapshot() : await expireSession(rejected: tokens, afterRefreshes: true)
+                    ? await tokenProvider.tokenSnapshot()
+                    : try await expireSession(rejected: tokens, authority: authority, afterRefreshes: true)
                 guard let current = replacement else { throw APIError.sessionExpired }
                 if isSessionReplacement(current, of: tokens) { throw CancellationError() }
                 // A pair another request refreshed from the rejected one is still this chain's
@@ -255,7 +260,7 @@ public actor APIClient {
             } else {
                 guard sendsLeft > 0 else { return try handle(reply.data, reply.http, for: endpoint) }
                 let outcome = try await refreshedTokens(
-                    replacing: tokens, readAt: tokensGeneration, sentAt: sendGeneration)
+                    replacing: tokens, readAt: tokensGeneration, sentAt: sendGeneration, authority: authority)
                 if outcome.didRefresh {
                     refreshedPair = outcome.tokens
                 }
@@ -350,6 +355,7 @@ public actor APIClient {
         let requestID = beginRequest(readAt: readGeneration)
         defer { endRequest(requestID) }
         guard let tokens = await initialSnapshot(for: requestID) else { throw APIError.notAuthenticated }
+        let authority = tokens.activationEpoch
         defer { endSessions(Set(tokens.sessionGeneration.map { [$0] } ?? [])) }
         if requiresIdentity {
             if let originating {
@@ -375,7 +381,7 @@ public actor APIClient {
             guard rejected == tokens.accessToken else { return tokens }
             // The caller's rejection is treated as if the pair was sent when it was read here.
             let outcome = try await refreshedTokens(
-                replacing: tokens, readAt: readGeneration, sentAt: readGeneration,
+                replacing: tokens, readAt: readGeneration, sentAt: readGeneration, authority: authority,
                 allowDifferentTokenReplacement: !requiresIdentity)
             // The shared refresh isn't cancelled with this caller, but its result isn't returned.
             try Task.checkCancellation()
@@ -396,7 +402,8 @@ public actor APIClient {
             return tokens
         }
         do {
-            let outcome = try await refreshedTokens(replacing: tokens, readAt: readGeneration, sentAt: readGeneration)
+            let outcome = try await refreshedTokens(
+                replacing: tokens, readAt: readGeneration, sentAt: readGeneration, authority: authority)
             // The shared refresh isn't cancelled with this caller, but its result isn't returned.
             try Task.checkCancellation()
             return try checked(outcome.tokens)
@@ -512,56 +519,68 @@ public actor APIClient {
     /// pair, so a sign-out or new sign-in since the refresh wins. `sendGeneration` is the generation
     /// when `rejected` was sent (see ``outcome(_:after:since:sentAt:)``).
     private func refreshedTokens(
-        replacing rejected: TokenSnapshot, readAt sent: Int, sentAt sendGeneration: Int,
+        replacing rejected: TokenSnapshot, readAt sent: Int, sentAt sendGeneration: Int, authority: UInt64?,
         allowDifferentTokenReplacement: Bool = false
     ) async throws -> RefreshOutcome {
         var hasRereadStaleTokens = false
+        var retriedRevokedFlight = false
         while true {
-            if let flight = refreshFlights[rejected] {
-                refreshJoinObserver?()
-                let completed = try await flight.task.value
-                return try await currentOutcome(
-                    after: rejected, since: sent, sentAt: sendGeneration, waitedForRefresh: completed,
-                    allowDifferentTokenReplacement: allowDifferentTokenReplacement)
-            }
-            guard let current = await tokenProvider.tokenSnapshot() else { throw APIError.sessionExpired }
-            // A refresh may have started during the read above.
-            if refreshFlights[rejected] != nil { continue }
-            if isSessionReplacement(
-                current, of: rejected, allowDifferentTokenReplacement: allowDifferentTokenReplacement)
-            {
-                throw CancellationError()
-            }
-            // Either a completed refresh already produced `current`, or it is a different session.
-            let result = outcome(current, after: rejected, since: sent, sentAt: sendGeneration)
-            if result.didRefresh || current != rejected { return result }
-            // A refresh of `rejected` already finished, so the read predates it; read once more.
-            if !hasRereadStaleTokens, completedRefresh(of: rejected, since: sent) {
-                hasRereadStaleTokens = true
-                continue
-            }
-            if let flight = refreshFlights[current] {
-                refreshJoinObserver?()
-                let completed = try await flight.task.value
-                return try await currentOutcome(
-                    after: rejected, since: sent, sentAt: sendGeneration, waitedForRefresh: completed,
-                    allowDifferentTokenReplacement: allowDifferentTokenReplacement)
-            }
+            do {
+                if let flight = refreshFlights[rejected] {
+                    refreshJoinObserver?()
+                    let completed = try await flight.task.value
+                    return try await currentOutcome(
+                        after: rejected, since: sent, sentAt: sendGeneration, waitedForRefresh: completed,
+                        allowDifferentTokenReplacement: allowDifferentTokenReplacement)
+                }
+                guard let current = await tokenProvider.tokenSnapshot() else { throw APIError.sessionExpired }
+                // A refresh may have started during the read above.
+                if refreshFlights[rejected] != nil { continue }
+                if isSessionReplacement(
+                    current, of: rejected, allowDifferentTokenReplacement: allowDifferentTokenReplacement)
+                {
+                    throw CancellationError()
+                }
+                // Either a completed refresh already produced `current`, or it is a different session.
+                let result = outcome(current, after: rejected, since: sent, sentAt: sendGeneration)
+                if result.didRefresh || current != rejected { return result }
+                // A refresh of `rejected` already finished, so the read predates it; read once more.
+                if !hasRereadStaleTokens, completedRefresh(of: rejected, since: sent) {
+                    hasRereadStaleTokens = true
+                    continue
+                }
+                if let flight = refreshFlights[current] {
+                    refreshJoinObserver?()
+                    let completed = try await flight.task.value
+                    return try await currentOutcome(
+                        after: rejected, since: sent, sentAt: sendGeneration, waitedForRefresh: completed,
+                        allowDifferentTokenReplacement: allowDifferentTokenReplacement)
+                }
 
-            nextFlightID += 1
-            let id = nextFlightID
-            let task = Task {
-                // The flight unregisters itself before it finishes, so no request can join it
-                // once it has completed (for example while this request reads the new tokens).
-                // Only this flight's entry is removed, never a newer flight for the same pair.
-                defer { if refreshFlights[current]?.id == id { refreshFlights[current] = nil } }
-                return try await tokenProvider.refreshTokens(current) { try await self.refresh(current) }
+                nextFlightID += 1
+                let id = nextFlightID
+                let task = Task {
+                    // The flight unregisters itself before it finishes, so no request can join it
+                    // once it has completed (for example while this request reads the new tokens).
+                    // Only this flight's entry is removed, never a newer flight for the same pair.
+                    defer { if refreshFlights[current]?.id == id { refreshFlights[current] = nil } }
+                    return try await tokenProvider.refreshTokens(current) {
+                        try await self.refresh(current, authority: authority)
+                    }
+                }
+                refreshFlights[current] = RefreshFlight(id: id, task: task)
+                let completed = try await task.value
+                return try await currentOutcome(
+                    after: rejected, since: sent, sentAt: sendGeneration, waitedForRefresh: completed,
+                    allowDifferentTokenReplacement: allowDifferentTokenReplacement)
+            } catch is ProducerRevoked {
+                guard !retriedRevokedFlight, !Task.isCancelled, tokenProvider.isActivationCurrent(authority) else {
+                    throw CancellationError()
+                }
+                // Both flight tables unregister before propagating the error. Current waiters
+                // coalesce on one fresh producer; no joiner lends authority to the old response.
+                retriedRevokedFlight = true
             }
-            refreshFlights[current] = RefreshFlight(id: id, task: task)
-            let completed = try await task.value
-            return try await currentOutcome(
-                after: rejected, since: sent, sentAt: sendGeneration, waitedForRefresh: completed,
-                allowDifferentTokenReplacement: allowDifferentTokenReplacement)
         }
     }
 
@@ -754,7 +773,7 @@ public actor APIClient {
         completedRefreshes.contains { $0.from == rejected && $0.generation > sent }
     }
 
-    private func refresh(_ tokens: TokenSnapshot) async throws {
+    private func refresh(_ tokens: TokenSnapshot, authority: UInt64?) async throws {
         var request = try makeRequest(
             for: Endpoint<EmptyResponse>(.post, "/auth/refresh", requiresAuthentication: false)
         )
@@ -809,7 +828,9 @@ public actor APIClient {
             // The server only answers 401 for a bad refresh token; a 403 here comes from a proxy
             // or firewall and must not sign the user out.
             // A different session replaced this one; requests retry with it via `currentOutcome`.
-            guard await expireSession(rejected: tokens) != nil else { throw APIError.sessionExpired }
+            guard try await expireSession(rejected: tokens, authority: authority, producer: true) != nil else {
+                throw APIError.sessionExpired
+            }
         default:
             throw Self.error(status: reply.http.statusCode, data: data)
         }
@@ -820,25 +841,31 @@ public actor APIClient {
     /// returned; returns `nil` when the session is over.
     /// - Parameter afterRefreshes: For a 401 to a request, which waits for refreshes of `rejected`
     ///   that other clients of the provider are running. Never from inside a refresh.
-    private func expireSession(rejected: TokenSnapshot, afterRefreshes: Bool = false) async -> TokenSnapshot? {
+    private func expireSession(
+        rejected: TokenSnapshot, authority: UInt64?, afterRefreshes: Bool = false, producer: Bool = false
+    ) async throws -> TokenSnapshot? {
         nextExpiryID += 1
         let id = nextExpiryID
         let tokenProvider = tokenProvider
         // Records the expiry before any waiter in ``accessToken(replacing:)`` resumes. A failed
         // compare-and-swap (the session already changed) isn't a server expiry.
         let expiry = Task {
-            let expired =
-                afterRefreshes
-                ? await tokenProvider.expireSessionAfterRefreshes(ifCurrent: rejected)
-                : await tokenProvider.expireSession(ifCurrent: rejected)
-            if expired {
+            let result = await tokenProvider.expireSession(
+                ifCurrent: rejected, authority: authority, afterRefreshes: afterRefreshes)
+            if case .expired = result {
                 pairStates[cacheSnapshot(rejected), default: PairState()].expiredAt = refreshGeneration
             }
             pendingExpiries[id] = nil
-            return expired
+            return result
         }
         pendingExpiries[id] = expiry
-        if await expiry.value { return nil }
+        switch await expiry.value {
+        case .expired: return nil
+        case .revoked:
+            if producer { throw ProducerRevoked() }
+            throw CancellationError()
+        case .notCurrent: break
+        }
         guard let current = await tokenProvider.tokenSnapshot(), current != rejected else { return nil }
         return current
     }

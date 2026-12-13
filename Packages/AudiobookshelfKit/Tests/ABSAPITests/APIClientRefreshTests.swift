@@ -177,7 +177,24 @@ private func makeClient(_ server: StubServer, tokens: any TokenProvider) throws 
     )
 }
 
+/// Deliberately keeps advisory admission open: the atomic rejection result alone must bound retry.
+private actor RevokedExpiryProvider: TokenProvider {
+    func tokens() -> AuthTokens? { AuthTokens(accessToken: "access-1", refreshToken: "refresh-1") }
+    func replaceTokens(expected: AuthTokens, with new: AuthTokens) -> Bool { false }
+    func expireSession(ifCurrent rejected: AuthTokens) -> Bool { false }
+    func expireSession(
+        ifCurrent rejected: TokenSnapshot, authority: UInt64?, afterRefreshes: Bool
+    ) -> SessionExpiryResult { .revoked }
+}
+
 @Suite struct APIClientRefreshTests {
+    @Test func freshRetryIsBounded() async throws {
+        let server = tokenServer(refresh: .text("Unauthorized", status: 401))
+        let client = try makeClient(server, tokens: RevokedExpiryProvider())
+        await #expect(throws: CancellationError.self) { try await client.send(Endpoint<OK>(.get, "/api/me")) }
+        #expect(server.requests(path: refreshPath).count == 2)
+    }
+
     @Test func refreshesOnUnauthorizedAndRetriesOnce() async throws {
         let server = tokenServer(refresh: .json(refreshedJSON))
         let tokens = InMemoryTokenProvider()

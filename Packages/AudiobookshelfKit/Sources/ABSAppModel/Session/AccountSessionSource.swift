@@ -29,6 +29,10 @@ public protocol AccountSessionSource: AnyObject, Observable, Sendable {
     /// unreadable Keychain).
     var client: APIClient? { get }
 
+    /// Synchronously revokes request rejection authority when a running lifecycle session ends.
+    /// Reconnect of the same session does not call this hook.
+    func endActivation(of identity: SessionIdentity)
+
     /// Restores the saved session at launch.
     /// - Throws: Only when the local store can't be used; the gate then shows
     ///   ``AuthGate/storeUnavailable(_:)``. Otherwise failures leave ``phase`` signed out.
@@ -52,6 +56,7 @@ public protocol AccountSessionSource: AnyObject, Observable, Sendable {
 }
 
 extension AccountSessionSource {
+    public func endActivation(of identity: SessionIdentity) {}
     /// Nothing to sign out of once the connection isn't active.
     public func logout(connectionID: UUID) async -> URL? { nil }
 

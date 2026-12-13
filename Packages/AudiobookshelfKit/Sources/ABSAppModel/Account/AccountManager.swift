@@ -912,7 +912,7 @@ public final class AccountManager {
             if let active = saved.activeConnection { goOffline(active, client: saved.client, error: saved.lastError) }
             return
         }
-        activeConnection = saved.activeConnection
+        setActiveConnection(saved.activeConnection)
         client = saved.client
         authorization = saved.authorization
         features = saved.features
@@ -1039,8 +1039,22 @@ public final class AccountManager {
         }
     }
 
-    private func setActive(_ connection: ServerConnectionDTO, client: APIClient) {
+    /// Revokes in-flight rejection authority before lifecycle teardown can suspend.
+    public func endActivation(of connectionID: UUID) {
+        credentials[connectionID]?.activationFence.revoke()
+    }
+
+    private func setActiveConnection(_ connection: ServerConnectionDTO?) {
+        let oldID = activeConnection?.id
+        if oldID != connection?.id {
+            if let oldID { endActivation(of: oldID) }
+            if let newID = connection?.id { endActivation(of: newID) }
+        }
         activeConnection = connection
+    }
+
+    private func setActive(_ connection: ServerConnectionDTO, client: APIClient) {
+        setActiveConnection(connection)
         self.client = client
         authorization = nil
         features = nil
@@ -1048,7 +1062,7 @@ public final class AccountManager {
 
     /// Offline with the saved user, and the features of the version saved with the connection.
     private func goOffline(_ connection: ServerConnectionDTO, client: APIClient?, error: AccountError?) {
-        activeConnection = connection
+        setActiveConnection(connection)
         self.client = client
         authorization = nil
         features = connection.serverVersion.flatMap(ServerFeatures.init(serverVersion:))
@@ -1057,7 +1071,7 @@ public final class AccountManager {
     }
 
     private func didAuthorize(_ response: AuthResponse, features: ServerFeatures, connection: ServerConnectionDTO) {
-        activeConnection = connection
+        setActiveConnection(connection)
         authorization = AuthResponse(
             user: response.user, userDefaultLibraryId: response.userDefaultLibraryId,
             serverSettings: response.serverSettings, ereaderDevices: response.ereaderDevices)
@@ -1068,7 +1082,7 @@ public final class AccountManager {
 
     private func signOutLocally(error: AccountError?) {
         if let id = activeConnection?.id { leftAt[id] = operation }
-        activeConnection = nil
+        setActiveConnection(nil)
         client = nil
         authorization = nil
         features = nil

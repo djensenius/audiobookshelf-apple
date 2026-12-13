@@ -129,6 +129,7 @@ protocol TranscriptAuthorityTestKeychain: KeychainStoring {}
 /// tasks.
 actor ConnectionCredentials: TokenProvider {
     nonisolated let connectionID: UUID
+    nonisolated let activationFence = ActivationFence()
     private let queue = DispatchSerialQueue(label: "org.davidjensenius.Audiobookshelf.credentials")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private let vault: CredentialVault
@@ -336,7 +337,8 @@ actor ConnectionCredentials: TokenProvider {
         tokens().map {
             TokenSnapshot(
                 tokens: $0, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
-                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof)
+                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof,
+                activationEpoch: activationFence.current)
         }
     }
 
@@ -353,45 +355,64 @@ actor ConnectionCredentials: TokenProvider {
         return replaceTokens(expected: expected.tokens, with: new)
     }
 
+    nonisolated func isActivationCurrent(_ authority: UInt64?) -> Bool {
+        authority == nil || authority == activationFence.current
+    }
+
     func expireSession(ifCurrent rejected: AuthTokens) async -> Bool {
-        guard let current = session, current.tokens == rejected else { return false }
-        expiryProof?.recordServerExpiry()
-        let deleteFailed = clearSession() != nil
-        await onExpire(connectionID, generation, deleteFailed)
-        return true
+        await expireSession(ifCurrent: legacySnapshot(rejected), authority: nil, afterRefreshes: false) == .expired
     }
 
     func expireSession(ifCurrent rejected: TokenSnapshot) async -> Bool {
-        guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
-        expiryProof?.recordServerExpiry()
-        let deleteFailed = clearSession() != nil
-        let expiredGeneration = generation
-        await onExpire(connectionID, expiredGeneration, deleteFailed)
-        return true
+        await expireSession(ifCurrent: rejected, authority: nil, afterRefreshes: false) == .expired
     }
 
-    /// Waits for every refresh of `rejected`, from any client, then compares. The wait and the
-    /// comparison run without a suspension between them, so a refresh can't start in between and
-    /// be cut off from saving its pair.
     func expireSessionAfterRefreshes(ifCurrent rejected: AuthTokens) async -> Bool {
-        await expireSessionAfterRefreshes(
-            ifCurrent: TokenSnapshot(
-                tokens: rejected, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
-                sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof))
+        await expireSession(ifCurrent: legacySnapshot(rejected), authority: nil, afterRefreshes: true) == .expired
     }
 
     func expireSessionAfterRefreshes(ifCurrent rejected: TokenSnapshot) async -> Bool {
-        while let running = refreshes[rejected] {
-            refreshJoinObserver?()
-            _ = try? await running.task.value
+        await expireSession(ifCurrent: rejected, authority: nil, afterRefreshes: true) == .expired
+    }
+
+    private func legacySnapshot(_ tokens: AuthTokens) -> TokenSnapshot {
+        TokenSnapshot(
+            tokens: tokens, sessionGeneration: generation, sessionInitialTokens: sessionInitialTokens,
+            sessionInstanceID: persistedSessionInstanceID, expiryProof: expiryProof)
+    }
+
+    func expireSession(
+        ifCurrent rejected: TokenSnapshot, authority: UInt64?, afterRefreshes: Bool
+    ) async -> SessionExpiryResult {
+        if afterRefreshes {
+            while let running = refreshes[rejected] {
+                refreshJoinObserver?()
+                _ = try? await running.task.value
+            }
         }
-        // Compare and clear without suspending after the last flight check.
-        guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return false }
-        expiryProof?.recordServerExpiry()
-        let deleteFailed = clearSession() != nil
-        let expiredGeneration = generation
+        // Deny existing transcript permits before memory clears. Registry and fence locks
+        // never nest; temporary denial is restored if the expiry does not commit.
+        transcriptWriterAuthority.beginMutation()
+        let committed: Int?? = activationFence.ifCurrent(authority) {
+            guard rejected.sessionGeneration == generation, session?.tokens == rejected.tokens else { return nil }
+            expiryProof?.recordServerExpiry()  // Atomic flag, not another mutex.
+            clearSessionMemory()
+            return generation
+        }
+        guard let result = committed else {
+            transcriptWriterAuthority.endMutation()
+            return .revoked
+        }
+        guard let expiredGeneration = result else {
+            transcriptWriterAuthority.endMutation()
+            return .notCurrent
+        }
+        // Same actor step, with no suspension since the commit. Persist outside the fence.
+        let deleteFailed = persistClear() != nil
+        transcriptWriterAuthority.endMutation()
+        // Once committed, retain generation-bound UI handling and failed-clear compensation.
         await onExpire(connectionID, expiredGeneration, deleteFailed)
-        return true
+        return .expired
     }
 
     @discardableResult
@@ -435,6 +456,12 @@ actor ConnectionCredentials: TokenProvider {
     @discardableResult
     private func clearSession() -> KeychainError? {
         transcriptWriterAuthority.retire()
+        clearSessionMemory()
+        return persistClear()
+    }
+
+    /// Only actor memory and scalar state: safe inside the activation fence.
+    private func clearSessionMemory() {
         session = nil
         sessionInitialTokens = nil
         sessionInstanceID = nil
@@ -443,6 +470,10 @@ actor ConnectionCredentials: TokenProvider {
         generation += 1
         sessionOperation = 0
         needsWrite = true
+    }
+
+    private func persistClear() -> KeychainError? {
+        transcriptWriterAuthority.retire()
         let error = writeIfNeeded()
         if error != nil { transcriptWriterAuthority.failedClear() }
         return error
