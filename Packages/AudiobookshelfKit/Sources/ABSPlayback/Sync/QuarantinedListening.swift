@@ -32,9 +32,9 @@ struct QuarantinedClose: Sendable {
     var isQuarantined: Bool
     /// A snapshot row of the session may be stored: settling the close deletes it.
     var hasSnapshotRow: Bool
-    /// The account ends by sign-out or expiry, so the close sends nothing and the time is stored
-    /// for the next sign-in; account removal still drops it.
-    var retainsWhenSuppressed: Bool
+    /// The session's unsent time must be stored for the next sign-in when a sign-out or expiry
+    /// suppresses its close (account removal still drops it).
+    var keepsTime: Bool
 
-    static let none = QuarantinedClose(isQuarantined: false, hasSnapshotRow: false, retainsWhenSuppressed: false)
+    static let none = QuarantinedClose(isQuarantined: false, hasSnapshotRow: false, keepsTime: false)
 }

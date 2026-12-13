@@ -71,17 +71,23 @@ private let logger = Logger(subsystem: "org.davidjensenius.Audiobookshelf", cate
 ///     the close, is stored for the next sign-in instead of dropped; account removal still drops
 ///     it, as it drops every suppressed close.
 ///   - *Release.* A drain that asks to release the quarantine (``drainPendingProgress(releasingQuarantine:)``:
-///     sign-in, reconnect, the user's Retry Sync) resends each quarantined close once and lets
-///     the live session report again. The request stays owed until a drain has reached every
-///     quarantined close, so an early stop (a failed PATCH or GET, a position still saving, a
-///     retry delay) re-arms it with the drain backoff. One that meets 403 again is quarantined
-///     again and not retried by itself.
+///     sign-in, reconnect, the user's Retry Sync) is a numbered request. It lets the live session
+///     report again once and resends each quarantined close once; a close that meets 403 again
+///     waits for the next request. A request stays owed, with the drain backoff, until nothing it
+///     covers is untried, so an early stop (a failed PATCH, a held close, a retry delay) re-arms
+///     only what it never reached, and a lookup that keeps failing before the close step does not
+///     keep re-releasing the live session.
+///   - *Stored until acknowledged.* A session that was quarantined keeps its unsent time stored
+///     after a release, until a `/sync` is acknowledged: the stored copy is deleted when the report
+///     is about to go out, and written again after a failure that didn't reach the server (offline,
+///     408, 429). After an ambiguous failure only the remainder is stored, never the report that
+///     may have applied, so a relaunch can't send it twice. If the server applies a report and the
+///     device dies before its answer, the time is lost, never counted twice.
 ///   - *What it doesn't promise.* The quarantine mark is memory-only: a new scope's first drain
 ///     releases, so a relaunch retries every stored close. Released closes follow the ordinary
 ///     404 and 72-hour reconciliation (their time may be carried to the media's next session or
 ///     dropped as undecidable, ADR 0007), and a `/sync` that meets 403 after its session closed
-///     is carried as any undelivered report. The live release deletes the snapshot before
-///     reporting, so a crash in between undercounts rather than counting twice.
+///     is carried as any undelivered report.
 ///   ``quarantinedListening`` and ``onQuarantinedListeningChange`` report what is kept.
 /// - **Durable queue.** ``drainPendingProgress()`` PATCHes the connection's dirty rows, one group
 ///   per request from `LocalProgressStore.beginSend`, in its order (audio, finished, ebook). It
@@ -178,6 +184,10 @@ public final class ProgressSyncer {
         /// A snapshot row of this quarantined session may be stored (#724): the close or the
         /// release must delete it, or a relaunch would send its time twice.
         var hasSnapshotRow = false
+        /// Unsent time of this session must stay stored until a `/sync` is acknowledged (#724): set by
+        /// the first 403 and kept after a release, until the report that carries it succeeds, so a
+        /// release that fails without reaching the server doesn't leave the time memory-only.
+        var needsSnapshot = false
     }
 
     private weak var source: (any PlaybackProgressSource)?
@@ -266,14 +276,18 @@ public final class ProgressSyncer {
     public private(set) var quarantinedListening = QuarantinedListening.empty
     /// Called on the main actor whenever ``quarantinedListening`` changes.
     public var onQuarantinedListeningChange: (@MainActor (QuarantinedListening) -> Void)?
-    /// Drains asked to release the quarantine, and the latest of them a drain has served: a
-    /// request stays owed until a drain reached every quarantined close (#724).
+    /// Release requests (#724) are numbered. The live session's one release and each quarantined
+    /// close's one resend belong to a request (``CloseRetryQueue/triedFor``); a request stays owed
+    /// until nothing it covers is untried, so a failure that stops drains early re-arms only what
+    /// it never reached, and an item already tried for the request is not tried again by it.
     private var releaseRequests = 0
     private var releaseServed = 0
-    /// The drain running now releases the quarantine: it resends quarantined closes.
-    private(set) var drainReleasesQuarantine = false
-    /// Set by the close step when this drain tried every quarantined close.
-    var closeStepServedQuarantine = false
+    private var liveReleasedFor = 0
+    /// The request the drain running now serves; `nil` for an automatic drain.
+    private(set) var drainReleaseRequest: Int?
+    var drainReleasesQuarantine: Bool { drainReleaseRequest != nil }
+    /// Why the account ended, once its transport was quiesced by an end that sends no `/close`.
+    private(set) var accountEndReason: PlaybackStopReason?
     /// Whether a release is owed (tests).
     var isReleaseOwed: Bool { releaseRequests > releaseServed }
 
@@ -311,10 +325,9 @@ public final class ProgressSyncer {
             {
                 inFlightTotal = sync.listened
             }
-            let endReason = self.source?.accountEndReason
             let quarantine = QuarantinedClose(
                 isQuarantined: session?.isSyncQuarantined == true, hasSnapshotRow: session?.hasSnapshotRow == true,
-                retainsWhenSuppressed: endReason == .signOut || endReason == .expired)
+                keepsTime: session?.needsSnapshot == true)
             guard let handoff = closeReport(for: closing) else { return nil }
             if quarantine.isQuarantined { closeQueue.quarantined[closing.sessionID] = handoff.report.timeListened }
             publishQuarantinedListening()
@@ -351,6 +364,7 @@ public final class ProgressSyncer {
     /// Permanently prevents queued/new sync and PATCH calls and cancels issued calls best-effort.
     /// Does not detach the final-position reporter or cancel any local write; never calls `flush`.
     public func quiesceTransport() {
+        if let reason = source?.accountEndReason { accountEndReason = reason }
         isTransportQuiesced = true
         pathTask?.cancel()
         pathTask = nil
@@ -737,6 +751,9 @@ public final class ProgressSyncer {
         if !session.isAbandoned, !ignoringBackoff, let retryAt = session.retryAt, now < retryAt {
             // The next periodic report falls due when the backoff ends, not an interval from now.
             lastSyncAt = retryAt - Self.syncInterval
+            if session.needsSnapshot {
+                enqueue { [weak self] in await self?.persistQuarantineSnapshot(sessionID: sessionID) }
+            }
             return
         }
         lastSyncAt = now
@@ -839,6 +856,26 @@ public final class ProgressSyncer {
             await settleSessionAudio(evidence, outcome: .notDelivered)
             return
         }
+        // The stored copy of this time (#724) goes at the boundary of the send, not before: a
+        // failure that never reached the server stores the time again. If the server applies the
+        // report and the device dies first, the time is lost, never counted twice.
+        if current?.hasSnapshotRow == true {
+            do {
+                try await store.deleteSessionClose(
+                    serverConnectionID: service.serverConnectionID, sessionID: sessionID)
+            } catch {
+                logger.error(
+                    "Deleting a quarantined session's snapshot failed: \(Self.caseName(error), privacy: .public)")
+                await settleSessionAudio(evidence, outcome: .notDelivered)
+                return
+            }
+            guard !isDetached, !isTransportQuiesced, current?.sessionID == sessionID else {
+                // The session closed or the account ended meanwhile: its close stores the time.
+                await settleSessionAudio(evidence, outcome: .notDelivered)
+                return
+            }
+            current?.hasSnapshotRow = false
+        }
         // Ticks during the evidence save belong to the next report, not this captured delta.
         let resent = session.recovered
         current?.listened -= listened
@@ -861,6 +898,7 @@ public final class ProgressSyncer {
                 current?.ackedTotal += report.timeListened
                 current?.syncFailures = 0
                 current?.retryAt = nil
+                current?.needsSnapshot = false
                 cancelSyncWake()
                 publishQuarantinedListening()
             }
@@ -905,8 +943,8 @@ public final class ProgressSyncer {
                 }
             }
             publishQuarantinedListening()
-            if current?.sessionID == sessionID, current?.isSyncQuarantined == true {
-                await persistQuarantineSnapshot(sessionID: sessionID)
+            if current?.sessionID == sessionID, current?.needsSnapshot == true {
+                await storeUndeliveredTime(sessionID: sessionID)
             }
             await settleSessionAudio(evidence, outcome: outcome)
             // The saved position still reaches the server, through PATCH.
@@ -1009,6 +1047,7 @@ public final class ProgressSyncer {
         case .forbidden:
             // Ambiguous (#724): not retried by itself. Its listening time stays for the close.
             current?.isSyncQuarantined = true
+            current?.needsSnapshot = true
             logger.error("The server answered the playback session's report with 403; keeping its listening time")
             return false
         case .http(let status, _) where status == 408 || status == 429 || (500..<600).contains(status):
@@ -1041,19 +1080,20 @@ public final class ProgressSyncer {
         }
     }
 
-    /// Stores the quarantined live session's unsent time as a close row of its own session, with its
-    /// latest committed position (#724), so a crash or relaunch keeps it. Its attempt time is now: a
-    /// replacement scope's drain waits ``reconcileDelay`` before it can resend it, which keeps it
-    /// from racing this session's own close. This syncer never resends the row of its live session.
+    /// Stores the live session's unsent time as a close row of its own session, with its latest
+    /// committed position (#724), so a crash or relaunch keeps it. Its attempt time is now, which only
+    /// delays a drain's resend. This syncer never resends the row of its live session; across
+    /// scopes, retirement quiesces the old syncer and the claim, the server's 404 for a second
+    /// `/close` and the record reconciliation keep a close from counting twice.
     func persistQuarantineSnapshot(sessionID: String) async {
         await waitForPendingWrites()
         guard !isDetached, !isTransportQuiesced, let session = current, session.sessionID == sessionID,
-            session.isSyncQuarantined, session.listened > 0, let position = session.position
+            session.needsSnapshot, session.listened > 0, let position = session.position
         else { return }
-        // Saved even if the call fails midway: the close and the release delete it.
+        // Saved even if the call fails midway: the close and the send delete it.
         current?.hasSnapshotRow = true
         let editedAt = await store.committedPlaybackEdit(position.token, for: session.key)
-        guard current?.ownership == session.ownership, current?.isSyncQuarantined == true else { return }
+        guard current?.ownership == session.ownership, current?.needsSnapshot == true else { return }
         let now = clock.now()
         let snapshot = PendingSessionCloseDTO(
             key: session.key, sessionID: sessionID, currentTime: position.time, timeListened: session.listened,
@@ -1066,25 +1106,36 @@ public final class ProgressSyncer {
         }
     }
 
-    /// The live session sends `/sync` again after a quarantine (#724), once its snapshot row is
-    /// deleted, so a crash between the two undercounts and never counts twice. A report that meets
-    /// 403 again quarantines it again, with a new snapshot.
-    private func releaseLiveQuarantine() async {
-        guard let session = current, session.isSyncQuarantined else { return }
+    /// After a failed `/sync` of a session that needs its time stored: stores what the server
+    /// certainly doesn't have, which is `listened` (a report that may have applied is in
+    /// ``CurrentSession/unreconciled``, never stored, so a relaunch can't send it twice). With
+    /// nothing left, the stored copy is deleted and the session needs none.
+    private func storeUndeliveredTime(sessionID: String) async {
+        guard let session = current, session.sessionID == sessionID else { return }
+        if session.listened > 0 {
+            await persistQuarantineSnapshot(sessionID: sessionID)
+            return
+        }
         if session.hasSnapshotRow {
             do {
                 try await store.deleteSessionClose(
-                    serverConnectionID: service.serverConnectionID, sessionID: session.sessionID)
+                    serverConnectionID: service.serverConnectionID, sessionID: sessionID)
             } catch {
-                logger.error(
-                    "Deleting a quarantined session's snapshot failed: \(Self.caseName(error), privacy: .public)")
-                drainOutcome.failed = true
+                logger.error("Deleting a snapshot failed: \(Self.caseName(error), privacy: .public)")
                 return
             }
         }
-        guard current?.ownership == session.ownership else { return }
+        if current?.ownership == session.ownership {
+            current?.hasSnapshotRow = false
+            current?.needsSnapshot = false
+        }
+    }
+
+    /// The live session sends `/sync` again after a quarantine (#724). Its stored copy stays until
+    /// that report is about to go out. A report that meets 403 again quarantines it again.
+    private func releaseLiveQuarantine() {
+        guard current?.isSyncQuarantined == true else { return }
         current?.isSyncQuarantined = false
-        current?.hasSnapshotRow = false
         publishQuarantinedListening()
         requestSync(ignoringBackoff: true)
     }
@@ -1206,17 +1257,21 @@ public final class ProgressSyncer {
     private func drain() async {
         drainOutcome = (false, false)
         let requested = releaseRequests
-        drainReleasesQuarantine = requested > releaseServed
-        closeStepServedQuarantine = false
-        if drainReleasesQuarantine { await releaseLiveQuarantine() }
+        drainReleaseRequest = requested > releaseServed ? requested : nil
+        // The live session is released once per request, however many drains the request takes.
+        if drainReleaseRequest != nil, requested > liveReleasedFor {
+            liveReleasedFor = requested
+            releaseLiveQuarantine()
+        }
         await drainPass()
         defer { afterDrain?() }
-        // The request is served once the close step tried every quarantined close and the live
-        // session was released; any earlier stop leaves it owed for the drain's retry.
-        if drainReleasesQuarantine, closeStepServedQuarantine, current?.isSyncQuarantined != true {
+        // The request is served once nothing it covers is untried: the live session was released
+        // above, and every quarantined close was tried (even if it met 403 again), or its row is
+        // gone. What an early stop never reached stays owed, for the drain's retry.
+        if drainReleaseRequest != nil, !closeQueue.hasUntriedQuarantine(for: requested) {
             releaseServed = max(releaseServed, requested)
         }
-        drainReleasesQuarantine = false
+        drainReleaseRequest = nil
         guard !isDetached, !isTransportQuiesced else { return }
         // A position whose save failed stopped the drain as surely as a failed request did.
         if drainOutcome.failed || hasFailedPositionSave || isReleaseOwed {

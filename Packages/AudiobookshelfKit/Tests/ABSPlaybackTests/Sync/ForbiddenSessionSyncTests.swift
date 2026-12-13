@@ -290,4 +290,161 @@ struct ForbiddenSessionSyncTests {
         #expect(try await f.queued().isEmpty)
         #expect(f.s.syncer.quarantinedListening == .empty)
     }
+
+    // MARK: One attempt per trigger (R1)
+
+    /// A proxy that answers 403 to the session and to every lookup: the release's one chance for
+    /// the live session is used once, and the lookups that stop each drain before the close step
+    /// don't keep it owed, so the session isn't reported every interval.
+    @Test func aPersistent403LookupNeverLoopsTheLiveRelease() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock {
+            $0.syncErrors = Array(repeating: .forbidden(message: nil), count: 20)
+            $0.fetchErrors = Array(repeating: .forbidden(message: nil), count: 40)
+        }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 15)
+        #expect(f.s.service.reports.count == 1)
+        // A pending row whose lookup is answered 403 stops every drain before its close step.
+        try await f.s.store.recordEdit(ActiveRefreshFixture.edit(50), for: f.key, now: f.s.h.clock.now)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+        await f.s.play(for: 60)
+
+        #expect(f.s.service.reports.count == 2)
+        #expect(!f.s.syncer.isReleaseOwed)
+        #expect(f.s.syncer.quarantinedListening.sessionCount == 1)
+    }
+
+    /// A close held behind its media's failing PATCH keeps the release owed, but the quarantined
+    /// close that can be tried is resent once per trigger, however many drains follow.
+    @Test func aHeldCloseDoesNotMakeATriableCloseRetryWithoutANewTrigger() async throws {
+        let f = try CloseRetryFixture()
+        try await f.stopSessionOneForbidden()
+        await f.s.coordinator.play(itemID: "b")
+        await f.s.play(for: 20)
+        f.s.coordinator.stop()
+        await f.s.coordinator.waitForPendingCloses()
+        await f.s.settle()
+        await f.s.syncer.closeQueue.waitForCaptures()
+        await f.drainWhenDue()
+        #expect(try await f.queued().map(\.sessionID) == ["session-1", "session-2"])
+        try await f.s.store.recordEdit(ActiveRefreshFixture.edit(50), for: f.key, now: f.s.h.clock.now)
+        f.s.service.state.withLock {
+            $0.patchErrors = Array(repeating: .http(status: 500, message: nil), count: 40)
+            $0.closeErrors = Array(repeating: .forbidden(message: nil), count: 10)
+        }
+        f.s.h.clock.advance(by: f.s.syncer.reconcileDelay)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+        await f.s.syncer.drainPendingProgress()
+        await f.s.syncer.drainPendingProgress()
+
+        #expect(f.s.service.closes.filter { $0.id == "session-2" }.count == 1)
+        #expect(f.s.syncer.isReleaseOwed)
+
+        f.s.service.state.withLock { $0.patchErrors = [] }
+        await f.s.syncer.drainPendingProgress()
+        #expect(f.s.service.closes.filter { $0.id == "session-2" }.count == 1)
+        #expect(!f.s.syncer.isReleaseOwed)
+    }
+
+    // MARK: The snapshot outlives a failed release (R2)
+
+    /// The release keeps the snapshot until the `/sync` is about to go out, and puts the time back
+    /// in it after a failure that never reached the server: nothing is lost for a relaunch, and
+    /// the relaunch counts it once.
+    @Test(arguments: [APIError.network(.cannotConnectToHost), .http(status: 429, message: nil)])
+    func aReleaseThatNeverReachedTheServerKeepsTheTimeStored(error: APIError) async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil), error] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.service.reports.count == 2)
+        let row = try #require(try await f.queued().first)
+        #expect(row.timeListened == 30)
+
+        f.s.syncer.detach()
+        let relaunched = try CloseRetryFixture(
+            progressStore: f.s.store, connectionID: f.s.h.connectionID, model: f.model)
+        relaunched.s.h.clock.advance(
+            by: f.s.h.clock.now.timeIntervalSince(relaunched.s.h.clock.now) + relaunched.s.syncer.reconcileDelay)
+        await relaunched.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(relaunched.s.service.closes.map(\.id) == ["session-1"])
+        #expect(try await f.listened("session-1") == 30)
+        #expect(try await f.queued().isEmpty)
+    }
+
+    /// A release whose `/sync` is ambiguous (a timeout) stores only the safe remainder: the possibly
+    /// applied report isn't stored again, so a relaunch can't send it twice.
+    @Test func anAmbiguousReleaseNeverStoresTheReportedTimeAgain() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil), .timedOut] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.service.reports.count == 2)
+        #expect(try await f.queued().isEmpty)
+    }
+
+    /// The snapshot stays stored while a release's drain is still working through its pending
+    /// rows: it goes only when the `/sync` is about to be sent.
+    @Test func theSnapshotIsKeptUntilTheSyncGoesOut() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+        try await f.s.store.recordEdit(ActiveRefreshFixture.edit(50), for: f.key, now: f.s.h.clock.now)
+        let started = Gate()
+        let patch = Gate()
+        defer { patch.open() }
+        f.s.service.state.withLock {
+            $0.patchStarted = started
+            $0.patchGates = [patch]
+        }
+        let release = Task { await f.s.syncer.drainPendingProgress(releasingQuarantine: true) }
+        await started.wait()
+
+        #expect(try await f.queued().map(\.timeListened) == [30])
+
+        patch.open()
+        await release.value
+        #expect(f.s.service.reports.count == 2)
+        #expect(try await f.queued().isEmpty)
+    }
+
+    /// A sign-out while a quarantined session's `/close` is out cancels it, and the time is stored
+    /// for the next sign-in instead of dropped as "the account ended".
+    @Test func aSignOutCancellingAQuarantinedCloseInFlightKeepsTheTime() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+        let gate = Gate()
+        defer { gate.open() }
+        f.s.h.service.state.withLock { $0.closeGates["session-1"] = gate }
+        f.s.coordinator.stop()
+        for _ in 0..<400 where f.s.h.service.state.withLock({ $0.closes.isEmpty }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(f.s.h.service.state.withLock { $0.closes } == ["session-1"])
+
+        f.s.coordinator.stop(reason: .signOut)
+        await f.s.syncer.closeQueue.waitForCaptures()
+        f.s.syncer.detach()
+
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        let next = try CloseRetryFixture(progressStore: f.s.store, connectionID: f.s.h.connectionID, model: f.model)
+        next.s.h.clock.advance(by: f.s.h.clock.now.timeIntervalSince(next.s.h.clock.now) + 60)
+        await next.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(next.s.service.closes.map(\.id) == ["session-1"])
+        #expect(try await f.listened("session-1") == 30)
+    }
 }
