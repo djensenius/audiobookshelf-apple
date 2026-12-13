@@ -453,20 +453,30 @@ import Testing
     /// The completion's write moves an audio file into place before its save, so a failed save
     /// rolls back the store but not the move: the file is at its destination and nothing stays
     /// staged. The retry then completes the part without publishing again (the same file stays).
-    @Test func aCompletionSavedAfterItsFileWasPublishedDoesNotPublishAgain() async throws {
+    @Test(arguments: [false, true])
+    func aCompletionSavedAfterItsFileWasPublishedDoesNotPublishAgain(isCover: Bool) async throws {
         let gate = StubGate()
         let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
         let partID = UUID()
-        let record = try await harness.addRecord(parts: [partID])
-        let engine = harness.makeEngine(retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 0))
+        var record = try await harness.addRecord(parts: [partID])
+        if isCover {
+            var seed = record
+            seed.parts[0].state = .completed
+            _ = try await harness.localItems.upsertFromDownload(seed)
+            record.parts[0].kind = .cover
+            record.parts[0].destinationRelativePath = "li_1/cover.jpg"
+            _ = try await harness.store.upsertRecord(record)
+        }
+        let clock = FiringClock()
+        let engine = harness.makeEngine(clock: clock)
         await engine.start(partIDs: [partID])
         await harness.waitForRequests(1)
         await harness.store.failNextCommit(with: TestError())
 
         try await postMovedFile(partID, harness: harness, engine: engine)
-        await engine.processPendingEvents()
+        _ = await clock.started.first { _ in true }
 
-        let destination = harness.fileURL("li_1/1.mp3")
+        let destination = harness.fileURL(isCover ? "li_1/cover.jpg" : "li_1/1.mp3")
         let staged = {
             (try? FileManager.default.contentsOfDirectory(
                 atPath: harness.locations.incomingRoot.path(percentEncoded: false))) ?? []
@@ -481,13 +491,107 @@ import Testing
         #expect(staged().isEmpty)
         let published = try #require(fileNumber())
 
-        #expect(await engine.activate())
+        clock.fire()
         #expect(await engine.nextRecordComplete() != nil)
         #expect(try await harness.store.record(id: record.id) == nil)
         #expect(fileNumber() == published)
         #expect((try? Data(contentsOf: destination)) == Data("audio-bytes".utf8))
         #expect(staged().isEmpty)
         #expect(harness.requests.count == 1)
+    }
+
+    /// An absent staged source is not evidence of an earlier move, even when old bytes happen
+    /// to occupy the destination. Covers use their real descriptor-relative publisher too.
+    @Test(arguments: [false, true], [false, true])
+    func missingStagedBytesFailPublication(hasOldDestination: Bool, isCover: Bool) async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        var record = try await harness.addRecord(parts: [partID])
+        if isCover {
+            record.parts[0].kind = .cover
+            _ = try await harness.store.upsertRecord(record)
+        }
+        let destination = harness.fileURL("li_1/1.mp3")
+        if hasOldDestination {
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("older-bytes".utf8).write(to: destination)
+        }
+        let engine = harness.makeEngine(retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 0))
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        let task = try #require(await harness.session?.session.allTasks.first { $0.partID == partID })
+        let missing = harness.locations.stagedFile(partID: partID, attemptID: try #require(task.attemptID))
+
+        await engine.delegate.post(.completed(task, .staged(bytes: 11, file: missing)))
+        await engine.processPendingEvents()
+
+        let part = try #require(try await harness.store.part(id: partID))
+        #expect(part.state == .failed)
+        #expect(part.lastErrorCode == DownloadFailureCode.fileSystem.rawValue)
+        #expect(part.retryCount == 1)
+        #expect(try await harness.localItems.allItems().isEmpty)
+        #expect((try? Data(contentsOf: destination)) == (hasOldDestination ? Data("older-bytes".utf8) : nil))
+    }
+
+    /// Proof retained after a failed save belongs neither to another item nor to a later
+    /// explicit download of the same item. Deletion also makes the old completion unstartable.
+    @Test(arguments: [false, true])
+    func publicationProofDoesNotSurviveRecordDeletion(replacing: Bool) async throws {
+        let gate = StubGate()
+        let harness = try await DownloadHarness { _ in .status(200, gate: gate) }
+        let partID = UUID()
+        let record = try await harness.addRecord(parts: [partID])
+        let engine = harness.makeEngine(retryPolicy: RetryPolicy(baseDelay: .zero, maxDelay: .zero, maxRetries: 0))
+        await engine.start(partIDs: [partID])
+        await harness.waitForRequests(1)
+        await harness.store.failNextCommit(with: TestError())
+        try await postMovedFile(partID, harness: harness, engine: engine)
+        await engine.processPendingEvents()
+        #expect(try await harness.store.part(id: partID)?.state == .running)
+        #expect(
+            !FileManager.default.fileExists(
+                atPath: harness.locations.stagedFile(
+                    partID: partID, attemptID: try #require(try await harness.store.part(id: partID)?.attemptID)
+                ).path(percentEncoded: false)))
+
+        var unrelated = record
+        unrelated.id = UUID()
+        unrelated.key.libraryItemId = "li_2"
+        unrelated.relativeDirectory = "li_2"
+        unrelated.parts[0].id = UUID()
+        unrelated.parts[0].destinationRelativePath = "li_2/1.mp3"
+        _ = try await harness.store.upsertRecord(unrelated)
+        await engine.start(partIDs: unrelated.parts.map(\.id))
+        await harness.waitForRequests(2)
+        try await postMovedFile(unrelated.parts[0].id, harness: harness, engine: engine)
+        await engine.processPendingEvents()
+        #expect(try await harness.localItems.allItems().map(\.libraryItemId) == ["li_2"])
+
+        #expect(try await harness.store.deleteRecord(record.id) != nil)
+        // As in cleanup after cancellation, remove the bytes of the invalidated record.
+        try FileManager.default.removeItem(at: harness.fileURL("li_1/1.mp3"))
+        #expect(await engine.activate())
+        await engine.processPendingEvents()
+        #expect(!harness.fileExists("li_1/1.mp3"))
+        #expect(try await harness.localItems.allItems().map(\.libraryItemId) == ["li_2"])
+
+        if replacing {
+            let freshID = UUID()
+            _ = try await harness.addRecord(parts: [freshID])
+            await engine.start(partIDs: [freshID])
+            await harness.waitForRequests(3)
+            let task = try #require(await harness.session?.session.allTasks.first { $0.partID == freshID })
+            let missing = harness.locations.stagedFile(partID: freshID, attemptID: try #require(task.attemptID))
+            await engine.delegate.post(.completed(task, .staged(bytes: 11, file: missing)))
+            await engine.processPendingEvents()
+            let part = try #require(try await harness.store.part(id: freshID))
+            #expect(part.state == .failed)
+            #expect(part.lastErrorCode == DownloadFailureCode.fileSystem.rawValue)
+            #expect(!harness.fileExists("li_1/1.mp3"))
+            #expect(try await harness.localItems.allItems().map(\.libraryItemId) == ["li_2"])
+        }
     }
 
     /// A file that can't be published counts toward the part's retries like a failed transfer,
