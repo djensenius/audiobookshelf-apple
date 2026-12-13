@@ -9,7 +9,8 @@ import Foundation
 /// session. It stays stored under its originating session and connection, and is retried when the
 /// quarantine is released: the next sign-in or reconnect, or the user's manual retry
 /// (``ProgressSyncer/drainPendingProgress(releasingQuarantine:)``). A released close then follows the
-/// ordinary close rules (ADR 0007), including 404 and age reconciliation.
+/// ordinary 404 and age reconciliation rules (ADR 0007); a failed non-permanent attempt
+/// keeps the time visible and waits for the next release request.
 public struct QuarantinedListening: Equatable, Sendable {
     /// The sessions with time kept.
     public var sessionCount: Int
@@ -24,6 +25,10 @@ public struct QuarantinedListening: Equatable, Sendable {
     }
 
     public var isEmpty: Bool { sessionCount == 0 }
+
+    /// Whether the notice has a duration that rounds to at least one whole second. Smaller
+    /// values are still retained; hiding their notice avoids an empty elapsed-duration label.
+    public var hasDisplayableDuration: Bool { !isEmpty && seconds.isFinite && seconds >= 0.5 }
 }
 
 /// What ``ProgressSyncer`` knew of a session's quarantine when its close was captured (#724).

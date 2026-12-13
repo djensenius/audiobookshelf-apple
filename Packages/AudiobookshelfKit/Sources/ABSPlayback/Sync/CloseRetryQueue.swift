@@ -240,11 +240,17 @@ extension ProgressSyncer {
                     unsaved = close
                 }
             }
-            // The mark follows the settlement: set for a 403, or a suppressed quarantined close
-            // kept for sign-in, and cleared when anything else settled it (success, 404, another error).
+            // A failed close of time already kept after 403 remains visible and waits for another
+            // release. A transient failure is not evidence that the retained time synchronized.
             var isForbidden = false
-            if case .failure(let error) = result { isForbidden = Self.isAmbiguousForbidden(error) }
-            let keepsQuarantine = settlement != .finished && (isForbidden || settlement == .quarantined)
+            var keepsAfterFailure = false
+            if case .failure(let error) = result {
+                isForbidden = Self.isAmbiguousForbidden(error)
+                keepsAfterFailure =
+                    quarantine.keepsTime && endReason != .accountRemoved && !Self.isPermanent(error)
+            }
+            let keepsQuarantine =
+                settlement != .finished && (isForbidden || settlement == .quarantined || keepsAfterFailure)
             queue.quarantined[closing.sessionID] = keepsQuarantine ? close.timeListened : nil
             self?.publishQuarantinedListening()
             // A close kept to retry, or one whose settlement couldn't be saved, waits for a drain.
@@ -391,10 +397,14 @@ extension ProgressSyncer {
             }
             let settlement = await Self.settleClose(close, after: result, store: store, now: clock.now())
             var isForbidden = false
-            if case .failure(let error) = result { isForbidden = Self.isAmbiguousForbidden(error) }
-            if settlement == .quarantined || (settlement == .storeFailed && isForbidden) {
-                // A 403 is marked whether or not its outcome was saved, so a failing store can't
-                // restart the automatic retries; the newest state waits to be saved (#724).
+            var keepsAfterFailure = false
+            if case .failure(let error) = result {
+                isForbidden = Self.isAmbiguousForbidden(error)
+                keepsAfterFailure = isQuarantined && !Self.isPermanent(error)
+            }
+            if settlement != .finished && (settlement == .quarantined || isForbidden || keepsAfterFailure) {
+                // Keep a failed release marked even when the outcome could not be saved: the
+                // notice remains honest and only a new trigger may make another attempt.
                 closeQueue.quarantined[close.sessionID] = close.timeListened
                 if settlement == .storeFailed, case .failure(let error) = result {
                     closeQueue.holdUnsaved(Self.keptClose(close, after: error, now: clock.now()))

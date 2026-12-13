@@ -555,6 +555,59 @@ struct ForbiddenSessionSyncTests {
         #expect(try await f.queued().first?.attempts == 2)
     }
 
+    @Test(arguments: [0.0, 0.2, 0.49, 0.5, 1.0])
+    func theNoticeRequiresADisplayableWholeSecondWithoutDiscardingTime(seconds: Double) {
+        let listening = QuarantinedListening(sessionCount: 1, seconds: seconds)
+        #expect(listening.hasDisplayableDuration == (seconds >= 0.5))
+        #expect(listening.seconds == seconds)
+        #expect(!QuarantinedListening(sessionCount: 0, seconds: seconds).hasDisplayableDuration)
+    }
+
+    // MARK: A failed close retry keeps the notice
+
+    @Test(arguments: [APIError.network(.cannotConnectToHost), .timedOut, .http(status: 429, message: nil)])
+    func aFailedReleasedCloseKeepsTheNoticeAndWaitsForAnotherTrigger(error: APIError) async throws {
+        let f = try CloseRetryFixture()
+        try await f.stopSessionOneForbidden()
+        f.s.service.state.withLock { $0.closeErrors = [error] }
+        f.s.h.clock.advance(by: f.s.syncer.reconcileDelay)
+
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.syncer.quarantinedListening == QuarantinedListening(sessionCount: 1, seconds: 5))
+        #expect(try await f.queued().map(\.timeListened) == [5])
+        await f.drainWhenDue()
+        #expect(f.s.service.closes.count == 1)
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+        #expect(f.s.service.closes.count == 2)
+        #expect(f.s.syncer.quarantinedListening == .empty)
+        #expect(try await f.queued().isEmpty)
+        #expect(try await f.listened("session-1") == 20)
+    }
+
+    @Test(arguments: [APIError.network(.cannotConnectToHost), .timedOut, .http(status: 429, message: nil)])
+    func aQuarantinedLiveSessionsFailedCloseKeepsTheNotice(error: APIError) async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 30)
+        f.s.h.service.state.withLock { $0.closeFailure = error }
+
+        f.s.coordinator.stop()
+        await f.s.coordinator.waitForPendingCloses()
+        await f.s.syncer.closeQueue.waitForCaptures()
+
+        #expect(f.s.syncer.quarantinedListening == QuarantinedListening(sessionCount: 1, seconds: 30))
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        await f.drainWhenDue()
+        #expect(f.s.service.closes.isEmpty)
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+        #expect(f.s.service.closes.map(\.id) == ["session-1"])
+        #expect(f.s.syncer.quarantinedListening == .empty)
+        #expect(try await f.queued().isEmpty)
+        #expect(try await f.listened("session-1") == 30)
+    }
+
     // MARK: A failed live retry (Copilot C4)
 
     /// A live retry that never reaches the server keeps the notice, with the safe time, and the

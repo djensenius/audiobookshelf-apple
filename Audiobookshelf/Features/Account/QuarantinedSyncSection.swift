@@ -15,7 +15,7 @@ struct QuarantinedSyncSection: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        if let control, !control.listening.isEmpty {
+        if let control, control.listening.hasDisplayableDuration {
             Section {
                 VStack(alignment: .leading, spacing: ABSSpacing.small) {
                     Text(verbatim: message(seconds: control.listening.seconds))
