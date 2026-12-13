@@ -522,6 +522,49 @@ struct ForbiddenSessionSyncTests {
         #expect(f.s.service.closes.isEmpty)
     }
 
+    /// A failed retry of the newest local save must not let a release reconcile its older
+    /// snapshot. Carrying that snapshot and later sending the newest close would count it twice.
+    @Test func aReleasingDrainWaitsForTheUnsavedReplacementInsteadOfCarryingItsStaleSnapshot() async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 35)
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        f.s.h.service.state.withLock { $0.closeFailure = .forbidden(message: nil) }
+        let persistence = Gate()
+        defer { persistence.open() }
+        f.s.syncer.beforePositionPersistence = { await persistence.wait() }
+        f.s.syncer.closeQueue.reached = { step in
+            if step == .transportSettled { await f.s.store.failNextCommit(with: CocoaError(.fileWriteNoPermission)) }
+        }
+        f.s.coordinator.stop()
+        await f.s.coordinator.waitForPendingCloses()
+        persistence.open()
+        await f.s.syncer.closeQueue.waitForCaptures()
+        f.s.syncer.closeQueue.reached = nil
+        #expect(f.s.syncer.closeQueue.unsaved.map(\.timeListened) == [35])
+
+        await f.s.store.failNextCommit(with: CocoaError(.fileWriteNoPermission))
+        f.s.h.clock.advance(by: f.s.syncer.reconcileDelay)
+        await f.s.syncer.drainPendingProgress(releasingQuarantine: true)
+
+        #expect(f.s.syncer.closeQueue.unsaved.map(\.timeListened) == [35])
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        #expect(f.s.syncer.closeQueue.carried.isEmpty)
+        #expect(f.s.service.closes.isEmpty)
+        #expect(f.given.value.isEmpty)
+
+        // The owed request may proceed once its latest DTO can actually be saved.
+        await f.drainWhenDue()
+        #expect(f.s.syncer.closeQueue.unsaved.isEmpty)
+        #expect(try await f.queued().isEmpty)
+        #expect(f.s.service.closes.map(\.id) == ["session-1"])
+        #expect(try await f.listened("session-1") == 35)
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 15)
+        #expect(try await f.listened("session-2") == 15)
+    }
+
     /// A retried close meets its first 403 and its outcome can't be saved: it is marked quarantined
     /// anyway, so the failing store can't restart the automatic retries, and the newest state is
     /// saved by the next drain without another `/close`.

@@ -96,9 +96,11 @@ final class CloseRetryQueue {
     }
 
     /// Whether the drain's close pass leaves a session's close alone: its capture was under way
-    /// when the pass began, began since, or is under way now.
+    /// when the pass began, began since, is under way now, or has a newer unsaved DTO. Until that
+    /// replacement saves, neither resending nor reconciling the older stored row is authoritative.
     func passLeavesAlone(_ sessionID: String) -> Bool {
         capturing.contains(sessionID) || passCaptures?.contains(sessionID) == true
+            || unsaved.contains { $0.sessionID == sessionID }
     }
 
     /// Holds a close the store couldn't save until a drain saves it. A close of the same session
