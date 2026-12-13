@@ -4,14 +4,15 @@ A native SwiftUI client for a self-hosted [Audiobookshelf](https://www.audiobook
 server, targeting iPhone, iPad, iPhone Duo, Mac, and CarPlay.
 The minimum iOS, iPadOS, and macOS version is 27.0.
 It requires Audiobookshelf server **2.26.0 or newer**
-([ADR 0007](docs/adr/0007-streaming.md)). The owner reports Apple approved the
-CarPlay entitlement; signed-device and real-CarPlay validation remain outstanding.
+([ADR 0007](docs/adr/0007-streaming.md)). The owner confirmed real CarPlay
+operation on 2026-12-12 ([validation](docs/carplay.md)).
 
 > [!WARNING]
 > Follow development and remaining validation on the
 > [issue tracker](https://github.com/djensenius/audiobookshelf-apple/issues).
-> No public TestFlight invitation has been verified; see
-> [TestFlight status](https://github.com/djensenius/audiobookshelf-apple/issues/20).
+> Internal TestFlight builds exist; no public invitation has been verified.
+> See the [release checklist](docs/release-checklist.md) for remaining work and
+> [TestFlight workflow](https://github.com/djensenius/audiobookshelf-apple/issues/20).
 
 ## Staying signed in
 
