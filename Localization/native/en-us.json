@@ -343,7 +343,7 @@
   "MessageLibraryFilterNoValues": "Nothing to filter by in this group.",
   "MessageLibraryItemsLoadFailed": "Couldn't load this library's items.",
   "MessageLibraryPickerHint": "Switches the library this window shows.",
-  "MessageListeningTimeNotSynced": "The server didn't accept {0} of your listening time. This device is keeping it and will try again when you sign in or reconnect.",
+  "MessageListeningTimeNotSynced": "Sync hasn't been confirmed for {0} of your listening time. This device is keeping it and will try again when you sign in or reconnect.",
   "MessageListeningTimeStillNotSynced": "Still couldn't sync. This device is still keeping your listening time.",
   "MessageLocalItemLoadFailed": "Couldn't load this download.",
   "MessageLocalItemNotFound": "This download isn't on this device anymore.",
