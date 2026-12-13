@@ -82,8 +82,8 @@ Same-book reopen gets a new source; late loads becoming ready do not revive the
 old one. Ordinary file loading and progress stay independent.
 
 A loaded model can admit an immutable `ReaderProvisionalText` only using the
-current binding and the request's originally captured source. The fence's metadata check is the **ADMISSION/RETRIEVAL
-linearization point**. Account revocation after that point cannot recall the
+current binding and the request's originally captured source. The fence's
+metadata check is the **ADMISSION/RETRIEVAL linearization point**. Account revocation after that point cannot recall the
 already admitted historical value; every future access through the model needs
 another admission. A successful pairing operation has the same admission
 semantics. It is not a reusable permission for later highlight, seek or display.
@@ -114,6 +114,17 @@ explicit liveness limitation, not instantaneous proof publication to the UI.
 Unknown proof and expired/absent credentials continue to deny derived work.
 These rules do not tear down ordinary offline reading or repair unrelated
 account reconciliation policy.
+
+Reconnects that publish `.restoring` temporarily make derived readiness nil.
+The view retires its binding and later mints a new open UUID, even if credential
+proof and epoch are unchanged. Ordinary reading is unaffected, but future
+pairing/follow-along consumers must expect in-flight derived work to be cancelled
+and confirmations to belong to the replacement binding. This conservative churn
+is intentional here, not a guarantee of derived continuity across reconnect.
+
+`ReaderProvisionalText` deliberately has no Equatable conformance: Unicode
+canonical equality of strings or file requests must not be mistaken for exact
+UTF-8/UTF-16 or byte-source equivalence by a later CFI consumer.
 
 ## Validation
 

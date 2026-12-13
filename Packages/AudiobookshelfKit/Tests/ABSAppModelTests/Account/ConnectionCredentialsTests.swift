@@ -46,7 +46,8 @@ private final class CallCounter: Sendable {
         let keychain = InMemoryKeychain()
         let id = UUID()
         let vault = CredentialVault(keychain: keychain)
-        try vault.setCredentials(session: StoredSession(tokens: first, openIDSession: nil),
+        try vault.setCredentials(
+            session: StoredSession(tokens: first, openIDSession: nil),
             customHeaders: [:], sessionInstanceID: nil, for: id)
         let credentials = ConnectionCredentials(connectionID: id, vault: vault) { _, _ in }
         #expect(!credentials.activationFence.readerActivation().isCurrent)
@@ -80,7 +81,8 @@ private final class CallCounter: Sendable {
             return true
         }
         let expiry = Task {
-            await credentials.expireSession(ifCurrent: snapshot, authority: snapshot.activationEpoch,
+            await credentials.expireSession(
+                ifCurrent: snapshot, authority: snapshot.activationEpoch,
                 afterRefreshes: false)
         }
         await notifying.arrived()

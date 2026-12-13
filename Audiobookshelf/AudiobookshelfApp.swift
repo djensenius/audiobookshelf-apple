@@ -99,7 +99,8 @@ struct AudiobookshelfApp: App {
                     .environment(\.downloadedEbookFile, downloadedEbookFile)
                     .environment(\.ebookCredentials, ebookCredentials)
                     .modifier(
-                        ReaderContentEnvironment(lifecycle: environment.lifecycle, accounts: environment.accounts))
+                        ReaderContentEnvironment(lifecycle: environment.lifecycle, accounts: environment.accounts)
+                    )
                     .modifier(AppThemeModifier(settings: settings))
             }
 

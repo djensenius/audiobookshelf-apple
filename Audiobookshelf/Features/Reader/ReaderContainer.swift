@@ -31,8 +31,7 @@ extension EnvironmentValues {
     /// A trusted readiness event, separate from ordinary reader file/client/progress identity.
     @Entry var readerContentReadiness: ReaderContentReadiness?
     /// Source-owned derived-content binding; nil never disables ordinary/offline reading.
-    @Entry var makeReaderContentSource:
-        (@MainActor (EbookFileRequest, ReaderContentReadiness) -> ReaderContentSource?)?
+    @Entry var makeReaderContentSource: (@MainActor (EbookFileRequest, ReaderContentReadiness) -> ReaderContentSource?)?
     /// The generation-checked credentials ebook fetches use, shared with downloads
     /// (``AccountDownloadCredentials`` over `AccountManager.downloadAccess(for:read:)`); `nil`
     /// without an account manager, when the fetch uses the serving client.
@@ -48,9 +47,11 @@ struct ReaderContentEnvironment: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.readerContentReadiness, lifecycle.readerContentReadiness)
-            .environment(\.makeReaderContentSource, { request, readiness in
-                accounts?.makeReaderContentSource(request: request, ready: readiness.session)
-            })
+            .environment(
+                \.makeReaderContentSource,
+                { request, readiness in
+                    accounts?.makeReaderContentSource(request: request, ready: readiness.session)
+                })
     }
 }
 

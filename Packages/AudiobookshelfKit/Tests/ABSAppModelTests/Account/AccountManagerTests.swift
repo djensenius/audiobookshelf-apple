@@ -438,6 +438,72 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         #expect(source.admitProvisionalText("old") == nil)
     }
 
+    @Test(arguments: ["itemID", "fileIno", "fileExtension", "version"])
+    func readerRequestBindingRejectsUnicodeCanonicalEquivalence(field: String) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let id = try await signIn(manager, to: FakeServer())
+        let lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager))
+        await lifecycle.start()
+        let ready = try #require(lifecycle.readySession)
+        let nfc = "caf\u{00E9}"
+        let nfd = "cafe\u{0301}"
+        #expect(nfc == nfd)
+        #expect(!nfc.utf8.elementsEqual(nfd.utf8))
+        var request = readerRequest(id)
+        var other = request
+        switch field {
+        case "itemID": request.itemID = nfc; other.itemID = nfd
+        case "fileIno": request.fileIno = nfc; other.fileIno = nfd
+        case "fileExtension": request.fileExtension = nfc; other.fileExtension = nfd
+        case "version": request.version = nfc; other.version = nfd
+        default: Issue.record("Unknown request field"); return
+        }
+        let source = try #require(manager.makeReaderContentSource(request: other, ready: ready))
+        let loader = EbookFileLoader(directory: readerTemporaryDirectory(), fetcher: FakeEbookFetcher())
+        let model = ReaderContainerModel(
+            request: request, kind: .epub, loader: loader, progress: nil, serverProgress: nil,
+            derivedContentSource: source)
+        #expect(model.derivedContentSource == nil)
+        model.bindDerivedContentSource(source)
+        #expect(model.derivedContentSource == nil)
+        let exact = ReaderContainerModel(
+            request: other, kind: .epub, loader: loader, progress: nil, serverProgress: nil,
+            derivedContentSource: source)
+        #expect(exact.derivedContentSource === source)
+        model.releaseFile()
+        exact.releaseFile()
+    }
+
+    @Test func readerPairingRejectsUnicodeCanonicalItemEquivalence() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let id = try await signIn(manager, to: FakeServer())
+        let lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager))
+        await lifecycle.start()
+        let ready = try #require(lifecycle.readySession)
+        let nfc = "caf\u{00E9}"
+        let nfd = "cafe\u{0301}"
+        let source = try #require(manager.makeReaderContentSource(request: readerRequest(id, item: nfc), ready: ready))
+        let authority = source.pairingAuthority
+        let session = try #require(authority.sessionToken)
+        let item = try #require(EPUBPairIdentity.Item(libraryID: "lib", itemID: nfd))
+        let wrongPair = try #require(
+            EPUBPairIdentity(
+                account: ready.identity, ebookItem: item, ebookSourceID: "opaque",
+                audioItem: item, audioSourceIDs: ["audio"]))
+        #expect(
+            authority.pairing.beginSelection(session: session, suggestion: EPUBPairSuggestion(pair: wrongPair)) == nil)
+        let exactItem = try #require(EPUBPairIdentity.Item(libraryID: "lib", itemID: nfc))
+        let exactPair = try #require(
+            EPUBPairIdentity(
+                account: ready.identity, ebookItem: exactItem, ebookSourceID: "opaque",
+                audioItem: item, audioSourceIDs: ["audio"]))
+        #expect(
+            authority.pairing.beginSelection(session: session, suggestion: EPUBPairSuggestion(pair: exactPair)) != nil)
+        source.retire()
+    }
+
     @Test func readerCloseRevokesDerivedIntentButKeepsFilePinnedUntilDisappear() async throws {
         let harness = try Harness()
         let manager = harness.makeManager()

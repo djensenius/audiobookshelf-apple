@@ -2,7 +2,7 @@ import Foundation
 
 /// An admitted historical value, NOT a capability to highlight, seek, or present current content.
 /// Source lifetime admission says nothing about DOM safety, visibility, byte identity or narration.
-public struct ReaderProvisionalText: Sendable, Equatable {
+public struct ReaderProvisionalText: Sendable {
     public let text: String
     public let request: EbookFileRequest
     /// Distinguishes release/reopen of even the exact same file request.
@@ -40,6 +40,8 @@ public final class ReaderContentSource {
     /// needs another admission. This is not instantaneous recall of values or displayed pixels.
     var isCurrent: Bool { !retired && activation.isCurrent }
 
+    /// Match all five stored request fields. If EbookFileRequest gains a field, extend this
+    /// origin comparison too; its synthesized Unicode-canonical equality is not sufficient.
     func matches(_ other: EbookFileRequest) -> Bool {
         request.connectionID == other.connectionID
             && request.itemID.utf8.elementsEqual(other.itemID.utf8)
