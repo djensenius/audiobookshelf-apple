@@ -522,6 +522,71 @@ struct ForbiddenSessionSyncTests {
         #expect(f.s.service.closes.isEmpty)
     }
 
+    /// A first 404 proves the final close never applied. If removing an older snapshot fails,
+    /// the newest time and that proof must survive until local cleanup can finish.
+    @Test(arguments: [false, true])
+    func aFirst404WithFailedSnapshotDeletionKeepsTheNewestUnappliedTime(deletionFailsAgain: Bool) async throws {
+        let f = try CloseRetryFixture()
+        f.s.service.state.withLock { $0.syncErrors = [.forbidden(message: nil)] }
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 35)
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        f.s.h.service.state.withLock { $0.closeFailure = .notFound }
+        let persistence = Gate()
+        defer { persistence.open() }
+        f.s.syncer.beforePositionPersistence = { await persistence.wait() }
+        f.s.syncer.closeQueue.reached = { step in
+            if step == .transportSettled { await f.s.store.failNextCommit(with: CocoaError(.fileWriteNoPermission)) }
+        }
+        f.s.coordinator.stop()
+        await f.s.coordinator.waitForPendingCloses()
+        persistence.open()
+        await f.s.syncer.closeQueue.waitForCaptures()
+        f.s.syncer.closeQueue.reached = nil
+        #expect(try await f.queued().map(\.timeListened) == [30])
+        #expect(f.s.syncer.closeQueue.carried.isEmpty)
+
+        if deletionFailsAgain {
+            await f.s.store.failNextCommit(with: CocoaError(.fileWriteNoPermission))
+            await f.drainWhenDue()
+            #expect(try await f.queued().map(\.timeListened) == [30])
+            #expect(f.s.syncer.closeQueue.carried.isEmpty)
+        }
+        await f.drainWhenDue()
+
+        #expect(try await f.queued().isEmpty)
+        #expect(f.s.service.closes.isEmpty)
+        #expect(f.given.value.isEmpty)
+        #expect(!f.s.service.log.contains("records a"))
+        #expect(f.s.syncer.closeQueue.carried.map { $0.seconds } == [35])
+        await f.s.coordinator.play(itemID: "a")
+        await f.s.play(for: 15)
+        #expect(try await f.listened("session-2") == 50)
+    }
+
+    @Test func missingCloseReceiptsAreBoundedCoalescedAndDroppedOnDetach() async throws {
+        let f = try CloseRetryFixture()
+        try await f.stopSessionOneForbidden()
+        let close = try #require(try await f.queued().first)
+        let queue = f.s.syncer.closeQueue
+        queue.holdMissingSettlement(close)
+        var latest = close
+        latest.timeListened = 35
+        queue.holdMissingSettlement(latest)
+        #expect(queue.missingSettlements.map(\.timeListened) == [35])
+        #expect(queue.passLeavesAlone(close.sessionID))
+        #expect(!queue.passLeavesAlone("an-unrelated-session"))
+        for index in 0..<(CloseRetryQueue.unsavedLimit + 1) {
+            var other = close
+            other.sessionID = "missing-\(index)"
+            queue.holdMissingSettlement(other)
+        }
+        #expect(queue.missingSettlements.count == CloseRetryQueue.unsavedLimit)
+        #expect(!queue.passLeavesAlone(close.sessionID))
+        f.s.syncer.detach()
+        #expect(queue.missingSettlements.isEmpty)
+    }
+
     /// A failed retry of the newest local save must not let a release reconcile its older
     /// snapshot. Carrying that snapshot and later sending the newest close would count it twice.
     @Test func aReleasingDrainWaitsForTheUnsavedReplacementInsteadOfCarryingItsStaleSnapshot() async throws {

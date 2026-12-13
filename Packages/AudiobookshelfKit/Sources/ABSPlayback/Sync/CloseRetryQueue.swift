@@ -44,6 +44,9 @@ final class CloseRetryQueue {
     /// only this holds them, so each drain saves them first. At most ``unsavedLimit``, the oldest
     /// dropped first; dropped on detach, as no drain follows.
     fileprivate(set) var unsaved: [PendingSessionCloseDTO] = []
+    /// A first 404 proved these final closes never applied, but deleting an older snapshot
+    /// failed. Keep the newest DTO and that proof until local deletion can precede its carry.
+    fileprivate(set) var missingSettlements: [PendingSessionCloseDTO] = []
     static let unsavedLimit = 16
     /// Listening time of closes the server never applied, by media, for that media's next loaded
     /// session to report (``ProgressSyncer/creditCarriedListening()``). At most ``unsavedLimit``
@@ -96,11 +99,26 @@ final class CloseRetryQueue {
     }
 
     /// Whether the drain's close pass leaves a session's close alone: its capture was under way
-    /// when the pass began, began since, is under way now, or has a newer unsaved DTO. Until that
-    /// replacement saves, neither resending nor reconciling the older stored row is authoritative.
+    /// when the pass began, began since, is under way now, has a newer unsaved DTO, or has a known
+    /// first-404 settlement waiting on deletion. The older stored row is not authoritative yet.
     func passLeavesAlone(_ sessionID: String) -> Bool {
         capturing.contains(sessionID) || passCaptures?.contains(sessionID) == true
             || unsaved.contains { $0.sessionID == sessionID }
+            || missingSettlements.contains { $0.sessionID == sessionID }
+    }
+
+    /// Holds a known-unapplied close whose snapshot could not be removed. A later drain retries
+    /// only local cleanup; another network attempt or record lookup would lose the first-404 proof.
+    func holdMissingSettlement(_ close: PendingSessionCloseDTO) {
+        if let index = missingSettlements.firstIndex(where: { $0.sessionID == close.sessionID }) {
+            missingSettlements[index] = close
+        } else {
+            missingSettlements.append(close)
+        }
+        while missingSettlements.count > Self.unsavedLimit {
+            ProgressSyncer.logDroppedClose(
+                missingSettlements.removeFirst().timeListened, reason: "too many missing closes couldn't be settled")
+        }
     }
 
     /// Holds a close the store couldn't save until a drain saves it. A close of the same session
@@ -115,13 +133,18 @@ final class CloseRetryQueue {
         }
     }
 
-    /// Drops the unsaved closes and the carried listening time, which no drain or session will
-    /// report once the syncer is detached.
+    /// Drops the unsaved closes, known-unapplied receipts and carried listening time, which no
+    /// drain or session will report once the syncer is detached.
     func dropUnsaved() {
         for close in unsaved {
             ProgressSyncer.logDroppedClose(close.timeListened, reason: "it was never saved and the syncer detached")
         }
         unsaved = []
+        for close in missingSettlements {
+            ProgressSyncer.logDroppedClose(
+                close.timeListened, reason: "its missing-session settlement was never saved and the syncer detached")
+        }
+        missingSettlements = []
         quarantined = [:]
         for held in carried {
             ProgressSyncer.logDroppedClose(held.seconds, reason: "it was carried and the syncer detached")
@@ -225,8 +248,11 @@ extension ProgressSyncer {
             {
                 // The server no longer had the session when the attempt arrived, so nothing
                 // applied (ADR 0007): its listening time goes to the media's next session.
-                settlement =
-                    await self.settleMissingClose(close, .notApplied, stored: stored) ? .finished : .storeFailed
+                let settled = await self.settleMissingClose(close, .notApplied, stored: stored)
+                if !settled, !self.isDetached, !self.isTransportQuiesced {
+                    queue.holdMissingSettlement(close)
+                }
+                settlement = settled ? .finished : .storeFailed
             } else {
                 settlement = await Self.settleClose(close, after: result, store: store, now: now, stored: stored)
             }
@@ -270,9 +296,9 @@ extension ProgressSyncer {
         }
     }
 
-    /// Saves the closes the capture couldn't (``CloseRetryQueue/unsaved``), first in each drain:
-    /// it needs only the store, and a relaunch would lose them. If a save fails again, the rest
-    /// wait for the next drain, which this one's failure schedules.
+    /// Retries local writes and first-404 settlement cleanup before each drain's network work.
+    /// Only memory holds unsaved closes and known-unapplied receipts; a relaunch loses them. If
+    /// a write fails again its DTO stays held, and this drain's failure schedules another try.
     func saveUnsavedCloses() async {
         while let close = closeQueue.unsaved.first {
             do {
@@ -283,6 +309,18 @@ extension ProgressSyncer {
                 return
             }
             if let index = closeQueue.unsaved.firstIndex(of: close) { closeQueue.unsaved.remove(at: index) }
+        }
+        // Preserve the exact known-unapplied final DTO if its older snapshot could not be
+        // deleted. Delete first, then carry once; a failure leaves its stored row excluded below.
+        for close in closeQueue.missingSettlements {
+            guard !isDetached, !isTransportQuiesced else { return }
+            guard await settleMissingClose(close, .notApplied, stored: true) else {
+                drainOutcome.failed = true
+                continue
+            }
+            if let index = closeQueue.missingSettlements.firstIndex(of: close) {
+                closeQueue.missingSettlements.remove(at: index)
+            }
         }
     }
 
