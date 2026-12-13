@@ -259,6 +259,9 @@ final class StubSessionService: PlaybackSessionService {
         var resolutions = 0
         var canceledResolutions = 0
         var closeError: APIError?
+        /// With a session client, fails the `/close` before it reaches the model, like a failed
+        /// connection (`closeError` applies only without one).
+        var closeFailure: APIError?
         var refreshes = 0
         /// The `rejected` token of each refresh.
         var refreshedTokens: [String?] = []
@@ -399,14 +402,15 @@ final class StubSessionService: PlaybackSessionService {
     }
 
     func closeSession(id: String, report: PlaybackSyncReport?) async throws {
-        let (gate, error) = state.withLock { state in
+        let (gate, error, failure) = state.withLock { state in
             state.closes.append(id)
             state.closeReports[id] = report
             state.log.append("close \(id)")
-            return (state.closeGates.removeValue(forKey: id), state.closeError)
+            return (state.closeGates.removeValue(forKey: id), state.closeError, state.closeFailure)
         }
         await gate?.wait()
         if Task.isCancelled { state.withLock { $0.canceledCloses.append(id) } }
+        if let failure { throw failure }
         if let client = state.withLock({ $0.sessionClient }) {
             try await client.model.close(client, id: id, report: report)
             state.withLock { $0.log.append("close \(id) done") }

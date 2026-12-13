@@ -45,6 +45,7 @@ struct AccountView: View {
                     }
                 }
             }
+            QuarantinedSyncSection()
             Section {
                 NavigationLink(value: Route.servers) {
                     label("ButtonSwitchServerUser", systemImage: "server.rack")

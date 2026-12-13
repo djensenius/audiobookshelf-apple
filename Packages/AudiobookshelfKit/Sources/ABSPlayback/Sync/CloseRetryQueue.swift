@@ -15,6 +15,8 @@ private let logger = Logger(subsystem: "org.davidjensenius.Audiobookshelf", cate
 ///   time carried into the media's next session (``CloseRetryQueue/carried``, ADR 0007);
 /// - suppressed (the account ended), or rejected for good (400, 410, 422): removed, and its
 ///   listening time logged as dropped;
+/// - 403 (ambiguous, #724): kept and quarantined, so no automatic drain resends it; only a drain
+///   that releases the quarantine (``ProgressSyncer/drainPendingProgress(releasingQuarantine:)``) does;
 /// - any other failure: kept. One that may have reached the server (a timeout, a lost
 ///   response, 5xx) isn't resent before ``ProgressSyncer/reconcileDelay``, so the original has
 ///   either applied (the server then answers the resend with 404, because a close removes the
@@ -33,18 +35,43 @@ final class CloseRetryQueue {
     /// those begun since. Drains run one at a time, so one pass owns it; `nil` outside a pass.
     fileprivate(set) var passCaptures: Set<String>?
     fileprivate var captures: [UUID: Task<Void, Never>] = [:]
+    /// Retained captures outlive their syncer. Keep the final account-end reason here so
+    /// sign-out/expiry retention does not depend on that syncer still existing at settlement.
+    var accountEndReason: PlaybackStopReason?
     /// Test seam: hears each admission verdict, in order. Nothing keeps them otherwise.
     var verdictGiven: (@MainActor (_ sessionID: String, _ verdict: DeferredReportAdmission) -> Void)?
     /// Captured closes kept to retry that the store couldn't save, their first save included:
     /// only this holds them, so each drain saves them first. At most ``unsavedLimit``, the oldest
     /// dropped first; dropped on detach, as no drain follows.
     fileprivate(set) var unsaved: [PendingSessionCloseDTO] = []
+    /// A first 404 proved these final closes never applied, but deleting an older snapshot
+    /// failed. Keep the newest DTO and that proof until local deletion can precede its carry.
+    fileprivate(set) var missingSettlements: [PendingSessionCloseDTO] = []
     static let unsavedLimit = 16
     /// Listening time of closes the server never applied, by media, for that media's next loaded
     /// session to report (``ProgressSyncer/creditCarriedListening()``). At most ``unsavedLimit``
     /// media, the oldest dropped first. Only memory holds it: dropped on detach, and lost on a
     /// relaunch, which undercounts but never counts twice.
     fileprivate(set) var carried: [(key: MediaKey, seconds: TimeInterval)] = []
+    /// The listening time of kept closes the server answered 403 (#724), by session. Their rows
+    /// stay in the store; automatic drains skip them, and a drain that releases the quarantine
+    /// resends them. Only memory holds the mark, so a new scope's first drain retries them.
+    var quarantined: [String: TimeInterval] = [:] {
+        didSet {
+            if triedFor.count > quarantined.count || !triedFor.keys.allSatisfy({ quarantined[$0] != nil }) {
+                triedFor = triedFor.filter { quarantined[$0.key] != nil }
+            }
+        }
+    }
+    /// The release request each quarantined close was last tried under (#724), so one request
+    /// resends it once however many drains it takes. Follows ``quarantined``: an entry goes with
+    /// its mark.
+    var triedFor: [String: Int] = [:]
+
+    /// Whether a quarantined close that no capture is settling is still untried for `request`.
+    func hasUntriedQuarantine(for request: Int) -> Bool {
+        quarantined.keys.contains { !capturing.contains($0) && (triedFor[$0] ?? 0) < request }
+    }
 
     /// The store calls after which state may have moved on (tests).
     enum Step: Sendable {
@@ -72,26 +99,53 @@ final class CloseRetryQueue {
     }
 
     /// Whether the drain's close pass leaves a session's close alone: its capture was under way
-    /// when the pass began, began since, or is under way now.
+    /// when the pass began, began since, is under way now, has a newer unsaved DTO, or has a known
+    /// first-404 settlement waiting on deletion. The older stored row is not authoritative yet.
     func passLeavesAlone(_ sessionID: String) -> Bool {
         capturing.contains(sessionID) || passCaptures?.contains(sessionID) == true
+            || unsaved.contains { $0.sessionID == sessionID }
+            || missingSettlements.contains { $0.sessionID == sessionID }
     }
 
-    /// Holds a close the store couldn't save until a drain saves it.
+    /// Holds a known-unapplied close whose snapshot could not be removed. A later drain retries
+    /// only local cleanup; another network attempt or record lookup would lose the first-404 proof.
+    func holdMissingSettlement(_ close: PendingSessionCloseDTO) {
+        if let index = missingSettlements.firstIndex(where: { $0.sessionID == close.sessionID }) {
+            missingSettlements[index] = close
+        } else {
+            missingSettlements.append(close)
+        }
+        while missingSettlements.count > Self.unsavedLimit {
+            ProgressSyncer.logDroppedClose(
+                missingSettlements.removeFirst().timeListened, reason: "too many missing closes couldn't be settled")
+        }
+    }
+
+    /// Holds a close the store couldn't save until a drain saves it. A close of the same session
+    /// replaces the older one: the newest state is the one a retry saves.
     func holdUnsaved(_ close: PendingSessionCloseDTO) {
+        unsaved.removeAll {
+            $0.key.serverConnectionID == close.key.serverConnectionID && $0.sessionID == close.sessionID
+        }
         unsaved.append(close)
         while unsaved.count > Self.unsavedLimit {
             ProgressSyncer.logDroppedClose(unsaved.removeFirst().timeListened, reason: "too many couldn't be saved")
         }
     }
 
-    /// Drops the unsaved closes and the carried listening time, which no drain or session will
-    /// report once the syncer is detached.
+    /// Drops the unsaved closes, known-unapplied receipts and carried listening time, which no
+    /// drain or session will report once the syncer is detached.
     func dropUnsaved() {
         for close in unsaved {
             ProgressSyncer.logDroppedClose(close.timeListened, reason: "it was never saved and the syncer detached")
         }
         unsaved = []
+        for close in missingSettlements {
+            ProgressSyncer.logDroppedClose(
+                close.timeListened, reason: "its missing-session settlement was never saved and the syncer detached")
+        }
+        missingSettlements = []
+        quarantined = [:]
         for held in carried {
             ProgressSyncer.logDroppedClose(held.seconds, reason: "it was carried and the syncer detached")
         }
@@ -126,7 +180,7 @@ extension ProgressSyncer {
     /// for a later 404's lookup.
     func retainClose(
         _ handoff: PlaybackCloseHandoff, for closing: ClosingSession, ackedTotal: TimeInterval,
-        inFlightTotal: TimeInterval, token: PlaybackPositionToken?
+        inFlightTotal: TimeInterval, token: PlaybackPositionToken?, quarantine: QuarantinedClose = .none
     ) {
         guard handoff.report.timeListened > 0, closing.key.serverConnectionID == service.serverConnectionID
         else { return }
@@ -147,11 +201,12 @@ extension ProgressSyncer {
             if (try? await handoff.position.wait()) != nil, let token {
                 editedAt = await store.committedPlaybackEdit(token, for: closing.key)
             }
-            let close = PendingSessionCloseDTO(
+            var close = PendingSessionCloseDTO(
                 key: closing.key, sessionID: closing.sessionID, currentTime: report.currentTime,
                 timeListened: report.timeListened, duration: report.duration, positionEditedAt: editedAt,
                 capturedAt: clock.now(), ackedTotal: ackedTotal, inFlightTotal: inFlightTotal)
-            var stored = false
+            // A quarantined session's snapshot row (#724) is this close's row: settling it deletes it.
+            var stored = quarantine.hasSnapshotRow
             if handoff.transport.result == nil, editedAt != nil {
                 // The attempt may reach the server: a relaunch waits before resending it.
                 var inFlight = close
@@ -174,25 +229,66 @@ extension ProgressSyncer {
             await queue.reached?(.transportSettled)
             let now = clock.now()
             let settlement: CloseSettlement
-            if case .failure(let error) = result, Self.isNotFound(error), let self, !self.isDetached,
+            // Read when the close settles: a sign-out can cancel a close that is out (#724).
+            let endReason = queue.accountEndReason
+            let keepsSuppressed = quarantine.keepsTime && (endReason == .signOut || endReason == .expired)
+            if case .success(false) = result, keepsSuppressed {
+                // A cancelled issued request may still run remotely. Preserve the ambiguity
+                // delay even when suppression cannot tell whether anything was sent (#724).
+                close.lastAttemptAt = now
+                // Store the quarantined time for the next sign-in instead of dropping it.
+                do {
+                    try await store.saveSessionClose(close)
+                    stored = true
+                    settlement = .quarantined
+                } catch {
+                    logger.error("Saving a quarantined close failed: \(Self.caseName(error), privacy: .public)")
+                    settlement = .storeFailed
+                }
+            } else if case .failure(let error) = result, Self.isNotFound(error), let self, !self.isDetached,
                 !self.isTransportQuiesced
             {
                 // The server no longer had the session when the attempt arrived, so nothing
                 // applied (ADR 0007): its listening time goes to the media's next session.
-                settlement =
-                    await self.settleMissingClose(close, .notApplied, stored: stored) ? .finished : .storeFailed
+                let settled = await self.settleMissingClose(close, .notApplied, stored: stored)
+                if !settled, !self.isDetached, !self.isTransportQuiesced {
+                    queue.holdMissingSettlement(close)
+                }
+                settlement = settled ? .finished : .storeFailed
             } else {
                 settlement = await Self.settleClose(close, after: result, store: store, now: now, stored: stored)
             }
             // Kept to retry but never saved (the attempt failed before it could be, or its save
             // failed too): nothing but memory holds it now.
+            // An older stored row (a quarantined session's snapshot) doesn't hold the newest state: a
+            // failed save of the final close is kept too, so its extra time isn't lost (#724).
             var unsaved: PendingSessionCloseDTO?
-            if settlement == .storeFailed, !stored, case .failure(let error) = result {
-                unsaved = Self.keptClose(close, after: error, now: now)
+            if settlement == .storeFailed {
+                if case .failure(let error) = result, !Self.isPermanent(error) {
+                    unsaved = Self.keptClose(close, after: error, now: now)
+                } else if keepsSuppressed {
+                    unsaved = close
+                }
             }
+            // A failed close of time already kept after 403 remains visible and waits for another
+            // release. A transient failure is not evidence that the retained time synchronized.
+            var isForbidden = false
+            var keepsAfterFailure = false
+            if case .failure(let error) = result {
+                isForbidden = Self.isAmbiguousForbidden(error)
+                keepsAfterFailure =
+                    quarantine.keepsTime && endReason != .accountRemoved && !Self.isPermanent(error)
+            }
+            let keepsQuarantine =
+                settlement != .finished && (isForbidden || settlement == .quarantined || keepsAfterFailure)
+            queue.quarantined[closing.sessionID] = keepsQuarantine ? close.timeListened : nil
+            self?.publishQuarantinedListening()
             // A close kept to retry, or one whose settlement couldn't be saved, waits for a drain.
             // A drain running now would end as completed and cancel that retry: mark it failed.
-            if settlement != .finished, let self, !self.isDetached, !self.isTransportQuiesced {
+            // A quarantined close waits for the drain that releases it instead (#724).
+            if settlement == .quarantined {
+                return
+            } else if settlement != .finished, let self, !self.isDetached, !self.isTransportQuiesced {
                 if let unsaved { queue.holdUnsaved(unsaved) }
                 self.drainOutcome.failed = true
                 self.scheduleDrainRetry()
@@ -202,9 +298,9 @@ extension ProgressSyncer {
         }
     }
 
-    /// Saves the closes the capture couldn't (``CloseRetryQueue/unsaved``), first in each drain:
-    /// it needs only the store, and a relaunch would lose them. If a save fails again, the rest
-    /// wait for the next drain, which this one's failure schedules.
+    /// Retries local writes and first-404 settlement cleanup before each drain's network work.
+    /// Only memory holds unsaved closes and known-unapplied receipts; a relaunch loses them. If
+    /// a write fails again its DTO stays held, and this drain's failure schedules another try.
     func saveUnsavedCloses() async {
         while let close = closeQueue.unsaved.first {
             do {
@@ -215,6 +311,18 @@ extension ProgressSyncer {
                 return
             }
             if let index = closeQueue.unsaved.firstIndex(of: close) { closeQueue.unsaved.remove(at: index) }
+        }
+        // Preserve the exact known-unapplied final DTO if its older snapshot could not be
+        // deleted. Delete first, then carry once; a failure leaves its stored row excluded below.
+        for close in closeQueue.missingSettlements {
+            guard !isDetached, !isTransportQuiesced else { return }
+            guard await settleMissingClose(close, .notApplied, stored: true) else {
+                drainOutcome.failed = true
+                continue
+            }
+            if let index = closeQueue.missingSettlements.firstIndex(of: close) {
+                closeQueue.missingSettlements.remove(at: index)
+            }
         }
     }
 
@@ -242,7 +350,22 @@ extension ProgressSyncer {
             drainOutcome.failed = true
             return false
         }
+        // Another scope may have settled a quarantined close since: only stored or unsaved ones count.
+        let known = Set(
+            closes.map(\.sessionID) + closeQueue.unsaved.map(\.sessionID) + Array(closeQueue.capturing))
+        closeQueue.quarantined = closeQueue.quarantined.filter { known.contains($0.key) }
+        publishQuarantinedListening()
         for close in closes where !closeQueue.passLeavesAlone(close.sessionID) {
+            // The row of the session playing now is a snapshot of its quarantine, not a close (#724).
+            if current?.sessionID == close.sessionID { continue }
+            // A 403 stopped the automatic retries (#724): only a releasing drain resends it.
+            let isQuarantined = closeQueue.quarantined[close.sessionID] != nil
+            if isQuarantined {
+                // One try per release request: a close tried for it (it may have met 403 again)
+                // waits for the next trigger.
+                guard let request = drainReleaseRequest, (closeQueue.triedFor[close.sessionID] ?? 0) < request
+                else { continue }
+            }
             await waitForPendingWrites()
             guard !isDetached, !isTransportQuiesced, pendingPositions.isEmpty else { return false }
             if let last = close.lastAttemptAt, clock.now() < last + closeRetryDelay(afterAttempts: close.attempts) {
@@ -254,6 +377,7 @@ extension ProgressSyncer {
                 // The server answered 404 and the lookup failed, or the session must have ended:
                 // its stored record decides, and nothing is resent (admission can't hold it).
                 guard await reconcileMissingClose(close) else { return false }
+                noteTried(close)
                 continue
             }
             guard !held.contains(close.key) else {
@@ -290,6 +414,7 @@ extension ProgressSyncer {
                 // decides if it counted, as for a 404: the retry delay above let any attempt that
                 // reached the server apply first. Never counted, its time is carried (#383).
                 guard await reconcileMissingClose(close) else { return false }
+                noteTried(close)
                 continue
             }
             guard
@@ -309,10 +434,30 @@ extension ProgressSyncer {
             if case .failure(let error) = result, Self.isNotFound(error) {
                 // The session is gone: its stored record tells whether the close counted.
                 guard await reconcileMissingClose(close) else { return false }
+                noteTried(close)
                 continue
             }
-            switch await Self.settleClose(close, after: result, store: store, now: clock.now()) {
-            case .finished:
+            let settlement = await Self.settleClose(close, after: result, store: store, now: clock.now())
+            var isForbidden = false
+            var keepsAfterFailure = false
+            if case .failure(let error) = result {
+                isForbidden = Self.isAmbiguousForbidden(error)
+                keepsAfterFailure = isQuarantined && !Self.isPermanent(error)
+            }
+            if settlement != .finished && (settlement == .quarantined || isForbidden || keepsAfterFailure) {
+                // Keep a failed release marked even when the outcome could not be saved: the
+                // notice remains honest and only a new trigger may make another attempt.
+                closeQueue.quarantined[close.sessionID] = close.timeListened
+                if settlement == .storeFailed, case .failure(let error) = result {
+                    closeQueue.holdUnsaved(Self.keptClose(close, after: error, now: clock.now()))
+                }
+            } else if settlement != .storeFailed {
+                closeQueue.quarantined[close.sessionID] = nil
+            }
+            noteTried(close)
+            publishQuarantinedListening()
+            switch settlement {
+            case .finished, .quarantined:
                 continue
             case .kept:
                 drainOutcome.failed = true
@@ -323,6 +468,14 @@ extension ProgressSyncer {
             }
         }
         return true
+    }
+
+    /// Records that the releasing drain's request tried `close`, if it is still quarantined (it met
+    /// 403 again); a close the attempt settled has no mark left (#724).
+    private func noteTried(_ close: PendingSessionCloseDTO) {
+        if let request = drainReleaseRequest, closeQueue.quarantined[close.sessionID] != nil {
+            closeQueue.triedFor[close.sessionID] = request
+        }
     }
 
     /// Saves a resend's attempt time before it goes out, as the coordinator's attempt is saved,
@@ -359,6 +512,8 @@ extension ProgressSyncer {
         case finished
         /// Kept to retry.
         case kept
+        /// Kept after an ambiguous 403 (#724), with no automatic retry.
+        case quarantined
         /// The store couldn't save the result; the close stays as it was (in memory, for a
         /// capture's close never saved: ``CloseRetryQueue/unsaved``).
         case storeFailed
@@ -381,7 +536,7 @@ extension ProgressSyncer {
         case .failure(let error):
             do {
                 try await store.saveSessionClose(keptClose(close, after: error, now: now))
-                return .kept
+                return isAmbiguousForbidden(error) ? .quarantined : .kept
             } catch {
                 logger.error("Saving a close to retry failed: \(caseName(error), privacy: .public)")
                 return .storeFailed
@@ -412,6 +567,8 @@ extension ProgressSyncer {
         do {
             try await store.deleteSessionClose(
                 serverConnectionID: close.key.serverConnectionID, sessionID: close.sessionID)
+            closeQueue.quarantined[close.sessionID] = nil
+            publishQuarantinedListening()
             return true
         } catch {
             logger.error("Removing a skipped close failed: \(Self.caseName(error), privacy: .public)")

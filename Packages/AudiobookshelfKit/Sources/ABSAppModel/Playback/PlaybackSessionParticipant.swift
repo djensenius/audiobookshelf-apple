@@ -32,6 +32,12 @@ public protocol PlaybackScopeHandle: AnyObject, Sendable {
     /// Drains pending progress, then uploads pending local sessions, in the scope's own task; for
     /// an online session. `isFirstSync` is the first sync after login.
     func syncWithServer(isFirstSync: Bool)
+    /// The listening time kept after an ambiguous 403 (#724); empty for a scope without one.
+    var quarantinedListening: QuarantinedListening { get }
+    /// Called whenever ``quarantinedListening`` changes; ignored by a scope without one.
+    var onQuarantinedListeningChange: (@MainActor (QuarantinedListening) -> Void)? { get set }
+    /// The user's Retry sync: resends that listening time and returns when done.
+    func retryQuarantinedSync() async
     /// Reports and drains progress now; returns when that's done or the caller is cancelled.
     func flush() async
     /// Stops for good, synchronously, capturing the final position.
@@ -45,6 +51,12 @@ public protocol PlaybackScopeHandle: AnyObject, Sendable {
 
 extension PlaybackScopeHandle {
     public var ebookProgressSources: EbookProgressSources? { nil }
+    public var quarantinedListening: QuarantinedListening { .empty }
+    public var onQuarantinedListeningChange: (@MainActor (QuarantinedListening) -> Void)? {
+        get { nil }
+        set {}
+    }
+    public func retryQuarantinedSync() async {}
 }
 
 extension PlaybackScope: PlaybackScopeHandle {
@@ -121,6 +133,9 @@ public final class PlaybackSessionParticipant: SessionParticipant {
     /// syncer; `nil` between sessions and for a scope without sources. It refuses another
     /// connection's books.
     public private(set) var ebookProgress: EbookProgressFactory?
+    /// The current account's listening time kept after an ambiguous 403, with its Retry sync (#724);
+    /// `nil` between sessions.
+    public private(set) var quarantinedSync: QuarantinedSyncControl?
     /// The latest ended session's close outcome, or why it isn't durable; `nil` until it finishes.
     /// A retirement the lifecycle cancelled can finish after a later session ended; its result is
     /// dropped rather than replacing that session's.
@@ -226,6 +241,9 @@ public final class PlaybackSessionParticipant: SessionParticipant {
             EbookProgressFactory(
                 serverConnectionID: context.identity.connectionID, store: writer, sources: $0, localItems: localItems)
         }
+        let quarantinedSync = QuarantinedSyncControl(scope: scope)
+        scope.onQuarantinedListeningChange = { [weak quarantinedSync] in quarantinedSync?.listening = $0 }
+        self.quarantinedSync = quarantinedSync
         let bookmarks = makeBookmarks()
         self.bookmarks = bookmarks
         scope.start()
@@ -273,7 +291,9 @@ public final class PlaybackSessionParticipant: SessionParticipant {
         queue = nil
         sleepTimer = nil
         ebookProgress = nil
+        quarantinedSync = nil
         self.bookmarks = nil
+        scope.onQuarantinedListeningChange = nil
         scope.onSessionRejected = nil
         scope.onProgress = nil
         scope.retire(reason: reason)

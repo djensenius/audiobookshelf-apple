@@ -116,8 +116,14 @@ public protocol PlaybackProgressSource: AnyObject {
     var finalCloseReport: (@MainActor (ClosingSession) -> PlaybackCloseHandoff?)? { get set }
     /// Synchronously suppresses sync/PATCH transport before account teardown can suspend.
     var quiesceProgressTransport: (@MainActor () -> Void)? { get set }
+    /// Why the account ended, once it has; `nil` while it hasn't (a sign-out, expiry, switch or removal).
+    var accountEndReason: PlaybackStopReason? { get }
     func addObserver(_ handler: @escaping @MainActor (PlaybackCoordinatorEvent) -> Void) -> PlaybackObserverToken
     func removeObserver(_ token: PlaybackObserverToken)
+}
+
+extension PlaybackProgressSource {
+    public var accountEndReason: PlaybackStopReason? { nil }
 }
 
 extension PlaybackCoordinator: PlaybackProgressSource {
