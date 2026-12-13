@@ -311,9 +311,10 @@ public final class ProgressSyncer {
             {
                 inFlightTotal = sync.listened
             }
+            let endReason = self.source?.accountEndReason
             let quarantine = QuarantinedClose(
                 isQuarantined: session?.isSyncQuarantined == true, hasSnapshotRow: session?.hasSnapshotRow == true,
-                retainsWhenSuppressed: source?.accountEndReason == .signOut || source?.accountEndReason == .expired)
+                retainsWhenSuppressed: endReason == .signOut || endReason == .expired)
             guard let handoff = closeReport(for: closing) else { return nil }
             if quarantine.isQuarantined { closeQueue.quarantined[closing.sessionID] = handoff.report.timeListened }
             publishQuarantinedListening()
