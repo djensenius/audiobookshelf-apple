@@ -6,7 +6,7 @@ refreshed the same day. GitHub issues are authoritative for live
 implementation/review evidence. This is a finite work queue, not a claim that the
 app is release-approved or that every issue is an independent blocker.
 
-**48 open issues (current):** 15 correctness, 9 acceptance, 13 feature, 2 EPUB-last,
+**48 open issues (dated audit):** 15 correctness, 9 acceptance, 13 feature, 2 EPUB (then last),
 2 parked (#846, #822) and 7 open tracking rollups (#6, #7, #9, #10, #11, #12, #15).
 The audit began with 48 open issues; closing #13 left 47, and the newly created
 correctness child #885 brought the count back to 48. Those figures are dated
@@ -21,10 +21,14 @@ snapshots, not conflicting audits.
   availability/expiry and tester access must be checked before distribution.
 - The owner confirmed real CarPlay operation on 2026-12-12 (#739 closed).
   This does not supply a build-specific result for every #210 scenario.
-- **EPUB/audiobook follow-along comes after all other work**, but remains desired
-  for the first release if feasible (owner decision, 2026-12-12). It is not dropped,
-  automatically deferred to a later release, or a reason to delay independent work.
-  Make an explicit release-scope decision once the rest is ready.
+- **Priority update, 2026-12-13:** the owner moved EPUB/audiobook follow-along
+  **ahead of the remaining account-correctness backlog**, superseding the
+  2026-12-12 EPUB-last ordering. Start with the bounded generated-fixture #890
+  journey toward [#803](https://github.com/djensenius/audiobookshelf-apple/issues/803)
+  and the [#6 release scope](https://github.com/djensenius/audiobookshelf-apple/issues/6).
+  It remains desired for the first release; no source/lifetime, sandbox, visibility,
+  privacy, review or validation gate was waived. See the
+  [control and current evidence](testing/epub-follow-along-fixture.md).
 - Transcription remains desired work; this audit does **not** authorize dropping
   it from the first release. Foundations are not a shipped transcription feature.
 - **#724 policy approved:** on ambiguous session-sync HTTP 403, stop the automatic
@@ -96,15 +100,18 @@ There are **13 issues** in this bucket. For transcription, require an actual
 end-to-end journey using generated/authorized fixtures before adding more detached
 models. Ordinary tests must not process user audio or acquire Speech assets.
 
-### Last — EPUB follow-along
+### Promoted on 2026-12-13 — EPUB follow-along
 
 - **#818:** bounded extraction with reversible CFIs and real caller authority;
   rejection-only source inspection is delivered, extractable text is not.
 - **#803:** matching/alignment, follow and reverse seeking, confidence/error states,
   consent and measured quality/resources on suitable material.
 
-These **2 issues** come after the rest. At that point, decide explicitly whether
-the first public release includes them; do not assume either outcome now.
+These **2 issues** were classified last in the dated audit; that ordering is now
+superseded by the owner's promotion above. #890 is the generated-fixture
+feasibility slice, not completion of #803/#818. First-release scope still requires
+an explicit decision; current implementation/evidence is tracked separately in the
+[fixture results](testing/epub-follow-along-results.md).
 
 ### Parked / deferred by an existing decision
 
@@ -153,7 +160,8 @@ residual work to the queues above.
 - [ ] Privacy report, metadata/privacy/support URLs and demo-server setup are complete
       (#108), with external TestFlight review performed if distributing externally.
 - [ ] Documentation/link checks and independent README-only build are recorded (#115).
-- [ ] EPUB last-stage inclusion/exclusion decision is made after the rest is ready.
+- [ ] EPUB release-scope decision records the promoted priority; no silent deferral
+      or claim that the generated feasibility slice completes #803/#818.
 - [ ] Clean checked candidate is uploaded through the documented Fastlane path;
       actual platform build numbers, processing state and access are recorded.
 - [ ] Owner approves that candidate for its intended distribution scope.
