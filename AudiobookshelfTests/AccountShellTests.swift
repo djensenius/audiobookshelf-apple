@@ -58,8 +58,148 @@ private final class Recorder: SessionParticipant {
     func flush() async { events.append(.flush) }
 }
 
+@MainActor
+private final class ReaderHeldReconnect: SessionParticipant {
+    private let events: AsyncStream<Int>
+    private let eventContinuation: AsyncStream<Int>.Continuation
+    private let release: AsyncStream<Void>
+    private let releaseContinuation: AsyncStream<Void>.Continuation
+    private(set) var started: SessionContext?
+    private(set) var ends: [SessionEndReason] = []
+    private var reconnects = 0
+    var holdNext = false
+    var checkEnd: () -> Void = {}
+
+    init() {
+        (events, eventContinuation) = AsyncStream.makeStream()
+        (release, releaseContinuation) = AsyncStream.makeStream()
+    }
+
+    func sessionDidStart(_ context: SessionContext) async { started = context }
+    func sessionWillEnd(_ reason: SessionEndReason) async {
+        checkEnd()
+        ends.append(reason)
+    }
+
+    func sessionDidReconnect(_ context: SessionContext) async {
+        reconnects += 1
+        eventContinuation.yield(reconnects)
+        if holdNext {
+            holdNext = false
+            for await _ in release {}
+        }
+    }
+
+    func waitForReconnect(_ count: Int) async -> Bool {
+        for await event in events where event == count { return true }
+        return false
+    }
+
+    func open() { releaseContinuation.finish() }
+}
+
 /// The Account tab, server list and link switch, against an in-memory `AppEnvironment`.
 @MainActor @Suite(.timeLimit(.minutes(1))) struct AccountShellTests {
+    @Test func readerSourceDeniesCoalescedRoundTripThroughProductionAdapter() async throws {
+        let environment = try makeEnvironment()
+        let accounts = try #require(environment.accounts)
+        let lifecycle = SessionLifecycle(source: AccountSessionAdapter(accounts: accounts))
+        let participant = ReaderHeldReconnect()
+        lifecycle.register(participant, stage: .connect)
+        await lifecycle.start()
+        let hosts = [Self.host(), Self.host()]
+        defer {
+            participant.open()
+            cleanUp(hosts)
+        }
+        let a = try await signIn(accounts, to: hosts[0])
+        await waitFor(.ready(a, isOffline: false), in: lifecycle)
+        let b = try await signIn(accounts, to: hosts[1])
+        await waitFor(.ready(b, isOffline: false), in: lifecycle)
+        let original = try #require(lifecycle.readySession)
+        let context = try #require(participant.started)
+        #expect(context.identity == b)
+
+        let request = EbookFileRequest(connectionID: b.connectionID, itemID: "generated-book", fileIno: nil,
+            fileExtension: "epub", version: "generated-v1")
+        let source = try #require(accounts.makeReaderContentSource(request: request, ready: original))
+        let authority = source.pairingAuthority
+        #expect(authority.sessionToken != nil)
+
+        participant.holdNext = true
+        try await accounts.switch(to: b.connectionID)
+        try #require(await participant.waitForReconnect(1))
+        try await accounts.switch(to: a.connectionID)
+        #expect(accounts.activeConnection?.id == a.connectionID)
+        #expect(authority.sessionToken == nil)
+        try await accounts.switch(to: b.connectionID)
+        #expect(accounts.activeConnection?.id == b.connectionID)
+        #expect(lifecycle.readySession == original)
+        #expect(authority.sessionToken == nil)
+        #expect(accounts.makeReaderContentSource(request: request, ready: original) == nil)
+        #expect(lifecycle.isReady(identity: context.identity, sessionID: context.sessionID))
+
+        participant.open()
+        try #require(await participant.waitForReconnect(2))
+        #expect(lifecycle.readySession == original)
+        #expect(authority.sessionToken == nil)
+        #expect(accounts.makeReaderContentSource(request: request, ready: original) == nil)
+        #expect(lifecycle.isReady(identity: context.identity, sessionID: context.sessionID))
+        #expect(participant.ends == [.switch])
+    }
+
+    @Test func readerSourceProductionAdapterExpiryReentryAndRoutedLogout() async throws {
+        let environment = try makeEnvironment()
+        let host = Self.host()
+        defer { cleanUp([host]) }
+        let accounts = try #require(environment.accounts)
+        let lifecycle = SessionLifecycle(source: AccountSessionAdapter(accounts: accounts))
+        let participant = ReaderHeldReconnect()
+        lifecycle.register(participant, stage: .connect)
+        await lifecycle.start()
+        let identity = try await signIn(accounts, to: host)
+        await waitFor(.ready(identity, isOffline: false), in: lifecycle)
+        let old = try #require(lifecycle.readySession)
+        let request = EbookFileRequest(connectionID: identity.connectionID, itemID: "generated-book",
+            fileIno: nil, fileExtension: "epub", version: "generated-v1")
+        let source = try #require(accounts.makeReaderContentSource(request: request, ready: old))
+        let authority = source.pairingAuthority
+        #expect(authority.sessionToken != nil)
+        var sawExpiry = false
+        let previousExpiry = accounts.credentialsExpired
+        accounts.credentialsExpired = { id in
+            previousExpiry?(id)
+            sawExpiry = true
+            #expect(accounts.state.user?.connectionID == identity.connectionID)
+            #expect(authority.sessionToken == nil)
+            #expect(accounts.makeReaderContentSource(request: request, ready: old) == nil)
+        }
+        ConnectTestProtocol.revoke(host)
+        let client = try #require(accounts.client)
+        await #expect(throws: APIError.sessionExpired) { try await client.send(AuthEndpoints.authorize()) }
+        #expect(sawExpiry)
+        await waitFor(.connect, in: lifecycle)
+        ConnectTestProtocol.forget(host)
+        let reentered = try await signIn(accounts, to: host)
+        #expect(reentered == identity)
+        await waitFor(.ready(identity, isOffline: false), in: lifecycle)
+        let ready = try #require(lifecycle.readySession)
+        let next = try #require(accounts.makeReaderContentSource(request: request, ready: ready))
+        #expect(authority.sessionToken == nil)
+        #expect(accounts.makeReaderContentSource(request: request, ready: old) == nil)
+        let nextAuthority = next.pairingAuthority
+        #expect(nextAuthority.sessionToken != nil)
+        var sawEnd = false
+        participant.checkEnd = {
+            sawEnd = true
+            #expect(accounts.state.user?.connectionID == identity.connectionID)
+            #expect(nextAuthority.sessionToken == nil)
+        }
+        _ = await lifecycle.signOut()
+        #expect(sawEnd)
+        #expect(nextAuthority.sessionToken == nil)
+    }
+
     @Test func productionAdapterRevokesRefreshBeforeFailedSwitchRestart() async throws {
         let environment = try makeEnvironment()
         let host = Self.host("hold-refresh-")
@@ -69,6 +209,11 @@ private final class Recorder: SessionParticipant {
         let identity = try await signIn(accounts, to: host)
         await waitFor(.ready(identity, isOffline: false), in: environment.lifecycle)
         let origin = try #require(environment.lifecycle.readySession)
+        let readerRequest = EbookFileRequest(connectionID: identity.connectionID, itemID: "generated-book",
+            fileIno: "fixture-ino", fileExtension: "epub", version: "generated-v1")
+        let reader = try #require(accounts.makeReaderContentSource(request: readerRequest, ready: origin))
+        let pairing = reader.pairingAuthority
+        #expect(pairing.sessionToken != nil)
         let oldClient = try #require(accounts.client)
         let arrival = ConnectTestProtocol.nextRefresh(host)
         ConnectTestProtocol.revoke(host)
@@ -82,6 +227,9 @@ private final class Recorder: SessionParticipant {
         }
         let restarted = try #require(environment.lifecycle.readySession)
         #expect(restarted != origin)
+        #expect(pairing.sessionToken == nil)
+        #expect(accounts.makeReaderContentSource(request: readerRequest, ready: origin) == nil)
+        #expect(accounts.makeReaderContentSource(request: readerRequest, ready: restarted) != nil)
         ConnectTestProtocol.release(host)
         await #expect(throws: CancellationError.self) { try await request.value }
         #expect(accounts.state.user?.connectionID == identity.connectionID)

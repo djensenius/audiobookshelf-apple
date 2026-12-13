@@ -42,6 +42,83 @@ private final class CallCounter: Sendable {
     private let first = AuthTokens(accessToken: "access-1", refreshToken: "refresh-1")
     private let second = AuthTokens(accessToken: "access-2", refreshToken: "refresh-2")
 
+    @Test func readerProofLegacyMigrationIsUnknownUntilPersisted() async throws {
+        let keychain = InMemoryKeychain()
+        let id = UUID()
+        let vault = CredentialVault(keychain: keychain)
+        try vault.setCredentials(session: StoredSession(tokens: first, openIDSession: nil),
+            customHeaders: [:], sessionInstanceID: nil, for: id)
+        let credentials = ConnectionCredentials(connectionID: id, vault: vault) { _, _ in }
+        #expect(!credentials.activationFence.readerActivation().isCurrent)
+        keychain.failWrites(with: errSecInteractionNotAllowed)
+        #expect(try await credentials.load().session?.tokens == first)
+        #expect(!credentials.activationFence.readerActivation().isCurrent)
+        keychain.failWrites(with: nil)
+        _ = try await credentials.load()
+        let activation = credentials.activationFence.readerActivation()
+        #expect(activation.isCurrent)
+        #expect(try vault.credentials(for: id).sessionInstanceID != nil)
+        _ = try await credentials.load()
+        #expect(credentials.activationFence.readerActivation() == activation)
+    }
+
+    @Test func readerProofExpiryRevokesBeforePersistenceAndHeldNotification() async throws {
+        let keychain = InMemoryKeychain()
+        let notifying = StubGate()
+        defer { notifying.open() }
+        let credentials = ConnectionCredentials(connectionID: UUID(), vault: CredentialVault(keychain: keychain)) {
+            _, _, _ in await notifying.pass()
+        }
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: [:])
+        let activation = credentials.activationFence.readerActivation()
+        #expect(activation.isCurrent)
+        let snapshot = try #require(await credentials.tokenSnapshot())
+        keychain.failWrites(with: errSecInteractionNotAllowed) { _ in
+            // Actual expiry committed, but onExpire has not even been scheduled yet.
+            #expect(!activation.isCurrent)
+            #expect(!credentials.activationFence.readerActivation().isCurrent)
+            return true
+        }
+        let expiry = Task {
+            await credentials.expireSession(ifCurrent: snapshot, authority: snapshot.activationEpoch,
+                afterRefreshes: false)
+        }
+        await notifying.arrived()
+        #expect(!activation.isCurrent)
+        notifying.open()
+        #expect(await expiry.value == .expired)
+        keychain.failWrites(with: nil)
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: [:])
+        #expect(!activation.isCurrent)
+        #expect(credentials.activationFence.readerActivation().isCurrent)
+    }
+
+    @Test func readerProofReplacementAndFailedMutationsFollowActualMemoryCommit() async throws {
+        let keychain = InMemoryKeychain()
+        let credentials = ConnectionCredentials(connectionID: UUID(), vault: CredentialVault(keychain: keychain)) {
+            _, _ in
+        }
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: [:])
+        let activation = credentials.activationFence.readerActivation()
+        keychain.failWrites(with: errSecInteractionNotAllowed)
+        await #expect(throws: KeychainError.self) {
+            try await credentials.signIn(StoredSession(tokens: second, openIDSession: nil), customHeaders: [:])
+        }
+        #expect(activation.isCurrent)
+        await #expect(throws: KeychainError.self) { try await credentials.removeAll() }
+        #expect(activation.isCurrent)
+        // Signout clears memory even if its persistence fails: old proof must not return.
+        _ = await credentials.signOut()
+        #expect(!activation.isCurrent)
+        keychain.failWrites(with: nil)
+        _ = try await credentials.signIn(StoredSession(tokens: first, openIDSession: nil), customHeaders: [:])
+        let next = credentials.activationFence.readerActivation()
+        #expect(!activation.isCurrent)
+        #expect(next.isCurrent)
+        _ = try await credentials.removeAll()
+        #expect(!next.isCurrent)
+    }
+
     @Test func revokedExpiryDoesNotWriteMarkProofOrNotify() async throws {
         let keychain = InMemoryKeychain()
         let credentials = ConnectionCredentials(connectionID: UUID(), vault: CredentialVault(keychain: keychain)) {

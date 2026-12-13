@@ -28,6 +28,10 @@ final class AccountSessionAdapter: AccountSessionSource {
 
     func endActivation(of identity: SessionIdentity) { accounts.endActivation(of: identity.connectionID) }
 
+    func readerActivation(for identity: SessionIdentity) -> ReaderAccountActivation? {
+        accounts.readerActivation(for: identity)
+    }
+
     func restore() async throws { await accounts.restoreSession() }
     func logout() async -> URL? { await accounts.logout() }
     func logout(connectionID: UUID) async -> URL? { await accounts.logout(connectionID: connectionID) }

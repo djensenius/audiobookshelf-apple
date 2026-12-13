@@ -1039,7 +1039,26 @@ public final class AccountManager {
         }
     }
 
-    /// Revokes in-flight rejection authority before lifecycle teardown can suspend.
+    /// Lifecycle-start provenance. Never refresh this snapshot from a delayed callback.
+    public func readerActivation(for identity: SessionIdentity) -> ReaderAccountActivation? {
+        guard let user = state.user, user.connectionID == identity.connectionID,
+            user.userId.utf8.elementsEqual(identity.userID.utf8)
+        else { return nil }
+        return credentials[identity.connectionID]?.activationFence.readerActivation()
+    }
+
+    /// Creates one book lifetime from the genuinely started session's captured source activation.
+    /// A coalesced A→B→A cannot mint a new binding from an old, equal ReadySession.
+    public func makeReaderContentSource(request: EbookFileRequest, ready: ReadySession) -> ReaderContentSource? {
+        guard request.connectionID == ready.identity.connectionID,
+            let activation = ready.readerActivation,
+            readerActivation(for: ready.identity) == activation, activation.isCurrent
+        else { return nil }
+        return ReaderContentSource(request: request, account: ready.identity, activation: activation,
+            sessionID: ready.sessionID)
+    }
+
+    /// Revokes in-flight rejection and derived-reader authority before lifecycle teardown can suspend.
     public func endActivation(of connectionID: UUID) {
         credentials[connectionID]?.activationFence.revoke()
     }

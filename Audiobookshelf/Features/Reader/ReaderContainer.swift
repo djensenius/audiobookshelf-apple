@@ -31,6 +31,8 @@ extension EnvironmentValues {
     /// The generation-checked credentials ebook fetches use, shared with downloads
     /// (``AccountDownloadCredentials`` over `AccountManager.downloadAccess(for:read:)`); `nil`
     /// without an account manager, when the fetch uses the serving client.
+    /// Source-owned derived-content binding; nil never disables ordinary/offline reading.
+    @Entry var makeReaderContentSource: (@MainActor (EbookFileRequest) -> ReaderContentSource?)?
     @Entry var ebookCredentials: (any DownloadCredentialProviding)?
 }
 
@@ -57,6 +59,7 @@ struct ReaderContainer: View {
     @Environment(\.makeEbookProgress) private var makeEbookProgress
     @Environment(\.downloadedEbookFile) private var downloadedEbookFile
     @Environment(\.ebookCredentials) private var ebookCredentials
+    @Environment(\.makeReaderContentSource) private var makeReaderContentSource
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: ReaderContainerModel?
     /// The account ``model`` was built for.
@@ -144,7 +147,8 @@ struct ReaderContainer: View {
         // arrived: each load waits for it (offline, the cache as it is).
         return ReaderContainerModel(
             request: presentation.request, kind: kind, loader: loader,
-            progress: ReaderContainerModel.opens(kind) ? makeEbookProgress?(key, kind, serverProgress) : nil
+            progress: ReaderContainerModel.opens(kind) ? makeEbookProgress?(key, kind, serverProgress) : nil,
+            derivedContentSource: makeReaderContentSource?(presentation.request)
         ) { [store] in
             await store.seededProgress(libraryItemID: itemID)
         }
@@ -152,6 +156,7 @@ struct ReaderContainer: View {
 
     /// Progress is flushed as the reader disappears.
     private func close() {
+        model?.releaseFile()
         onClose()
     }
 }

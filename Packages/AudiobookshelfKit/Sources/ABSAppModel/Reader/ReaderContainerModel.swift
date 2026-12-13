@@ -55,6 +55,17 @@ public final class ReaderContainerModel {
 
     public let request: EbookFileRequest
     public let kind: ReaderKind
+    /// Captured once when this book model is created; never reacquired by late callbacks.
+    public let derivedContentSource: ReaderContentSource?
+
+    public var pairingAuthority: EPUBPairingSessionAuthority? { derivedContentSource?.pairingAuthority }
+
+    /// Admission/retrieval only: the caller must independently establish safe rendered content.
+    /// Retain the original source before starting asynchronous work and pass it back unchanged.
+    public func admitProvisionalText(_ text: String, from origin: ReaderContentSource) -> ReaderProvisionalText? {
+        guard !isReleased, case .ready = content, origin === derivedContentSource else { return nil }
+        return origin.admitProvisionalText(text)
+    }
     public private(set) var content = Content.loading
     /// Where the reader opens, once loaded.
     public private(set) var resumePoint = EbookResumePoint.beginning
@@ -82,9 +93,10 @@ public final class ReaderContainerModel {
     ///   - serverProgress: The progress known for the item, used without `progress`.
     public convenience init(
         request: EbookFileRequest, kind: ReaderKind, loader: EbookFileLoader, progress: EbookProgressModel?,
-        serverProgress: MediaProgress?
+        serverProgress: MediaProgress?, derivedContentSource: ReaderContentSource? = nil
     ) {
-        self.init(request: request, kind: kind, loader: loader, progress: progress) { serverProgress }
+        self.init(request: request, kind: kind, loader: loader, progress: progress,
+            derivedContentSource: derivedContentSource) { serverProgress }
     }
 
     /// - Parameters:
@@ -96,9 +108,11 @@ public final class ReaderContainerModel {
     ///     model's fallback when the server can't be reached and there's no local row.
     public init(
         request: EbookFileRequest, kind: ReaderKind, loader: EbookFileLoader, progress: EbookProgressModel?,
+        derivedContentSource: ReaderContentSource? = nil,
         serverProgress: @escaping @MainActor () async -> MediaProgress?
     ) {
         self.request = request
+        self.derivedContentSource = derivedContentSource?.matches(request) == true ? derivedContentSource : nil
         self.kind = kind
         self.loader = loader
         self.progressModel = progress
@@ -242,6 +256,7 @@ public final class ReaderContainerModel {
 
     /// Lets the cache delete the loaded file: call when the reader closes or is replaced.
     public func releaseFile() {
+        derivedContentSource?.retire()
         isReleased = true
         if let loadedFile { loader.release(loadedFile) }
         loadedFile = nil

@@ -16,6 +16,7 @@ public enum SessionScenePhase: Sendable, Hashable {
 public struct ReadySession: Hashable, Sendable {
     public let identity: SessionIdentity
     let sessionID: UInt64
+    var readerActivation: ReaderAccountActivation? = nil
 }
 
 /// Starts and ends the per-account session, in an order that keeps the library's progress seed
@@ -99,7 +100,8 @@ public final class SessionLifecycle {
         guard let identity = gate.identity, let running = session, running.context.identity == identity else {
             return nil
         }
-        return ReadySession(identity: identity, sessionID: running.context.sessionID)
+        return ReadySession(
+            identity: identity, sessionID: running.context.sessionID, readerActivation: running.readerActivation)
     }
 
     /// Checks the ready gate, running session and live source synchronously, including offline
@@ -147,6 +149,7 @@ public final class SessionLifecycle {
 
     private struct RunningSession {
         var context: SessionContext
+        let readerActivation: ReaderAccountActivation?
         let seeder: (any SessionSeeding)?
         /// The seeder first, then the other connect participants.
         let connect: [any SessionParticipant]
@@ -568,6 +571,7 @@ public final class SessionLifecycle {
     }
 
     private func begin(_ context: SessionContext) async {
+        let readerActivation = source.readerActivation(for: context.identity)
         beginning = context
         defer { beginning = nil }
         let seeder = self.seeder
@@ -591,7 +595,7 @@ public final class SessionLifecycle {
         }
         let isComplete = startedSources.count == progressSources.count && !sourceHasLeft(context.identity)
         session = RunningSession(
-            context: context, seeder: startedConnect.isEmpty ? nil : seeder, connect: startedConnect,
+            context: context, readerActivation: readerActivation, seeder: startedConnect.isEmpty ? nil : seeder, connect: startedConnect,
             progressSources: startedSources, seed: isComplete ? startSeed(seeder, context) : nil)
     }
 

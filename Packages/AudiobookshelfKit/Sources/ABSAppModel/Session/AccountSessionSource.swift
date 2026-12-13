@@ -33,6 +33,10 @@ public protocol AccountSessionSource: AnyObject, Observable, Sendable {
     /// Reconnect of the same session does not call this hook.
     func endActivation(of identity: SessionIdentity)
 
+    /// Captured synchronously at lifecycle start. Unknown credential proof denies derived work,
+    /// never ordinary offline reading. Reconnect must not replace an earlier activation.
+    func readerActivation(for identity: SessionIdentity) -> ReaderAccountActivation?
+
     /// Restores the saved session at launch.
     /// - Throws: Only when the local store can't be used; the gate then shows
     ///   ``AuthGate/storeUnavailable(_:)``. Otherwise failures leave ``phase`` signed out.
@@ -57,6 +61,7 @@ public protocol AccountSessionSource: AnyObject, Observable, Sendable {
 
 extension AccountSessionSource {
     public func endActivation(of identity: SessionIdentity) {}
+    public func readerActivation(for identity: SessionIdentity) -> ReaderAccountActivation? { nil }
     /// Nothing to sign out of once the connection isn't active.
     public func logout(connectionID: UUID) async -> URL? { nil }
 
