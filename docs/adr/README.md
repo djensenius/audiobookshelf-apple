@@ -55,3 +55,4 @@ topic ADR PRs for a reserved number don't edit it).
 | [0008](0008-readers.md) | EPUB engine, MOBI/AZW3, and CBR support | [#100](https://github.com/djensenius/audiobookshelf-apple/issues/100) (P6-10) | Accepted |
 | [0009](0009-activation-fenced-expiry.md) | Activation-fenced in-client expiry | [#832](https://github.com/djensenius/audiobookshelf-apple/issues/832) | Accepted |
 | [0010](0010-reader-derived-content-admission.md) | Source-owned reader derived-content admission | [#891](https://github.com/djensenius/audiobookshelf-apple/issues/891) | Accepted |
+| [0011](0011-consented-section-preparation.md) | Consented current-section preparation | [#818](https://github.com/djensenius/audiobookshelf-apple/issues/818) | Proposed |

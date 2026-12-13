@@ -23,7 +23,9 @@ iframe survives. Its hooks also insert nodes indistinguishable from authored
 nodes. Thus the diagnostic is not proof of source-to-frame integrity, style or
 visibility, and it does not attempt to validate later changes to the frame.
 No result proves narration identity, timing, same-edition pairing or permission
-to expose data. Extraction and user-visible follow-along remain disabled.
+to expose data. These diagnostic APIs enable no extraction or follow-along.
+The independent consent-only preparation path below is not a reinterpretation of
+any diagnostic status.
 
 The Section serialization hook is not a view-load boundary. In the vendored
 epub.js, `Section.render` calls the hooks with its output and later resolves
@@ -159,3 +161,50 @@ passed with the same timer substitution, including frame navigation returning
 `unverified`, which is still a rejection. Earlier harness runs failed on a
 non-serializable JavaScript result and an incorrect navigation comparison;
 those harness errors were corrected. This was not a hosted or iOS test.
+
+## Independent consent-only preparation (under review)
+
+[ADR 0011](../adr/0011-consented-section-preparation.md) records the separate
+contract. Its new API is not an approval mode of either diagnostic. Ordinary
+unarmed opens retain only bounded existing-payload/object provenance at the actual
+load boundary; they do not run preparation parsing, traversal, snapshots, CFIs or
+serialization. Armed diagnostic opens continue their existing observation path
+and are not preparation-capable. Reference retention is one payload per open,
+at most 65,536 UTF-16 units, cleared on invalid writer/replacement/destroy/close.
+
+On explicit explained consent, preparation validates that exact current view,
+iframe, contentDocument and supported source/render path, using the rejection
+helpers only as necessary checks. It accepts only horizontal reflowable LTR
+paginated simple prose; authored CSS/resources, shadow/custom/built-in controls,
+multiple views and unknown layouts are unsupported. Body text is limited to
+128 nonempty nodes/16,384 UTF-16 units, with depth/CFI projections before CFI
+construction and a 256 KiB worst-case serialized-result bound. Original node text
+and offsets must round-trip exactly through real epub.js CFIs. No normalization,
+matching, narration, persistent index, highlight or seek permission is added.
+
+Writer inventory: View.create/render/load(srcdoc)/onLoad/Contents;
+Section.load/content/serialize hooks and guarded resource substitution;
+Rendition render/content hooks, layout sizing, viewport/CSSOM/theme injection and
+overrides; reader font restoration/settings/margins; native commands, gestures,
+resize and snapper scroll/touch. The bootstrap factory and per-open manager/View
+load/onLoad/destroy and complete hook-group/key/function identities are checked.
+A matching author-controlled style ID or primitive string alone is not authority.
+No audited configured writer creates shadow roots. This is a fixed-bundle trust
+boundary, not protection from arbitrary privileged native JavaScript injection.
+
+A native request nonce, JS open/render epochs and current receipt bind delivery.
+The ResizeObserver compares fractional content boxes consistently and checks the
+same border box at intent/delivery; padding-box integers are never compared with
+contentRect. Mutation/resize receipt observers continue until cancellation/new
+preparation/close to reject a delayed completion. Original source admission is
+separate; no completion upgrades itself to a newer account/source. Slot busy,
+source denial, unavailability and cancellation are not content-unsupported.
+
+Generated tests target the actual session/model/controller as well as the real
+native-rAF JS path, production themes/fonts/margins/spreads/fractional sizes,
+pre-consent zero additional preparation work, strict denial statuses, real
+cancellation/receipt revocation, source retirement and ordinary progress. Tests
+which mutate CSSOM, visibility properties, frame/document or view methods are
+explicit privileged branch controls, not EPUB attacks or proof against native
+compromise. No passing gate is asserted by this documentation: exact-head runtime,
+full local and hosted macOS validation/review remain required.

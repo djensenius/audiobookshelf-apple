@@ -64,6 +64,19 @@ struct EPUBReaderView: View {
                         }
                     }
                     .animation(.default, value: model.isChromeVisible)
+                    .onChange(of: model.derivedContentSource.map(ObjectIdentifier.init)) { _, _ in session.cancelPreparation() }
+                    .sheet(isPresented: Bindable(session).isPreparationPresented) {
+                        VStack(alignment: .leading, spacing: ABSSpacing.medium) {
+                            Text(verbatim: L10n.string(session.preparationDisplayStatus.messageKey))
+                            if let text = session.preparedSectionText {
+                                ScrollView { Text(verbatim: text) }
+                            }
+                            Button(L10n.string("ButtonDone")) { session.isPreparationPresented = false }
+                        }
+                        .padding()
+                        .frame(minWidth: 280, minHeight: 200)
+                        .onDisappear { session.cancelPreparation() }
+                    }
                     .sheet(isPresented: Bindable(session.contents).isPresented) {
                         EPUBContentsSheet(
                             contents: session.contents.contents, currentEntryID: session.contents.currentEntryID,
@@ -89,6 +102,7 @@ struct EPUBReaderView: View {
 /// The bottom of the reader's chrome: the table of contents button.
 private struct EPUBContentsBar: View {
     let session: EPUBReaderSession
+    @State private var confirmsPreparation = false
 
     var body: some View {
         HStack {
@@ -106,6 +120,23 @@ private struct EPUBContentsBar: View {
             }
             .buttonStyle(.plain)
             Spacer()
+            Button {
+                confirmsPreparation = true
+            } label: {
+                Label(L10n.string("ButtonReaderPrepareSection"), systemImage: "text.viewfinder")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(session.isPreparing)
+            .confirmationDialog(
+                L10n.string("ButtonReaderPrepareSection"), isPresented: $confirmsPreparation,
+                titleVisibility: .visible
+            ) {
+                Button(L10n.string("ButtonReaderPrepareSection")) { session.prepareSection() }
+            } message: {
+                Text(verbatim: L10n.string("MessageReaderPreparationConsent"))
+            }
         }
         .padding(.horizontal, ABSSpacing.medium)
         .background(.bar)
@@ -117,6 +148,26 @@ private struct EPUBContentsBar: View {
 @MainActor @Observable
 final class EPUBReaderSession {
     private(set) var failed = false
+    private(set) var isPreparing = false
+    var isPreparationPresented = false
+    @ObservationIgnored private var preparationTask: Task<Void, Never>?
+    @ObservationIgnored private var preparationIntent = 0
+    @ObservationIgnored private var preparedText: ReaderProvisionalText?
+    private(set) var preparationStatus = EPUBPreparedSection.Status.unavailable
+
+    var preparationDisplayStatus: EPUBPreparedSection.Status {
+        if preparationStatus == .prepared, preparedSectionText == nil { return .sourceDenied }
+        return preparationStatus
+    }
+
+    var isReadyForPreparation: Bool { isOpen && !isClosed }
+    @ObservationIgnored private var preparationOrigin: ReaderContentSource?
+
+    var preparedSectionText: String? {
+        guard let origin = preparationOrigin, model.admitsDerivedContent(from: origin) else { return nil }
+        return preparedText?.text
+    }
+
     let controller: EPUBReaderController
     /// The table of contents sheet.
     let contents = EPUBContentsModel()
@@ -150,12 +201,14 @@ final class EPUBReaderSession {
 
     /// Ends the page (``EPUBReaderController/close()``); a closed session sends nothing more.
     func close() {
+        cancelPreparation()
         isOpen = false
         controller.close()
     }
 
     func turn(_ command: EPUBBridgeCommand) {
         guard isOpen else { return }
+        cancelPreparation()
         send(command)
     }
 
@@ -167,6 +220,7 @@ final class EPUBReaderSession {
     /// Shows a table of contents entry, closing the sheet. Chosen before the book has opened
     /// (the page can list its contents first), it's shown once the book has.
     func show(_ entry: EPUBContentsEntry) {
+        cancelPreparation()
         let command = contents.select(entry)
         guard isOpen else {
             pendingDestination = command
@@ -176,9 +230,78 @@ final class EPUBReaderSession {
     }
 
     func apply(_ payload: ReaderSettingsPayload) {
+        cancelPreparation()
         self.payload = payload
         guard isOpen, let settings = try? EPUBSettingsJSON(encoding: payload) else { return }
         send(.applySettings(settings))
+    }
+
+    /// Called only by the explicit, explained consent action. Capture original source + CFI ONCE.
+    func prepareSection() {
+        guard !isPreparing else { return }
+        cancelPreparation()
+        guard isReadyForPreparation, case .cfi(let cfi) = model.location else {
+            preparationStatus = .unavailable
+            isPreparationPresented = true
+            return
+        }
+        guard let origin = model.derivedContentSource, model.admitsDerivedContent(from: origin) else {
+            preparationStatus = .sourceDenied
+            isPreparationPresented = true
+            return
+        }
+        let intent = preparationIntent
+        preparationOrigin = origin
+        isPreparing = true
+        preparationTask = Task { [weak self] in
+            guard let self else { return }
+            let result: EPUBPreparedSection
+            do {
+                result = try await controller.prepareSection(at: cfi)
+            } catch {
+                guard preparationIntent == intent, !isClosed else { return }
+                isPreparing = false
+                preparationTask = nil
+                if error is CancellationError { preparationStatus = .cancelled }
+                else if error as? EPUBReaderController.CommandError == .inspectionInProgress { preparationStatus = .busy }
+                else { preparationStatus = .unavailable }
+                isPreparationPresented = true
+                return
+            }
+            guard !Task.isCancelled, preparationIntent == intent, !isClosed else { return }
+            isPreparing = false
+            preparationTask = nil
+            // The ORIGINAL origin is retained across the await; never mint newer permission here.
+            guard model.admitsDerivedContent(from: origin) else {
+                controller.invalidatePreparedSection()
+                preparationStatus = .sourceDenied
+                isPreparationPresented = true
+                return
+            }
+            preparationStatus = result.status
+            if let text = result.validatedText {
+                guard let admitted = model.admitProvisionalText(text, from: origin) else {
+                    controller.invalidatePreparedSection()
+                    preparationStatus = .sourceDenied
+                    isPreparationPresented = true
+                    return
+                }
+                preparedText = admitted
+            }
+            isPreparationPresented = true
+        }
+    }
+
+    func cancelPreparation() {
+        controller.invalidatePreparedSection()
+        preparationIntent += 1
+        preparationTask?.cancel()
+        preparationTask = nil
+        isPreparing = false
+        preparationStatus = .cancelled
+        isPreparationPresented = false
+        preparedText = nil
+        preparationOrigin = nil
     }
 
     private func handle(_ data: Data) {
@@ -194,6 +317,8 @@ final class EPUBReaderSession {
         case .ready:
             Task { await open() }
         case .relocated(let relocation):
+            // Always preserve ordinary reading progress; only the derived intent is invalidated.
+            if isPreparing || preparedText != nil { cancelPreparation() }
             isRightToLeft = relocation.rightToLeft
             contents.relocated(to: relocation.href)
             if awaitsOpeningLocation {

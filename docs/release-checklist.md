@@ -103,7 +103,8 @@ models. Ordinary tests must not process user audio or acquire Speech assets.
 ### Promoted on 2026-12-13 — EPUB follow-along
 
 - **#818:** bounded extraction with reversible CFIs and real caller authority;
-  rejection-only source inspection is delivered, extractable text is not.
+  rejection-only inspection is delivered. Strict opt-in current-section preparation
+  is under review (ADR 0011), not general extraction or release-quality follow-along.
 - **#803:** matching/alignment, follow and reverse seeking, confidence/error states,
   consent and measured quality/resources on suitable material.
 

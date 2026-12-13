@@ -33,7 +33,10 @@ final class EPUBFollowAlongFixture {
     #endif
     private let audioURL: URL
     private var ready = false
+    private(set) var currentCFI: String?
+    private(set) var relocationCount = 0
     private var closed = false
+    private var instrumentationInstalled = false
     private var timeObserver: Any?
     private var followTask: Task<Void, Never>?
     private var pendingTime: Double?
@@ -57,7 +60,7 @@ final class EPUBFollowAlongFixture {
 
     enum Failure: Error { case timeout(String), unavailableForeground(String), invalidResult }
 
-    init() throws {
+    init(bookData: Data? = nil, readerController: EPUBReaderController? = nil) throws {
         let timeline = PlaybackTimeline(tracks: [AudioTrack(duration: 4)], chapters: [])
         transcript = try TimedTranscript(
             segments: [
@@ -69,9 +72,9 @@ final class EPUBFollowAlongFixture {
         // No audio-session category, activation or route changes. The owned player is muted.
         player.isMuted = true
         player.replaceCurrentItem(with: AVPlayerItem(url: audioURL))
-        controller = EPUBReaderController { id in
+        controller = readerController ?? EPUBReaderController { id in
             guard id == "original-890" || id == "replacement-890" else { throw URLError(.fileDoesNotExist) }
-            return TinyEPUB.data(chapterBody: Self.body)
+            return bookData ?? TinyEPUB.data(chapterBody: Self.body)
         }
         #if os(iOS)
             guard
@@ -101,9 +104,15 @@ final class EPUBFollowAlongFixture {
             window.contentView = controller.webView
             window.makeKeyAndOrderFront(nil)
         #endif
+        let previousEvent = controller.onEvent
         controller.onEvent = { [weak self] data in
+            previousEvent(data)
             let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             if event?["type"] as? String == "ready" { self?.ready = true }
+            if event?["type"] as? String == "relocated" {
+                self?.currentCFI = event?["startCfi"] as? String
+                self?.relocationCount += 1
+            }
         }
     }
 
@@ -152,10 +161,22 @@ final class EPUBFollowAlongFixture {
         try? FileManager.default.removeItem(at: audioURL)
     }
 
+    /// Actual production bundle, without the privileged follow-along instrumentation.
+    func startUninstrumentedReader(beforeOpen: String? = nil, settings: [String: Any]? = nil) async throws {
+        try await wait("reader ready") { self.ready }
+        try requireForeground("before uninstrumented open")
+        if let beforeOpen { _ = try await js(beforeOpen) }
+        try await open("original-890", settings: settings)
+        try await wait("reader location") { self.currentCFI != nil }
+        try requireForeground("after uninstrumented open")
+        _ = try await js("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return {}")
+    }
+
     func start() async throws {
         try await wait("reader ready") { self.ready }
         try requireForeground("before reader instrumentation")
         _ = try await js(Self.instrumentation)
+        instrumentationInstalled = true
         try await open("original-890")
         captureSummary = try await js(
             "return await fixtureControl.capture(expected)", arguments: ["expected": Self.first + Self.second])
@@ -163,8 +184,8 @@ final class EPUBFollowAlongFixture {
         try await wait("AVPlayer ready") { self.player.currentItem?.status == .readyToPlay }
     }
 
-    func open(_ id: String) async throws {
-        if ready { try await stopFollowing() }
+    func open(_ id: String, settings: [String: Any]? = nil) async throws {
+        if instrumentationInstalled { try await stopFollowing() }
         let watchdog = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
             controller.close()
@@ -173,7 +194,7 @@ final class EPUBFollowAlongFixture {
         try await controller.send(
             JSONSerialization.data(withJSONObject: [
                 "type": "open", "url": "absreader://book/\(id).epub",
-                "settings": ["spread": "none", "themeRules": [:]],
+                "settings": settings ?? ["spread": "none", "themeRules": [:]],
                 "locations": "[\"epubcfi(/6/2!/4/2/1:0)\"]",
             ]))
     }

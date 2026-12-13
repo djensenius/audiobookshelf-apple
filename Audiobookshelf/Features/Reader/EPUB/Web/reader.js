@@ -6,6 +6,10 @@
 'use strict'
 ;(function () {
   const BOOK_URL_PREFIX = 'absreader://book/'
+  // App-bundle identity, captured before any book is opened (not a book-supplied marker).
+  const bundledEPUB = window.ePub
+  const preparationRAF = window.requestAnimationFrame
+  const nativePreparationRAF = Function.prototype.toString.call(preparationRAF).includes('[native code]')
   const MIN_SPREAD_WIDTH = 800
   // What a book may inflate to (a zip bomb guard), per entry and in total. Every entry is inflated
   // once and its actual output counted, since a ZIP's size fields can lie.
@@ -277,6 +281,7 @@
     // Settle what's awaiting the old book first: epub.js's destroy can leave its displays pending.
     if (session) {
       clearViewBinding(session)
+      clearPreparationBinding(session)
       session.close()
     }
     session = null
@@ -330,6 +335,7 @@
   // A tap or click at a point in the reader, on a section or in the margins. One on a link or that
   // ends a selection is the book's, not a page turn or a toolbar toggle.
   function onTap(x, y) {
+    cancelPreparation()
     const selected = selectedAtTouch || hasSelection()
     selectedAtTouch = false
     if (!rendition || selected) return
@@ -352,6 +358,7 @@
   // elsewhere, the touches reach this page itself (`onMarginTouch`) or the snapper's scroller.
   let swiping = false
   function onSwipe(phase, x, y) {
+    cancelPreparation()
     const snapper = rendition && rendition.manager && rendition.manager.snapper
     if (phase === 'start') {
       const selected = selectedAtTouch || hasSelection()
@@ -371,6 +378,7 @@
   // twice. Only once the snapper listens itself (paginated, with touch), so the margins swipe
   // exactly when the page does.
   function onMarginTouch(event) {
+    cancelPreparation()
     if (!rendition) return
     const target = event.target
     if (target && typeof target.closest === 'function' && target.closest('.epub-container')) return
@@ -870,7 +878,10 @@
       throw Object.assign(asError(opened.refusal || error), { phase: 'open' })
     }
     if (!isCurrent()) return
+    // Metadata only: ordinary opens do not inspect, retain or extract section text.
+    state.preparationOwner = preparationOwner(opened, shown)
     if (bindingRequested) installViewBinding(opened, shown, state)
+    else installPreparationBinding(opened, shown, state)
     applySpread(shown)
 
     let target
@@ -1163,7 +1174,8 @@
     const view = binding && binding.view
     const frame = binding && binding.frame
     return Boolean(
-      session === state && book === opened && rendition === shown && state.viewBinding === binding &&
+      session === state && book === opened && rendition === shown &&
+      state[binding.slot || 'viewBinding'] === binding &&
       shown.manager && shown.manager.createView === binding.createView &&
       view && view.load === binding.load && view.destroy === binding.destroy && view.iframe === frame &&
       view.section === binding.section && opened.spine && opened.spine.get(binding.section.index) === binding.section &&
@@ -1322,8 +1334,8 @@
   // Reader/epub.js may add pagination and theme markup after the frame loads. Before taking a
   // bounded baseline, require the authored body and head to remain exact and allow only the
   // generated viewport and style nodes in the narrow empty or reader-theme configurations.
-  function bindingRendered(state, opened, shown, section, view) {
-    const binding = state.viewBinding
+  function bindingRendered(state, opened, shown, section, view, candidate) {
+    const binding = candidate || state.viewBinding
     if (!binding || binding.view !== view || binding.section !== section || binding.status !== 'candidate') return
     if (!bindingCurrent(state, opened, shown, binding)) return clearViewBinding(state)
     const readerTheme = Object.keys(settings.themeRules).length !== 0
@@ -1473,9 +1485,10 @@
       return view
     }
     manager.createView = createView
-    shown.on('rendered', function (section, view) {
+    function rendered(section, view) {
       try { bindingRendered(state, opened, shown, section, view) } catch (error) { clearViewBinding(state) }
-    })
+    }
+    shown.on('rendered', rendered)
   }
 
   function inspectViewBinding(limits) {
@@ -1510,6 +1523,288 @@
     const computed = bindingComputedStyles(binding.document, binding.frame, limits.nodes)
     if (computed !== 'unverified') return computed
     return 'unverified'
+  }
+
+  // Closed-world writer ownership, not protection against privileged Web Inspector/test injection.
+  // Record actual bundle-owned objects BEFORE the first section display, without processing text.
+  function preparationOwner(opened, shown) {
+    const manager = shown.manager
+    if (window.ePub !== bundledEPUB || !manager || !manager.View) return null
+    const prototype = manager.View.prototype, hooks = []
+    const groups = [opened.spine.hooks, shown.hooks]
+    const keys = groups.map(function (group) { return Object.keys(group) })
+    for (const group of groups) {
+      for (const key of Object.keys(group)) {
+        const hook = group[key]
+        if (!hook || !Array.isArray(hook.hooks) || hook.hooks.length > 16) return null
+        hooks.push({ group: group, key: key, hook: hook, functions: hook.hooks.slice() })
+      }
+    }
+    return { manager: manager, View: manager.View, createView: manager.createView,
+      load: prototype.load, onLoad: prototype.onLoad, destroy: prototype.destroy,
+      opened: opened, groups: groups, keys: keys, hooks: hooks }
+  }
+
+  function preparationOwned(shown, owner) {
+    if (!owner || window.ePub !== bundledEPUB || shown.manager !== owner.manager ||
+      owner.manager.View !== owner.View || owner.manager.createView !== owner.wrapper ||
+      owner.View.prototype.load !== owner.load || owner.View.prototype.onLoad !== owner.onLoad ||
+      owner.View.prototype.destroy !== owner.destroy) return false
+    if (owner.opened.spine.hooks !== owner.groups[0] || shown.hooks !== owner.groups[1] ||
+      !owner.groups.every(function (group, index) {
+        const keys = Object.keys(group)
+        return keys.length === owner.keys[index].length && keys.every(function (key, at) { return key === owner.keys[index][at] })
+      })) return false
+    return owner.hooks.every(function (entry) {
+      const hook = entry.group[entry.key]
+      return hook === entry.hook && Array.isArray(hook.hooks) && hook.hooks.length === entry.functions.length &&
+        hook.hooks.every(function (fn, index) { return fn === entry.functions[index] })
+    })
+  }
+
+  let preparationEpoch = 0
+  let activePreparation = null
+  let preparedReceipt = null
+  function cancelPreparation(requestID) {
+    if (typeof requestID === 'string' && (!activePreparation || activePreparation.requestID !== requestID) &&
+      (!preparedReceipt || preparedReceipt.requestID !== requestID)) return
+    preparationEpoch++
+    if (preparedReceipt) {
+      preparedReceipt.mutations.disconnect()
+      preparedReceipt.resize.disconnect()
+      preparedReceipt = null
+    }
+  }
+
+  function preparationCurrent(requestID, epoch, openGeneration) {
+    const receipt = preparedReceipt, metadata = receipt && receipt.metadata
+    if (!receipt || receipt.requestID !== requestID || receipt.epoch !== epoch || preparationEpoch !== epoch ||
+      receipt.generation !== openGeneration || generation !== openGeneration || session !== receipt.state ||
+      session.preparationBinding !== metadata || !metadata.frame || !metadata.frame.isConnected ||
+      metadata.frame.contentDocument !== metadata.document || metadata.view.document !== metadata.document ||
+      metadata.view.load !== metadata.load || metadata.view.destroy !== metadata.destroy ||
+      metadata.view.onLoad !== metadata.knownOnLoad ||
+      metadata.frame.srcdoc !== metadata.payload || metadata.frame.getAttribute('sandbox') !== 'allow-same-origin' ||
+      !preparationForeground(metadata.document)) return false
+    const box = document.getElementById('viewer').getBoundingClientRect()
+    if (box.width !== receipt.box.width || box.height !== receipt.box.height || receipt.mutations.takeRecords().length) {
+      cancelPreparation()
+      return false
+    }
+    return true
+  }
+
+  function clearPreparationBinding(state) {
+    const binding = state && state.preparationBinding
+    if (!binding) return
+    if (binding.frameObserver) binding.frameObserver.disconnect()
+    if (binding.attachmentObserver) binding.attachmentObserver.disconnect()
+    if (binding.frame && binding.frame.onload === binding.onload) binding.frame.onload = binding.originalOnload
+    binding.payload = binding.document = binding.section = null
+    binding.view = binding.frame = binding.onload = binding.originalOnload = null
+    state.preparationBinding = null
+    cancelPreparation()
+  }
+
+  // Constant-time length/type and object provenance ONLY before consent: NO parse, traversal,
+  // text copy/hash, DOM snapshot, CFI or serialization. Keep at most ONE bounded existing string.
+  function installPreparationBinding(opened, shown, state) {
+    const owner = state.preparationOwner
+    if (!owner) return
+    function createView() {
+      const view = owner.createView.apply(this, arguments)
+      if (!view || view.load !== owner.load || view.onLoad !== owner.onLoad || view.destroy !== owner.destroy) return view
+      function destroy() {
+        if (state.preparationBinding && state.preparationBinding.view === view) clearPreparationBinding(state)
+        return owner.destroy.apply(this, arguments)
+      }
+      function load(payload) {
+        clearPreparationBinding(state)
+        const frame = view.iframe
+        let binding = null
+        if (typeof payload === 'string' && payload.length <= 65536 && frame &&
+          view.settings.method === 'srcdoc' && frame.getAttribute('sandbox') === 'allow-same-origin') {
+          binding = state.preparationBinding = { view: view, frame: frame, section: view.section,
+            payload: payload, load: load, destroy: destroy, knownOnLoad: owner.onLoad }
+        }
+        let result
+        try { result = owner.load.apply(this, arguments) } catch (error) {
+          clearPreparationBinding(state); throw error
+        }
+        if (!binding) return result
+        const onload = frame.onload
+        if (typeof onload !== 'function') { clearPreparationBinding(state); return result }
+        binding.originalOnload = onload
+        binding.onload = function (event) {
+          if (state.preparationBinding === binding) {
+            if (binding.document || !frame.isConnected || frame.getAttribute('sandbox') !== 'allow-same-origin') {
+              clearPreparationBinding(state)
+            } else binding.document = frame.contentDocument
+          }
+          return onload.call(this, event)
+        }
+        frame.onload = binding.onload
+        binding.frameObserver = new MutationObserver(function () {
+          if (state.preparationBinding === binding) clearPreparationBinding(state)
+        })
+        binding.frameObserver.observe(frame, { attributes: true, attributeFilter: ['src', 'srcdoc', 'sandbox'] })
+        binding.attachmentObserver = new MutationObserver(function (records) {
+          if (state.preparationBinding === binding && bindingDetached(binding, records)) clearPreparationBinding(state)
+        })
+        binding.attachmentObserver.observe(document.getElementById('viewer'), { childList: true, subtree: true })
+        return result
+      }
+      view.load = load
+      view.destroy = destroy
+      return view
+    }
+    owner.wrapper = createView
+    owner.manager.createView = createView
+    shown.on('resized', cancelPreparation)
+    shown.on('relocated', cancelPreparation)
+  }
+
+  function preparationForeground(doc) {
+    return nativePreparationRAF && window.requestAnimationFrame === preparationRAF &&
+      document.hidden === false && document.visibilityState === 'visible' &&
+      doc && doc.hidden === false && doc.visibilityState === 'visible'
+  }
+
+  async function preparationFrames() {
+    // Deadline rejects; it NEVER substitutes timers for browser animation scheduling.
+    await withDeadline(new Promise(function (resolve) {
+      preparationRAF(function () { preparationRAF(resolve) })
+    }), 3000, 'No foreground animation frames')
+  }
+
+  // Explicit consent only; ordinary reader writers/queues/progress are NEVER changed here.
+  async function prepareSection(target, requestID) {
+    if (activePreparation) return { status: 'busy' }
+    const state = session, opened = book, shown = rendition
+    const metadata = state && state.preparationBinding, owner = state && state.preparationOwner
+    if (typeof target !== 'string' || target.length > 2048 || !target.startsWith('epubcfi(') ||
+      typeof requestID !== 'string' || requestID.length < 1 || requestID.length > 64) {
+      return { status: 'unavailable' }
+    }
+    const initialViews = shown && shown.manager && shown.manager.views && shown.manager.views._views
+    if (Array.isArray(initialViews) && initialViews.length > 1) return { status: 'ambiguous' }
+    if (!metadata || !metadata.document || displaying || state.pendingDisplays ||
+      !lastRelocation || lastRelocation.startCfi !== target || !preparationForeground(metadata.document) ||
+      !preparationOwned(shown, owner)) return { status: 'unavailable' }
+    if (!shown._layout || shown._layout.name !== 'reflowable' || shown.settings.direction !== 'ltr' ||
+      shown.settings.flow !== 'paginated') return { status: 'contentUnsupported' }
+    cancelPreparation()
+    const epoch = preparationEpoch, openGeneration = generation
+    const intent = activePreparation = { requestID: requestID }
+    const current = function () {
+      return epoch === preparationEpoch && session === state && book === opened && rendition === shown &&
+        state.preparationBinding === metadata && metadata.document && metadata.view.onLoad === owner.onLoad &&
+        preparationOwned(shown, owner)
+    }
+    let binding, mutations, resize, completed = false
+    try {
+      mutations = new MutationObserver(cancelPreparation)
+      mutations.observe(metadata.document, { subtree: true, childList: true, attributes: true, characterData: true })
+      const viewer = document.getElementById('viewer')
+      // Compare the SAME fractional border box at intent and delivery; never compare clientWidth
+      // (integer padding box) with contentRect (fractional content box). ResizeObserver still
+      // invalidates size round trips by its consistent content-box entries.
+      const initialBox = viewer.getBoundingClientRect()
+      let contentBox = null
+      resize = new ResizeObserver(function (entries) {
+        for (const entry of entries) {
+          const next = entry.contentRect
+          const box = viewer.getBoundingClientRect()
+          if (box.width !== initialBox.width || box.height !== initialBox.height ||
+            (contentBox && (next.width !== contentBox.width || next.height !== contentBox.height))) cancelPreparation()
+          contentBox = { width: next.width, height: next.height }
+        }
+      })
+      resize.observe(viewer)
+      await preparationFrames()
+      if (!current() || mutations.takeRecords().length || !preparationForeground(metadata.document)) {
+        return { status: 'stale' }
+      }
+      const views = shown.manager.views && shown.manager.views._views
+      if (!Array.isArray(views) || views.length !== 1) return { status: 'ambiguous' }
+      if (views[0] !== metadata.view) return { status: 'stale' }
+      // Lexical safety and bounds BEFORE either inert parse; never an authored marker as proof.
+      const input = bindingPayload(metadata.payload)
+      if (input.status !== 'candidate') return { status: input.status === 'limitExceeded' ? 'limitExceeded' : 'contentUnsupported' }
+      binding = state.preparationCandidate = Object.assign({}, metadata, {
+        slot: 'preparationCandidate', createView: owner.wrapper, expected: input.document,
+        sourceSize: input.size, status: 'candidate', documentObserver: mutations
+      })
+      if (!bindingCurrent(state, opened, shown, binding)) {
+        clearPreparationBinding(state)
+        return { status: 'stale' }
+      }
+      bindingRendered(state, opened, shown, binding.section, binding.view, binding)
+      const doc = binding.document
+      // These shared checks are NECESSARY, never approval via the existing diagnostic.
+      if (binding.status !== 'unverified' || !binding.baseline ||
+        bindingCSSOM(doc) !== 'unverified' || bindingComputedStyles(doc, binding.frame, 4096) !== 'unverified') {
+        return { status: 'contentUnsupported' }
+      }
+      const nodes = [], walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+      let units = 0
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (nodes.length >= 128 || node.length > 16384 - units) return { status: 'limitExceeded' }
+        units += node.length
+        if (doc.defaultView.getComputedStyle(node.parentElement).writingMode !== 'horizontal-tb') return { status: 'contentUnsupported' }
+        if (node.length) nodes.push(node)
+      }
+      if (!units || typeof binding.section.cfiBase !== 'string' || binding.section.cfiBase.length > 512) {
+        return { status: 'contentUnsupported' }
+      }
+      const segments = [], contents = binding.view.contents
+      let offset = 0, cfiUnits = 0
+      for (const node of nodes) {
+        // Attribute-free source body paths: bound CFI construction BEFORE epub.js allocates it.
+        let depth = 0
+        for (let parent = node.parentNode; parent && parent !== doc; parent = parent.parentNode) depth++
+        const projected = 2 * (binding.section.cfiBase.length + depth * 12 + 64)
+        if (depth > 64 || projected > 2048 || cfiUnits + projected > 32768 ||
+          6 * (units + cfiUnits + projected) + 128 * (segments.length + 1) + 256 > 256 * 1024) {
+          return { status: 'limitExceeded' }
+        }
+        const range = doc.createRange()
+        range.setStart(node, 0); range.setEnd(node, node.length)
+        const rects = range.getClientRects()
+        if (rects.length > 256) return { status: 'limitExceeded' }
+        let rendered = false
+        for (const rect of rects) {
+          if (Number.isFinite(rect.x) && Number.isFinite(rect.y) && rect.width > 0 && rect.height > 0) rendered = true
+        }
+        if (node.data.trim() && !rendered) return { status: 'contentUnsupported' }
+        const cfi = contents.cfiFromRange(range), restored = contents.range(cfi)
+        if (typeof cfi !== 'string' || cfi.length > 2048 || !restored ||
+          restored.startContainer !== node || restored.endContainer !== node ||
+          restored.startOffset !== 0 || restored.endOffset !== node.length ||
+          restored.toString() !== node.data) return { status: 'contentUnsupported' }
+        cfiUnits += cfi.length
+        if (cfiUnits > 32768) return { status: 'limitExceeded' }
+        segments.push({ text: node.data, start: offset, end: offset + node.length, cfi: cfi })
+        offset += node.length
+      }
+      // No await between final actual frame/document/generation checks and bounded serialization.
+      if (!current() || !bindingCurrent(state, opened, shown, binding) || !preparationForeground(doc) ||
+        mutations.takeRecords().length || !bindingTreeSize(doc.documentElement) ||
+        !doc.documentElement.isEqualNode(binding.baseline)) return { status: 'stale' }
+      completed = true
+      preparedReceipt = { requestID: requestID, epoch: epoch, generation: openGeneration,
+        state: state, metadata: metadata, mutations: mutations, resize: resize, box: initialBox }
+      return { status: 'prepared', segments: segments, rendererEpoch: epoch,
+        openGeneration: openGeneration, requestID: requestID }
+    } catch (error) {
+      return { status: 'unavailable' }
+    } finally {
+      if (!completed && mutations) mutations.disconnect()
+      if (!completed && resize) resize.disconnect()
+      if (binding) binding.payload = binding.expected = binding.baseline = binding.document = null
+      state.preparationCandidate = null
+      if (activePreparation === intent) activePreparation = null
+    }
   }
 
   function requireRendition() {
@@ -1579,6 +1874,7 @@
   }
 
   async function run(command, context) {
+    cancelPreparation()
     switch (command.type) {
       case 'armSourceBinding':
         armSourceBinding = true
@@ -1617,8 +1913,12 @@
     inspectSource: inspectSource,
     /** Rejection-only view-load observation for an explicitly armed open; never returns text. */
     inspectViewBinding: inspectViewBinding,
+    prepareSection: prepareSection,
+    cancelPreparation: cancelPreparation,
+    preparationCurrent: preparationCurrent,
     /** A touch or click on the reader began (before WebKit acts on it). */
     touchBegan: function () {
+      cancelPreparation()
       selectedAtTouch = hasSelection()
     },
     /** A tap or click at `x`, `y` in the reader's viewport. */
@@ -1630,6 +1930,9 @@
       onSwipe(String(phase), Number(x), Number(y))
     }
   }
+
+  window.addEventListener('resize', cancelPreparation)
+  document.addEventListener('visibilitychange', cancelPreparation)
 
   for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
     document.addEventListener(type, onMarginTouch, { passive: true })
