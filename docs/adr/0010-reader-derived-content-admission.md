@@ -144,3 +144,7 @@ not execution. Renderer/audio end-to-end validation is tracked separately.
 - [ADR 0009](0009-activation-fenced-expiry.md)
 - #891: source-owned account/book lifetime
 - #818/#803: extraction and follow-along, independent renderer/audio boundaries
+
+The separate consent/renderer contract under review is recorded in
+[ADR 0011](0011-consented-section-preparation.md); it does not upgrade this ADR's
+metadata admission into renderer or later-use authority.

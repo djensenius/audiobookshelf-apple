@@ -22614,6 +22614,257 @@
         }
       }
     },
+    "ButtonReaderPrepareSection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare this section locally"
+          }
+        }
+      }
+    },
     "ButtonReaderPreviousPage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -181426,6 +181677,1763 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "This PDF is password protected, so it can't be opened here."
+          }
+        }
+      }
+    },
+    "MessageReaderPreparationBusy" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A previous preparation is still finishing. Wait a moment, then try again."
+          }
+        }
+      }
+    },
+    "MessageReaderPreparationCancelled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The reader changed or preparation was cancelled. You can try again at the current position."
+          }
+        }
+      }
+    },
+    "MessageReaderPreparationConsent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Prepare the currently loaded section on this device? Only simple supported text is prepared. The result is temporary and is not narration or timing alignment. Nothing is uploaded or saved."
+          }
+        }
+      }
+    },
+    "MessageReaderPreparationHistorical" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporary prepared section. This is not narration or timing alignment."
+          }
+        }
+      }
+    },
+    "MessageReaderPreparationSourceDenied" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Local preparation is unavailable for this reader session. You can continue reading normally."
+          }
+        }
+      }
+    },
+    "MessageReaderPreparationUnavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current section is not ready for preparation. Wait a moment, then try again."
+          }
+        }
+      }
+    },
+    "MessageReaderPreparationUnsupported" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This content, layout, number of loaded sections or size is not supported for local preparation. Ordinary reading is unchanged."
           }
         }
       }

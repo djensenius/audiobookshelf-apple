@@ -391,7 +391,9 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
             loader: EbookFileLoader(directory: readerTemporaryDirectory(), fetcher: FakeEbookFetcher()),
             progress: nil, serverProgress: nil, derivedContentSource: source)
         #expect(model.admitProvisionalText("not loaded", from: source) == nil)
+        #expect(!model.admitsDerivedContent(from: source))
         await model.load()
+        #expect(model.admitsDerivedContent(from: source))
         let admitted = try #require(model.admitProvisionalText("generated", from: source))
         let authority = try #require(model.pairingAuthority)
         let session = try #require(authority.sessionToken)
@@ -415,12 +417,14 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         model.releaseFile()
         #expect(!authority.pairing.confirm(question))
         #expect(model.admitProvisionalText("late", from: source) == nil)
+        #expect(!model.admitsDerivedContent(from: source))
         // Even the known late-load ready state must not revive derived work.
         await model.load()
         #expect(model.admitProvisionalText("late reload", from: source) == nil)
         let reopened = try #require(manager.makeReaderContentSource(request: request, ready: ready))
         #expect(reopened.admitProvisionalText("new")?.bookLifetime != admitted.bookLifetime)
         #expect(model.admitProvisionalText("wrong origin", from: reopened) == nil)
+        #expect(!model.admitsDerivedContent(from: reopened))
         #expect(authority.sessionToken == nil)
         let replacement = try #require(
             manager.makeReaderContentSource(request: readerRequest(id, item: "other"), ready: ready))

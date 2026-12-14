@@ -23,7 +23,9 @@ iframe survives. Its hooks also insert nodes indistinguishable from authored
 nodes. Thus the diagnostic is not proof of source-to-frame integrity, style or
 visibility, and it does not attempt to validate later changes to the frame.
 No result proves narration identity, timing, same-edition pairing or permission
-to expose data. Extraction and user-visible follow-along remain disabled.
+to expose data. These diagnostic APIs enable no extraction or follow-along.
+The independent consent-only preparation path below is not a reinterpretation of
+any diagnostic status.
 
 The Section serialization hook is not a view-load boundary. In the vendored
 epub.js, `Section.render` calls the hooks with its output and later resolves
@@ -159,3 +161,28 @@ passed with the same timer substitution, including frame navigation returning
 `unverified`, which is still a rejection. Earlier harness runs failed on a
 non-serializable JavaScript result and an incorrect navigation comparison;
 those harness errors were corrected. This was not a hosted or iOS test.
+
+## Independent consent-only preparation (under review)
+
+This new API is **not** an approval mode of either diagnostic: `unverified`
+still denies every use. Armed observation opens are not preparation-capable.
+The source-owned consumer is `EPUBReaderSession`, implemented with the fixed
+bundled reader; no arbitrary privileged-native-writer guarantee is made.
+
+[ADR 0011 metadata provenance](../adr/0011-consented-section-preparation.md#metadata-only-provenance-processing-after-consent)
+is the authoritative pre-consent/retention contract: <=3 references, <=65,536 units
+per payload AND aggregate, no additional parse/traversal/copy/hash/snapshot/CFI.
+Its [decision](../adr/0011-consented-section-preparation.md#decision) defines strict
+source/live/visibility/UTF-16/CFI bounds, nonce/cancellation/progress and historical
+preview semantics. Snapshots grant no narration/audio/highlight/seek authority.
+Its [consequences](../adr/0011-consented-section-preparation.md#consequences) list
+audited writers and scope limits; its [runtime finding](../adr/0011-consented-section-preparation.md#runtime-finding)
+defines the sealed viewport's <=256-record identical-content exception. Other
+mutations, including body styles, text, structure and change+revert still deny.
+
+Generated controls live in [EPUBSectionPreparationTests](../../AudiobookshelfTests/EPUBSectionPreparationTests.swift)
+and [EPUBReaderSessionPreparationTests](../../AudiobookshelfTests/EPUBReaderSessionPreparationTests.swift).
+Privileged CSSOM/visibility/frame/prototype mutations exercise branches, not EPUB
+attacks or security against native compromise. See ADR [validation](../adr/0011-consented-section-preparation.md#validation)
+for actual prior results and **remaining** exact-head review, full local/project/
+package/tools, and hosted macOS gates; old-head passes do not approve new changes.

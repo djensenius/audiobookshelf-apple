@@ -80,10 +80,16 @@ public final class ReaderContainerModel {
     /// Admission/retrieval only: the caller must independently establish safe rendered content.
     /// Retain the request's original source before asynchronous work and pass it back unchanged.
     public func admitProvisionalText(_ text: String, from origin: ReaderContentSource) -> ReaderProvisionalText? {
+        guard admitsDerivedContent(from: origin) else { return nil }
+        return origin.admitProvisionalText(text)
+    }
+
+    /// Metadata admission only, not a reusable permission. Never reacquires a replacement source.
+    public func admitsDerivedContent(from origin: ReaderContentSource) -> Bool {
         guard !isReleased, !isDerivedContentClosed, case .ready = content,
             origin === derivedContentSource
-        else { return nil }
-        return origin.admitProvisionalText(text)
+        else { return false }
+        return origin.isCurrent
     }
     public private(set) var content = Content.loading
     /// Where the reader opens, once loaded.
@@ -255,7 +261,15 @@ public final class ReaderContainerModel {
     /// turn.
     public func record(_ location: EbookLocation, progress: Double?) {
         guard location.isValid(for: kind) else { return }
-        if !turned, location == resumePoint.location || location == openedAt { return }
+        if !turned, location == resumePoint.location || location == openedAt {
+            // EPUB locations can refine the opening percentage without a turn/edit. Other
+            // formats keep their existing repeated-opening behavior.
+            if case .epub = kind {
+                self.location = location
+                self.progress = EbookResumePoint.normalized(progress)
+            }
+            return
+        }
         turned = true
         self.location = location
         self.progress = EbookResumePoint.normalized(progress)
