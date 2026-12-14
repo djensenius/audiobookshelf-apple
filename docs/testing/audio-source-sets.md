@@ -111,12 +111,15 @@ allocation, shared-executor latency, or kernel syscall duration. A blocked files
 call is not interruptible by a Swift cancellation check. Cancellation checks occur
 between bounded operations.
 
-### #901: provisional ordinary-cost reassessment — NOT qualification or enablement
+### #901: accepted metadata risk — explicit macOS capture only
 
-The no-schema direction is **provisional pending independent assessment of the generated
-observations below**. No production admission, privacy/release approval, or #898 completion
-follows from this harness or successful evidence collection. A projection remains a separately reviewed option after
-reassessment, not an automatic fallback or a requirement for forced re-download.
+Independent source and raw-receipt review supports retaining the existing schema
+for the future explicit macOS capture path under the constraints below. This accepts
+an existing unbounded materialization exposure plus bounded post-decode work, **not**
+resource equality or a memory/latency guarantee. No production admission, privacy or
+release approval, or #898 completion follows. C admission remains OFF. A projection
+remains a separately reviewed alternative if a revisit trigger fires; no forced
+re-download or new restriction on ordinary downloads is introduced.
 
 Static source evidence in `ABSData/Stores/LocalItemStore.swift`:
 
@@ -144,14 +147,30 @@ Static source evidence in `ABSData/Stores/LocalItemStore.swift`:
   capped at 128. Both metadata/track guards are AFTER materialization, not allocation
   bounds.
 
-The proposed risk envelope is one ordinary-item materialization exposure per
-explicit user admission, one active set plus one candidate, no automatic capture
-retry loop. This is NOT a claim of equal elapsed time/RSS, a constant incremental
-cost, a hard memory limit, or bounded shared-executor/kernel latency. Revisit and
-stop for parent review if ordinary reads gain a bound capture lacks, C adds
-repeated/automatic admission, or generated evidence shows materially worse capture
-cost. Do not raise timeouts, shrink/retry failed sizes, or redesign a schema
-silently. Admission policy itself remains separate unimplemented C work.
+The accepted engineering envelope, which C must enforce before enablement:
+
+- macOS only, one capture in flight per storage, one active set plus one candidate.
+- Capture only after an explicit user action. No automatic, background, launch,
+  restore, prefetch, batch or retry capture; `busy` is not retried. Bindings are
+  ephemeral and restart does not automatically recapture them.
+- One keyed fetch and one `.media` access in capture's source; runtime SwiftData
+  decoder count, initial allocation size and fault timing remain unknown.
+- Post-materialization metadata budget <=1 MiB, <=4096 returned file rows,
+  <=128 selected book tracks and downstream <=4 GiB logical audio bytes per set.
+  A podcast's total episode count is not capped. No completed-transcript eviction.
+- No hard memory, latency, shared-executor, item-hold or kernel deadline, clone/stat/
+  unlink timing, corrupt-store safety, release-build or device performance claim.
+
+Stop and review this decision if an ordinary read, observer, deletion or playback
+path gains a materialization bound capture lacks; C adds automatic capture, more
+than one capture per explicit user action, or extra materializations beyond capture
+plus ordinary playback start; ordinary
+publication gains a metadata limit; iOS enablement is proposed; new evidence shows
+incremental cost scaling beyond the post-decode budget; or capture crashes/traps
+where the same ordinary read survives. Do not increase timeouts, selectively retry
+failed sizes or automatically switch schemas. The observed debug increments below
+are accepted observations, not a performance threshold. Admission, directory
+protection and cross-process qualification remain separate unimplemented C work.
 
 ### Generated observations — 2026-12-14
 
@@ -278,21 +297,21 @@ Actual TEST-PROCESS metrics (receipt includes PID):
   Ordinary always precedes capture, an intentional order/cache confound; no cache
   purge or statistical equivalence/causal claim is made. One pair per shape only.
 
-### Proposed execution manifest — parent admission required, NOT run here
+### Rerunning the generated experiment
 
-Parent reviews exact source and controls the ONE shared Apple queue admission.
-Hold the preserved-inode shared lock across the initial build, normal regressions
-and entire driver below, using the host's cooperating `lockf -k` protocol. The
-script does not acquire/verify that lock; its admission environment flag is only
-an acknowledgement. Parent checks disk/capacity and concurrent Apple use first.
-A NEW future controller must archive all SEVEN source bodies (including untracked
-files) and a complete patch, update its FILES/EXPECTED/path-cap guards to include
-`Tests/ABSDownloadsTests/AudioSnapshotStorageTests.swift`, and freeze a NEW manifest
-pin. The old six-file eUoIZv/S4B58T controllers/archives are historical evidence,
-not reusable execution authority or current source pins; they are not edited here.
-The three-suite focus below must run the old storage cases too. Parent approves
-any new admission after independent review. Do not execute these commands merely
-because this document exists:
+The recorded experiment ran once. Any rerun needs separate approval, reviewed
+source and a fresh evidence namespace; successful collection is not authority for
+automatic repetition. Coordinate with the repository's shared Apple build queue,
+keeping its preserved-inode `lockf -k` admission through build, regressions and the
+entire driver. The driver's environment flag acknowledges admission but does not
+acquire or verify the lock. Check available disk and the complete wait/execution/
+cleanup budget before starting.
+
+Retain the commit identifier, any complete working-tree patch (including untracked
+sources), source hashes, command manifest, full logs and outcomes. The three-suite
+regression filter must include the existing storage cases as well as the new data
+tests. These are the commands used by the recorded procedure; do not run them
+merely because this document exists:
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -302,7 +321,7 @@ swift test --skip-build --package-path Packages/AudiobookshelfKit \
   --scratch-path .build/swiftpm --disable-automatic-resolution \
   --filter 'LocalItemStoreTests|LocalAudioCaptureQualificationTests|AudioSnapshotStorageTests'
 ABS_AUDIO_CAPTURE_QUEUE_ADMITTED=1 python3 scripts/qualify-audio-capture-metadata.py \
-  --execute --source-pin '<HEAD+NEW-seven-file-WIP-manifestSHA>'
+  --execute --source-pin '<reviewed-commit-and-working-tree-manifest>'
 ```
 
 One build invocation, one focused regression invocation, then 21 fresh filtered
@@ -314,7 +333,7 @@ production hard limit, or automatic schema decision. Driver safety cutoffs are
 180 seconds per invocation and 1800 seconds overall (including seeds), plus at
 most 10 seconds TERM grace before KILL for its own invocation process group; these
 are experiment safeguards, not performance acceptance criteria or new app limits.
-Parent must approve them with the command manifest before execution.
+The operator must approve them with the command manifest before any rerun.
 
 SIGTERM and SIGINT handlers latch the first signal without raising asynchronously:
 this avoids losing a child handle between OS spawn and `Popen` assignment, and
@@ -328,7 +347,7 @@ scope exits. Parent must keep its lock held until driver cleanup/exit finishes;
 the script never acquires the lock or kills the parent's process group. Uncatchable
 SIGKILL/external forced termination is not covered by this handler path.
 
-A separately admitted pure-Python controller check is proposed (NOT run here):
+The standalone pure-Python controller regression command is:
 
 ```sh
 python3 scripts/qualify-audio-capture-metadata-tests.py
@@ -340,11 +359,10 @@ interrupt suppression; and actual SIGTERM of an isolated fake-CLI controller,
 including a second SIGINT during cleanup, TERM/KILL group ownership, descendant
 exit, stopped artifact and no later stage. The fake CLI uses only private temporary
 files/Python processes, not SwiftData, Swift, stores or resource evidence. The
-unit command is intentionally standalone, not added to an existing CI/mise task;
-its execution also requires explicit parent permission. Parent previously observed
-3 PASS on the OLD driver source; that partial controller/layout result does not
-validate this latest driver/receipt/configuration change. No Python tests, Swift
-compilation or resource phases ran during this edit-only preflight-fix phase.
+unit command is intentionally standalone, not added to an existing CI/mise task.
+All three tests passed on the measured driver before the experiment and again in
+the normal local gates (10.356 s and 10.485 s respectively). Those are controller/
+layout checks, not resource measurements or a hard-SIGKILL cleanup guarantee.
 
 Only a unique canonical `.build/audio-capture-metadata/run-UUID/` namespace is
 used for generated stores, WAL/SHM, logs, marker/manifest and test-process receipts.
