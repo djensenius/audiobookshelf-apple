@@ -112,10 +112,10 @@ Admission/correspondence establishes no immutable-byte or edition identity.
 
 ## Validation
 
-Implementation remains under review. The prior-head iOS gate passed 21 methods /
-68 cases. Review-fix validation exercised 25 methods/75 cases with one settings
-failure; the selected completed-settings diagnostic reproduced owned theme CSSOM
-2->4 rule growth. The unchanged-theme optimization requires fresh validation. Full local, actual hosted macOS and exact-head
+Focused native-foreground iOS 27.2 validation of the reviewed app/test source
+passed 25 methods / 77 cases without failures/skips. Earlier review-fix validation
+failed one settings case; its completed-settings diagnostic proved owned CSSOM
+2->4 rule growth, corrected by unchanged-theme reuse. This is focused evidence only. Full local, actual hosted macOS and exact-head
 independent review REMAIN REQUIRED.
 All test content is generated. The 128 physical-text-node cap includes whitespace:
 64 newline-separated single-node paragraphs can exceed it. Mapping preserves that
