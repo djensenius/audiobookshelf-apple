@@ -54,10 +54,14 @@ public struct ResolvedStream: Sendable, Hashable {
     public let transport: HeaderStreamingTransport?
     /// The access token in token-fallback URLs (``TrackAuthentication/accessTokenQuery``), if any.
     public let accessToken: String?
+    /// The audio set `urls` belong to, which the engine retains for as long as it plays them (#897).
+    public let audioSet: LocalAudioSetBinding?
 
     public init(
-        plan: StreamPlan, urls: [URL], transport: HeaderStreamingTransport? = nil, accessToken: String? = nil
+        plan: StreamPlan, urls: [URL], transport: HeaderStreamingTransport? = nil, accessToken: String? = nil,
+        audioSet: LocalAudioSetBinding? = nil
     ) {
+        self.audioSet = audioSet
         self.plan = plan
         self.urls = urls
         self.transport = transport

@@ -37,7 +37,14 @@ extension DownloadManager {
     @discardableResult
     public func deleteLocalItem(id: UUID) async throws(DownloadManagerError) -> Bool {
         guard let item = try await read({ try await self.localItems.item(id: id) }) else { return false }
-        return try await holdingItem(Self.key(of: item)) { () async throws(DownloadManagerError) -> Bool in
+        let key = Self.key(of: item)
+        let closure = await closeLocalAudio(key)
+        defer { closure.finish() }
+        return try await holdingItem(key) { () async throws(DownloadManagerError) -> Bool in
+            // The lookup above only chose the key: nothing is deleted unless the item still has it.
+            guard let current = try await read({ try await self.localItems.item(id: id) }),
+                Self.key(of: current) == key
+            else { return false }
             // Downloads of its media go with it (#826): a replacement under way is cancelled.
             guard let deletion = try await read({ try await self.localItems.deleteItemDiscardingCompletions(id: id) })
             else { return false }
@@ -62,9 +69,14 @@ extension DownloadManager {
     public func deleteEpisode(itemID: UUID, episodeId: String) async throws(DownloadManagerError) -> Bool {
         guard let item = try await read({ try await self.localItems.item(id: itemID) }) else { return false }
         let itemKey = Self.key(of: item)
+        let episodeKey = MediaKey(
+            serverConnectionID: itemKey.serverConnectionID, libraryItemId: itemKey.libraryItemId, episodeId: episodeId)
+        let closure = await closeLocalAudio(episodeKey)
+        defer { closure.finish() }
         return try await holdingItem(itemKey) { () async throws(DownloadManagerError) -> Bool in
             // Read again under the hold: a finalise can only add episodes meanwhile.
             guard let item = try await read({ try await self.localItems.item(id: itemID) }),
+                Self.key(of: item) == itemKey,
                 item.files.contains(where: { $0.episodeId == episodeId })
                     || item.media.episodes.contains(where: { $0.id == episodeId }),
                 let deletion = try await read({
@@ -85,6 +97,26 @@ extension DownloadManager {
             }
             return true
         }
+    }
+
+    /// Closes the downloaded audio of `key` (an item, or one episode) to every playback and audio
+    /// set before anything is deleted (#897), outside the item's hold:
+    ///
+    /// 1. synchronously, before the first suspension: the gate closes the key (so no earlier or
+    ///    concurrent start can install), and admitted or in-flight sets are revoked;
+    /// 2. the matching real coordinators stop on the main actor, clearing their engines' assets and
+    ///    queues; this waits for no progress save, network close or input reader;
+    /// 3. the revoked sets' clones are unlinked now. A reader that still holds one drains its handle
+    ///    later: unlinking is immediate, physical erasure is not claimed.
+    ///
+    /// The caller finishes the returned closure once its deletion ended, failed or not. A failure
+    /// reopens admission for later starts and resumes nothing.
+    func closeLocalAudio(_ key: MediaKey) async -> LocalAudioSourceGate.Closure {
+        let closure = sourceGate.beginClosing(key)
+        audioSets.closeAdmissions(covering: key)
+        await sourceGate.stopPlayback(for: closure)
+        if let error = await audioSets.unlinkRevoked() { logError("Couldn't remove a revoked audio set", error) }
+        return closure
     }
 
     /// Stops the transfers of downloads a deletion discarded with their media, before its files

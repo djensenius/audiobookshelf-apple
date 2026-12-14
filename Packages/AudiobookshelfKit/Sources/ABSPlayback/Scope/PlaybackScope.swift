@@ -236,7 +236,7 @@ public final class PlaybackScope {
             LocalPlaybackSessionService(
                 serverConnectionID: configuration.connectionID, items: downloads.items, progress: configuration.writer,
                 fileURL: downloads.fileURL, fileExists: downloads.fileExists,
-                deviceIdentifiers: configuration.deviceIdentifiers)
+                deviceIdentifiers: configuration.deviceIdentifiers, audioSets: downloads.audioSets)
         }
         let sessions: any PlaybackSessionService =
             local.map { PreferringLocalSessionService(local: $0, remote: services) } ?? services
@@ -246,7 +246,7 @@ public final class PlaybackScope {
             settings: configuration.settings, policy: configuration.policy,
             lastPlayedStore: configuration.lastPlayed(configuration.connectionID),
             backgroundActivity: configuration.backgroundActivity, networkPaths: configuration.networkPaths,
-            mediaLeases: configuration.mediaLeases)
+            mediaLeases: configuration.mediaLeases, localAudioGate: configuration.downloads?.gate)
         let syncer = ProgressSyncer(
             source: coordinator, service: localSync ?? services, store: configuration.writer,
             tickInterval: configuration.tickInterval, paths: configuration.networkPaths, history: configuration.history,

@@ -244,6 +244,9 @@ extension DownloadManager {
     @discardableResult
     public func cancel(recordID: UUID) async throws(DownloadManagerError) -> Bool {
         guard let first = try await read({ try await self.store.record(id: recordID) }) else { return false }
+        // Its files leave the disk: linearized with playback like a deletion (see ``closeLocalAudio(_:)``).
+        let closure = await closeLocalAudio(first.key)
+        defer { closure.finish() }
         return try await holdingItem(first.key) { () async throws(DownloadManagerError) -> Bool in
             // The user's: a system pause of it no longer resumes it, even if the deletion fails.
             systemPauses[recordID] = nil

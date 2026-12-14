@@ -187,6 +187,9 @@ public final class PlaybackCoordinator {
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
     @ObservationIgnored private let mediaLeases: MediaLeases?
+    /// The gate shared with the download manager, and this coordinator's stopper in it (#897).
+    @ObservationIgnored private let localAudioGate: LocalAudioSourceGate?
+    @ObservationIgnored private var playerRegistration: LocalAudioSourceGate.PlayerRegistration?
     @ObservationIgnored private let backgroundActivity: any BackgroundActivity
 
     // MARK: Bookkeeping
@@ -300,6 +303,9 @@ public final class PlaybackCoordinator {
     ///   - mediaLeases: Shared with the progress actions (#368): each closing session's media is
     ///     held until its close settles, and a start waits for an action on its media. `nil`
     ///     holds and waits for nothing.
+    ///   - localAudioGate: The gate shared with the download manager (#897). Deleting downloaded media
+    ///     closes it, stops this coordinator's matching playback before the files go, and invalidates
+    ///     starts that began earlier. `nil` for streams-only builds and tests.
     public init(
         engine: any AudioEngineProtocol, sessions: any PlaybackSessionService, progressStore: any LocalProgressReading,
         settings: any PlaybackSettingsProviding, policy: any StreamingPolicyChecking,
@@ -307,9 +313,11 @@ public final class PlaybackCoordinator {
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         backgroundActivity: any BackgroundActivity = NoBackgroundActivity(),
         recoveryWait: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-        networkPaths: (any NetworkPathSource)? = nil, mediaLeases: MediaLeases? = nil
+        networkPaths: (any NetworkPathSource)? = nil, mediaLeases: MediaLeases? = nil,
+        localAudioGate: LocalAudioSourceGate? = nil
     ) {
         self.mediaLeases = mediaLeases
+        self.localAudioGate = localAudioGate
         self.backgroundActivity = backgroundActivity
         self.engine = engine
         self.sessions = sessions
@@ -322,6 +330,9 @@ public final class PlaybackCoordinator {
         recovery = PlaybackRecovery(wait: recoveryWait, paths: networkPaths)
         engine.onEvent = { [weak self] event in self?.handle(event) }
         recovery.host = makeRecoveryHost()
+        playerRegistration = localAudioGate?.registerPlayer { [weak self] closed in
+            self?.stopForDeletion(of: closed)
+        }
     }
 
     // MARK: Observers
@@ -501,6 +512,9 @@ public final class PlaybackCoordinator {
         let episodeID = key.episodeId
         generation += 1
         let current = generation
+        // Before the first suspension: a deletion that closes the media after this can't be undone
+        // by this start, whatever it has read or resolved by then.
+        let admission = localAudioGate?.admit(key)
         startPlayRequest = playRequest
         transcodeForced = forceTranscode
         streamKind = nil
@@ -595,6 +609,10 @@ public final class PlaybackCoordinator {
             closeInBackground(sessionID: session.id, report: nil)
             return
         }
+        if session.playMethod == .local, let localAudioGate, let admission, !localAudioGate.validate(admission) {
+            closeInBackground(sessionID: session.id, report: nil)
+            return fail(.downloadFilesMissing(key), generation: current)
+        }
         // From here the coordinator owns the session: whoever replaces it closes it.
         self.session = session
         streamAccessToken = stream.accessToken
@@ -686,6 +704,12 @@ public final class PlaybackCoordinator {
         engine.setRate(Float(rate))
         unloadedPosition = target
         isResolvingStart = false
+        // No suspension between this check and the engine taking the source: a deletion either
+        // closed the media before it, failing the start here, or stops the engine after it.
+        if playsLocalFiles, let localAudioGate, let admission, !localAudioGate.validate(admission) {
+            tearDown(reason: .loadFailed)
+            return fail(.downloadFilesMissing(key), generation: current)
+        }
         do {
             try await engine.load(source, at: target)
         } catch .superseded {
@@ -1038,6 +1062,7 @@ public final class PlaybackCoordinator {
         cancelAutoAdvance()
         if reason != .user {
             isRetired = true
+            playerRegistration = nil
             accountEndReason = reason
             startTask?.cancel()
             for task in resolvingTasks.values { task.cancel() }
@@ -1075,6 +1100,30 @@ public final class PlaybackCoordinator {
             lastPlayedStore.clear()
         }
         if hadItem { emit(.itemChanged(nil)) }
+    }
+
+    /// Stops this coordinator's playback of media a deletion closed (``LocalAudioSourceGate``),
+    /// synchronously: pending and in-flight starts, resolutions and recoveries are dropped, and
+    /// the engine's source, queue and cached assets are cleared before the files are unlinked. It
+    /// waits for no progress save or network close, and never resumes: the media stays unloaded
+    /// at its position. Playback of other media, and of streams, carries on.
+    private func stopForDeletion(of closed: MediaKey) {
+        guard !isRetired, let playing = pendingPlayKey ?? mediaKey,
+            LocalAudioSourceGate.covers(closed, playing),
+            pendingPlayKey != nil || phase == .starting || playsLocalFiles
+        else { return }
+        cancelAutoAdvance()
+        startTask?.cancel()
+        for task in resolvingTasks.values { task.cancel() }
+        generation += 1
+        startPlayRequest = nil
+        policyCheck += 1
+        pendingPlayKey = nil
+        dropHeldPlay()
+        tearDown(reason: .stopped)
+        isResolvingStart = false
+        reachedEnd = false
+        if phase != .idle { phase = .unloaded }
     }
 
     /// Publishes the last-played item for this connection, paused at its saved position, with
@@ -1944,7 +1993,8 @@ public final class PlaybackCoordinator {
         return AudioEngineSource(
             timeline: timeline, trackURLs: urls, trackMIMETypes: mimeTypes,
             networkAccess: NetworkAccess(policy: settings.streamingUsingCellular), headerTransport: stream.transport,
-            prefersPreciseTiming: settings.enableMp3IndexSeeking, seekTolerance: stream.plan.kind == .hls ? 0.5 : 0)
+            prefersPreciseTiming: settings.enableMp3IndexSeeking, seekTolerance: stream.plan.kind == .hls ? 0.5 : 0,
+            audioSet: stream.audioSet)
     }
 
     private static func sessionError(_ error: any Error) -> PlaybackCoordinatorError {

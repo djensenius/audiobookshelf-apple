@@ -8,10 +8,13 @@ extension DownloadManager {
     /// Lock order: manager item hold -> shared store executor -> bounded filesystem operations.
     func captureLocalAudio<T: Sendable>(
         key: MediaKey, serverAddress: String, serverUserID: String, namespace: AudioSnapshotNamespace,
-        perform: @escaping @Sendable (LocalLibraryItemDTO) throws -> T
+        admission: LocalAudioSourceGate.Admission, perform: @escaping @Sendable (LocalLibraryItemDTO) throws -> T
     ) async throws -> T {
         try await holdingItem(key) {
             try Task.checkCancellation()
+            // A deletion closes the media before it takes this hold's item; one that began after
+            // this check can't unlink originals until the hold ends, and revokes what we publish.
+            guard sourceGate.validate(admission) else { throw AudioSnapshotError.busy }
             try namespace.verifySourceRoot(locations.downloadsRoot)
             // Optional test suspension OUTSIDE the store turn; production has no callback/hop.
             if let beforeCapture = namespace.hooks.beforeCapture { try await beforeCapture() }

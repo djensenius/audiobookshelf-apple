@@ -578,10 +578,10 @@ import Testing
                 #expect(throws: CancellationError.self) { try captured.get() }
                 #expect(try snapshotDirectories(fixture).isEmpty)
             } else {
-                let set = try captured.get()
-                #expect(set.entries.count == 3)
-                for entry in set.entries { #expect(!(try Data(contentsOf: entry.url)).isEmpty) }
-                try set.revokeAndUnlink()
+                // The sweep closed the item's audio (#897) after this capture took its admission and
+                // before its hold ended: all three clones were made under the hold, none is published.
+                #expect(throws: AudioSnapshotError.busy) { try captured.get() }
+                #expect(try snapshotDirectories(fixture).isEmpty)
             }
             #expect(try cleaned.get().removedFiles == [orphan])
             #expect(!FileManager.default.fileExists(atPath: orphanURL.path))

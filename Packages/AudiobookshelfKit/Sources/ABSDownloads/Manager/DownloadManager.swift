@@ -60,6 +60,10 @@ public actor DownloadManager {
     let localItems: LocalItemStore
     let engine: any DownloadEngineControlling
     let locations: DownloadLocations
+    /// Shared with every playback scope: closed by a deletion before its files go (#897).
+    public nonisolated let sourceGate: LocalAudioSourceGate
+    /// This manager's one owner of real-playback audio sets, and their provider.
+    nonisolated let audioSets: AudioSourceSets
     private let planner: DownloadPlanner
     private let capacity: any StorageCapacityProviding
     private let clock: any Clock<Duration>
@@ -127,12 +131,13 @@ public actor DownloadManager {
         locations: DownloadLocations,
         capacity: any StorageCapacityProviding,
         clock: any Clock<Duration> = ContinuousClock(),
-        progressLinking: (any LocalProgressLinking)? = nil
+        progressLinking: (any LocalProgressLinking)? = nil,
+        sourceGate: LocalAudioSourceGate = LocalAudioSourceGate()
     ) {
         self.init(
             store: store, localItems: localItems, engine: engine, locations: locations, capacity: capacity,
             clock: clock, progressLinking: progressLinking, enqueueWaiting: nil, progressHandled: nil,
-            subscriberRemoved: nil)
+            subscriberRemoved: nil, sourceGate: sourceGate)
     }
 
     init(
@@ -149,8 +154,11 @@ public actor DownloadManager {
         trackingRecords: (@Sendable () async -> Void)? = nil,
         recordRead: (@Sendable (UUID) async -> Void)? = nil,
         usedPathsReading: (@Sendable () async -> Void)? = nil,
-        coverHandOffReading: (@Sendable () async -> Void)? = nil
+        coverHandOffReading: (@Sendable () async -> Void)? = nil,
+        sourceGate: LocalAudioSourceGate = LocalAudioSourceGate()
     ) {
+        self.sourceGate = sourceGate
+        audioSets = AudioSourceSets(locations: locations)
         self.store = store
         self.localItems = localItems
         self.engine = engine
@@ -167,6 +175,9 @@ public actor DownloadManager {
         self.usedPathsReading = usedPathsReading
         self.coverHandOffReading = coverHandOffReading
     }
+
+    /// What real playback asks for an admitted audio set; `nil` until #898 admits one.
+    public nonisolated var audioSetProvider: any LocalAudioSetProviding { audioSets }
 
     deinit {
         for reader in readers { reader.cancel() }

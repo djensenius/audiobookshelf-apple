@@ -512,7 +512,10 @@ extension DownloadManager {
         _ key: MediaKey, files paths: [String], folders: [DownloadJanitor.Entry], protecting protected: Set<String>,
         changedBefore cutoff: Date
     ) async throws(DownloadManagerError) -> ItemSweep {
-        try await holdingItem(key) { () async throws(DownloadManagerError) -> ItemSweep in
+        // Files leave the disk only when there are candidates; then as for a deletion (``closeLocalAudio(_:)``).
+        let closure = paths.isEmpty ? nil : await closeLocalAudio(key)
+        defer { closure?.finish() }
+        return try await holdingItem(key) { () async throws(DownloadManagerError) -> ItemSweep in
             let used = Set(try await usedPaths(of: key).map(DownloadLayout.collisionKey))
             // Only the item's own paths: the read covers its whole connection. Compared as
             // scalars, so a name starting with a combining mark still matches.
@@ -554,6 +557,8 @@ extension DownloadManager {
     /// - Returns: whether the record was deleted.
     func purgeRecord(id: UUID) async throws(DownloadManagerError) -> Bool {
         guard let first = try await read({ try await self.store.record(id: id) }) else { return false }
+        let closure = await closeLocalAudio(first.key)
+        defer { closure.finish() }
         return try await holdingItem(first.key) { () async throws(DownloadManagerError) -> Bool in
             guard let record = try await read({ try await self.store.record(id: id) }),
                 try await read({ try await self.store.setState(.paused, forRecord: id) })

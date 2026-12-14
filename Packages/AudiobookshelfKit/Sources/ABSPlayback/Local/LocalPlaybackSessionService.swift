@@ -20,16 +20,25 @@ public struct LocalDownloadFiles: Sendable {
     public var fileURL: @Sendable (String) throws -> URL
     /// Whether a file is on disk; tests replace it.
     public var fileExists: @Sendable (URL) -> Bool
+    /// The one gate shared with the download manager: a deletion of downloaded media closes it,
+    /// stops the matching playback, and starts that began earlier can't install (#897). `nil` in tests
+    /// and previews.
+    public var gate: LocalAudioSourceGate?
+    /// Hands over an already admitted audio set for a start (#897). `nil`, or no set for the media,
+    /// plays the ordinary files.
+    public var audioSets: (any LocalAudioSetProviding)?
 
     public init(
         items: any LocalItemReading, fileURL: @escaping @Sendable (String) throws -> URL,
         fileExists: @escaping @Sendable (URL) -> Bool = {
             FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
-        }
+        }, gate: LocalAudioSourceGate? = nil, audioSets: (any LocalAudioSetProviding)? = nil
     ) {
         self.items = items
         self.fileURL = fileURL
         self.fileExists = fileExists
+        self.gate = gate
+        self.audioSets = audioSets
     }
 }
 
@@ -81,7 +90,11 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
     private let fileURL: @Sendable (String) throws -> URL
     private let fileExists: @Sendable (URL) -> Bool
     private let deviceIdentifiers: (any DeviceIdentifying)?
+    private let audioSets: (any LocalAudioSetProviding)?
     private let now: @Sendable () -> Date
+    /// The audio sets sessions were started from, until the session closes. Closing only drops this
+    /// lookup: the engine retains the set itself through ``ResolvedStream/audioSet`` (#897).
+    private let boundSets = Mutex<[String: LocalAudioSetBinding]>([:])
     /// The sessions started and not yet closed, each as last saved, or as started until it is
     /// (#74). The open snapshot is the session's cumulative state: its saved row is only a copy,
     /// which an upload may delete while it plays (the first sync after login deletes active
@@ -112,8 +125,10 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
         fileExists: @escaping @Sendable (URL) -> Bool = {
             FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
         },
-        deviceIdentifiers: (any DeviceIdentifying)? = nil, now: @escaping @Sendable () -> Date = { .now }
+        deviceIdentifiers: (any DeviceIdentifying)? = nil, audioSets: (any LocalAudioSetProviding)? = nil,
+        now: @escaping @Sendable () -> Date = { .now }
     ) {
+        self.audioSets = audioSets
         self.serverConnectionID = serverConnectionID
         self.items = items
         self.progress = progress
@@ -168,10 +183,20 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
     public func startSession(itemID: String, episodeID: String?, forceTranscode _: Bool) async throws
         -> PlaybackSession
     {
-        guard let item = try await playableItem(itemID: itemID, episodeID: episodeID) else {
-            throw LocalPlaybackError.notDownloaded
-        }
         let key = MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID)
+        // An admitted set is played whole and never replaced by the live files or a stream: the
+        // session is built from the set's frozen item, so the engine's tracks are the set's entries.
+        let bound = audioSets?.admittedSet(for: key)
+        let item: LocalLibraryItemDTO
+        if let bound {
+            guard !bound.isRevoked, bound.key == key else { throw LocalPlaybackError.downloadFilesMissing(key) }
+            item = bound.item
+        } else {
+            guard let live = try await playableItem(itemID: itemID, episodeID: episodeID) else {
+                throw LocalPlaybackError.notDownloaded
+            }
+            item = live
+        }
         let currentTime = try await progress.progress(for: key)?.currentTime ?? 0
         var deviceInfo: DeviceInfo?
         if let deviceIdentifiers {
@@ -183,6 +208,12 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
                 for: item, episodeID: episodeID, id: UUID().uuidString, currentTime: currentTime,
                 startedAt: startedAt, deviceInfo: deviceInfo)
         else { throw LocalPlaybackError.notDownloaded }
+        if let bound {
+            guard Self.matches(session.audioTracks, bound.entries) else {
+                throw LocalPlaybackError.downloadFilesMissing(key)
+            }
+            boundSets.withLock { $0[session.id] = bound }
+        }
         let pending = PendingLocalSessionDTO(
             id: session.id, key: key, userId: item.serverUserId, mediaType: item.mediaType,
             displayTitle: session.displayTitle ?? item.title, displayAuthor: session.displayAuthor,
@@ -208,6 +239,7 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
             throw StreamResolutionError.resolution(.unsupportedPlayMethod(session.playMethod))
         }
         guard !session.audioTracks.isEmpty else { throw StreamResolutionError.resolution(.noTracks) }
+        if let bound = boundSets.withLock({ $0[session.id] }) { return try resolveBound(session, bound) }
         var files: [(url: URL, mimeType: String?, startOffset: Double, duration: Double)] = []
         for track in session.audioTracks {
             guard let path = track.contentUrl, let url = try? fileURL(path), fileExists(url) else {
@@ -218,12 +250,34 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
         return ResolvedStream(plan: .localFiles(files), urls: files.map(\.url))
     }
 
+    /// The URLs of the set's own entries, by the session's original track positions. A revoked set,
+    /// or a session that no longer matches its entries, never falls back to the original files.
+    private func resolveBound(_ session: PlaybackSession, _ bound: LocalAudioSetBinding) throws -> ResolvedStream {
+        guard !bound.isRevoked, Self.matches(session.audioTracks, bound.entries),
+            bound.entries.allSatisfy({ fileExists($0.url) })
+        else { throw StreamResolutionError.resolution(.invalidContentURL) }
+        let files = zip(session.audioTracks, bound.entries).map {
+            (url: $1.url, mimeType: $0.mimeType, startOffset: $0.startOffset ?? 0, duration: $0.duration)
+        }
+        return ResolvedStream(plan: .localFiles(files), urls: files.map(\.url), audioSet: bound)
+    }
+
+    /// Whether `tracks` are the set's entries, in the set's original order and with its own files.
+    private static func matches(_ tracks: [AudioTrack], _ entries: [LocalAudioSetBinding.Entry]) -> Bool {
+        tracks.count == entries.count
+            && zip(tracks, entries).enumerated().allSatisfy { position, pair in
+                pair.1.sourceIndex == position && pair.0.index == pair.1.track.index
+                    && pair.0.contentUrl == pair.1.file.relativePath
+            }
+    }
+
     /// Saves session `id` for upload, inactive: `currentTime` from `report`, and its listening time
     /// added to the saved total. Without a report (the start was superseded, or its stream or load
     /// failed), a session never saved is dropped rather than uploaded unplayed, and a saved one is
     /// only marked inactive, even when an upload already deleted its row. A session this service
     /// doesn't know is ignored.
     public func closeSession(id: String, report: PlaybackSyncReport?) async throws {
+        defer { boundSets.withLock { _ = $0.removeValue(forKey: id) } }
         try await serialized(id) { [self] in
             closed.withLock { _ = $0.insert(id) }
             try await close(id: id, report: report)

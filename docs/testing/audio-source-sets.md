@@ -3,7 +3,8 @@
 This is the **non-enabling storage prerequisite** in the approved #895 split.
 #897 must bind the real local session/player and deletion/start exclusion; #898
 must supply original account/reader admission, mapping and installation receipts.
-Nothing in app composition invokes this producer. Ordinary playback, downloads,
+Nothing in app composition captures or admits a set (layer B, #897, below only wires the
+player and deletion fence). Ordinary playback, downloads,
 reader behavior and completed transcripts are unchanged. This is not full #895,
 #826/#831, Speech, alignment, or a user-visible synchronized-playback feature.
 
@@ -169,3 +170,47 @@ new suite. An appropriate targeted CI/platform route and independent exact-head
 A-only review remain required; B/C cannot infer production enablement from these
 local checks. Exact commands, failures and log locations are in the continuation
 report/PR evidence.
+
+## Layer B (#897): real player binding and deletion/start exclusion
+
+**Still not enabled.** No production code captures or admits a set (#898 supplies the origin-bound
+admission), so every local start asks the manager-owned provider and gets `nil`: ordinary
+downloaded files, ordinary behavior, on every platform. iOS keeps refusing the snapshot namespace.
+
+- **One owner.** `DownloadManager` owns the one `AudioSourceSets` (its locations, shared
+  `LocalItemStore`, one lazily installed namespace; no second origin per root). `AudioSnapshotStorage.capture(using:)`
+  is internal, so no caller passes another manager. `LocalAudioSetBinding`'s `package init` is NOT
+  proof of trust: trust is that the composition hands playback only this provider.
+- **One binding.** A start with an admitted set builds its session from the set's frozen item (podcast
+  offset normalized once by the builder; the captured DTOs keep original indices), `resolveStream` maps
+  session track *i* to entry *i* (index and path checked), and `ResolvedStream.audioSet` →
+  `AudioEngineSource.audioSet` makes the engine retain the owner until `load` replaces it or
+  `stop`/`unload` clears it. Closing the session or withdrawing the admission (a reader's close) does
+  neither stop audio nor release the set. A revoked or mismatched set fails the start; there is no
+  fallback to the original files or a stream.
+- **Gate (`ABSData/LocalAudioSourceGate`).** A start captures an admission before its first `await`
+  and validates it after resolution and again just before `engine.load` (no suspension between). A
+  deletion closes its known key synchronously (item covers its episodes; an episode only itself), then
+  stops the matching real coordinators on the main actor (engine source, queue and assets cleared; no
+  wait for progress, network or readers), then unlinks the revoked clones, and only then enters the
+  manager's item hold. Admissions older than any closure stay invalid after reopening; a bounded
+  history fails older ones closed. One leaf `Mutex` per gate and namespace; nothing under them awaits,
+  does file work or runs user code.
+- **Unlink paths fenced** the same way, before their hold: item delete, episode delete (so the janitor's
+  disconnected-item removal), `cancel(recordID:)`, `purgeRecord`, and `sweepItem` when it has
+  candidate files. A cancel of an item's redownload record or an orphan sweep therefore stops that
+  item's local playback and revokes an in-flight capture (a deliberate cost of one uniform rule). Cover-only
+  records remove cover files only and are not fenced.
+- **Retained readers.** A reader that never lets go of a revoked binding keeps only its bounded
+  namespace slot; unlink is attempted immediately and OS handles may drain later. Nothing waits for it
+  and no instant erasure or storage reclamation is claimed. Failed removal blocks new admission until
+  `retryCleanup`.
+
+Generated evidence (`AudioSourcePlaybackBindingTests`, `LocalAudioSourceGateTests`) uses generated WAV
+tracks, the real manager, shared stores, namespace, `LocalPlaybackSessionService`, `PlaybackCoordinator`
+and `AVQueuePlayer`-backed `AudioEngine` on macOS. Readiness, seeks and the engine's state prove it
+opened the retained files, not waveform or recognition content. Not validated: player-failure recovery
+through a bound set, cross-process/crash behavior, iOS (no snapshots, no simulator run), device data
+protection, the unbounded `.codable` decode, production Application Support canonicality, and any real
+user media or Speech. `ABSDownloadsTests` depends on `ABSPlayback` for these tests only; no production
+dependency edge was added.

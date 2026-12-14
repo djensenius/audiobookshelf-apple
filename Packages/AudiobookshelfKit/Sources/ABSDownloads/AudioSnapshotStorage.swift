@@ -69,13 +69,19 @@ package actor AudioSnapshotStorage {
         self.capacity = capacity
     }
 
-    package func capture(
+    /// Captures through `manager`, whose gate decides whether a deletion closed the media meanwhile.
+    /// Internal: the production binding is the manager's own ``AudioSourceSets`` (#898 adds the
+    /// admission route), so no caller can pass an unrelated manager.
+    func capture(
         using manager: DownloadManager, key: MediaKey, serverAddress: String, serverUserID: String
     ) async throws -> OwnedAudioSnapshotSet {
         guard !capturing else { throw AudioSnapshotError.busy }
         capturing = true
         defer { capturing = false }
-        let directory = try namespace.reserve()
+        // Before any suspension, like a playback start: a deletion after this invalidates the capture.
+        let admission = manager.sourceGate.admit(key)
+        guard manager.sourceGate.validate(admission) else { throw AudioSnapshotError.busy }
+        let directory = try namespace.reserve(key: key)
         do {
             // Capacity and namespace preparation occur OUTSIDE manager/store capture exclusion.
             let available: Int64
@@ -85,13 +91,20 @@ package actor AudioSnapshotStorage {
             guard available >= DownloadManager.storageHeadroom else { throw AudioSnapshotError.capacityUnavailable }
             let namespace = namespace
             let capture = try await manager.captureLocalAudio(
-                key: key, serverAddress: serverAddress, serverUserID: serverUserID, namespace: namespace
+                key: key, serverAddress: serverAddress, serverUserID: serverUserID, namespace: namespace,
+                admission: admission
             ) { item in
                 try AudioSnapshotCapture.capture(
                     item: item, key: key, namespace: namespace, directory: directory, capacity: available)
             }
             try Task.checkCancellation()
-            return OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
+            let set = OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
+            guard manager.sourceGate.validate(admission) else {
+                // A deletion closed the media after the hold: nothing was admitted, unlink at once.
+                try? set.revokeAndUnlink()
+                throw AudioSnapshotError.busy
+            }
+            return set
         } catch {
             namespace.released(directory.id)
             // A cleanup failure remains in its slot and blocks new admission; it is NOT lost
@@ -107,6 +120,12 @@ package actor AudioSnapshotStorage {
         try namespace.promoteCandidate(set.id)
     }
     package func retryCleanup() throws { try namespace.reap() }
+
+    /// Whether `set` was captured into this storage's namespace.
+    nonisolated package func owns(_ set: OwnedAudioSnapshotSet) -> Bool { set.namespace === namespace }
+
+    /// Synchronously revokes the slots of a closed item or episode (see ``AudioSourceSets/closeAdmissions(covering:)``).
+    nonisolated func revokeSlots(covering closed: MediaKey) { namespace.revoke(covering: closed) }
 }
 
 /// Immutable descriptors are held until every set releases this owner. Mutable slot state is
@@ -125,6 +144,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         var beforeRemove: @Sendable () throws -> Void = {}
     }
     private struct Slot {
+        var key: MediaKey?
         var directory: Directory
         var released = false
         var revoked = false
@@ -203,7 +223,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         close(lockFD)
     }
 
-    func reserve() throws -> Directory {
+    func reserve(key: MediaKey) throws -> Directory {
         try reap()
         let token = UUID()
         let id = UUID()
@@ -213,7 +233,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                 !state.slots.values.contains(where: { $0.revoked || $0.directory.id != state.active })
             else { throw AudioSnapshotError.busy }
             state.operation = token
-            state.slots[id] = Slot(directory: placeholder, released: true)
+            state.slots[id] = Slot(key: key, directory: placeholder, released: true)
         }
         var created = false
         var fd: Int32 = -1
@@ -264,6 +284,16 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     func released(_ id: UUID) { state.withLock { $0.slots[id]?.released = true } }
+
+    /// Marks every slot of the closed item or episode revoked, synchronously and without touching
+    /// the file system, so no new use or promotion of it is possible; ``reap()`` unlinks them.
+    func revoke(covering closed: MediaKey) {
+        state.withLock { state in
+            for (id, slot) in state.slots where slot.key.map({ LocalAudioSourceGate.covers(closed, $0) }) == true {
+                state.slots[id]?.revoked = true
+            }
+        }
+    }
 
     func revoke(_ id: UUID) throws {
         state.withLock { $0.slots[id]?.revoked = true }
