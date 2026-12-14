@@ -74,6 +74,78 @@ import Testing
         ]
     }
 
+    @Test func audioCaptureRequiresSharedStoreAndExactAccount() async throws {
+        let (unshared, _) = try makeStore()
+        await #expect(throws: LocalItemStore.StoreError.downloadsNotShared) {
+            try await unshared.captureLocalAudio(
+                key: bookKey, serverAddress: "https://abs.example.com", serverUserID: "usr_1"
+            ) { _ in
+                Issue.record("Unshared callback ran")
+            }
+        }
+        let (store, _, _) = try makeSharedStores()
+        let expected = try await store.upsertFromDownload(bookDownload(parts: bookParts))
+        let captured = try await store.captureLocalAudio(
+            key: bookKey, serverAddress: "https://abs.example.com", serverUserID: "usr_1"
+        ) { $0 }
+        #expect(captured == expected)
+        for (address, user) in [("https://abs.example.com", "other"), ("https://other.invalid", "usr_1")] {
+            await #expect(throws: LocalItemStore.StoreError.audioCaptureAccountMismatch) {
+                try await store.captureLocalAudio(key: bookKey, serverAddress: address, serverUserID: user) { _ in
+                    Issue.record("Wrong account callback ran")
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func audioCaptureRejectsMissingOrChangedConnection(missing: Bool) async throws {
+        let (store, _, _) = try makeSharedStores()
+        try await store.upsertFromDownload(bookDownload(parts: bookParts))
+        try await store.changeConnectionForAudioCaptureTest(userID: missing ? nil : "changed-user")
+        await #expect(throws: LocalItemStore.StoreError.audioCaptureAccountMismatch) {
+            try await store.captureLocalAudio(
+                key: bookKey, serverAddress: "https://abs.example.com", serverUserID: "usr_1"
+            ) { _ in
+                Issue.record("Mismatched persisted connection callback ran")
+            }
+        }
+    }
+
+    @Test func audioCaptureMetadataByteBoundaryAndFileQueryLimit() async throws {
+        let (store, _, _) = try makeSharedStores()
+        var download = bookDownload(parts: bookParts)
+        download.media.metadata.description = ""
+        let base = try JSONEncoder().encode(download.media).count
+        download.media.metadata.description = String(
+            repeating: "x", count: LocalItemStore.maximumAudioCaptureMetadataBytes - base)
+        #expect(try JSONEncoder().encode(download.media).count == LocalItemStore.maximumAudioCaptureMetadataBytes)
+        try await store.upsertFromDownload(download)
+        #expect(
+            try await store.captureLocalAudio(
+                key: bookKey, serverAddress: "https://abs.example.com", serverUserID: "usr_1"
+            ) { _ in true })
+        download.media.metadata.description?.append("x")
+        try await store.upsertFromDownload(download)
+        await #expect(throws: LocalItemStore.StoreError.audioCaptureLimitExceeded) {
+            try await store.captureLocalAudio(
+                key: bookKey, serverAddress: "https://abs.example.com", serverUserID: "usr_1"
+            ) { _ in
+                Issue.record("Oversize metadata callback ran")
+            }
+        }
+        download.media = Fixtures.bookSnapshot
+        download.parts = (0...LocalItemStore.maximumAudioCaptureFiles).map { part(.audio, "\($0).mp3", trackIndex: $0) }
+        try await store.upsertFromDownload(download)
+        await #expect(throws: LocalItemStore.StoreError.audioCaptureLimitExceeded) {
+            try await store.captureLocalAudio(
+                key: bookKey, serverAddress: "https://abs.example.com", serverUserID: "usr_1"
+            ) { _ in
+                Issue.record("Oversize relationship callback ran")
+            }
+        }
+    }
+
     @Test func upsertFromDownloadCreatesItem() async throws {
         let (store, _) = try makeStore()
         let item = try await store.upsertFromDownload(bookDownload(parts: bookParts), coverUpdatedAt: now, now: now)
@@ -779,5 +851,15 @@ import Testing
             await Task.yield()
         }
         #expect(await store.observerCount == 0)
+    }
+}
+
+private extension LocalItemStore {
+    func changeConnectionForAudioCaptureTest(userID: String?) throws {
+        let rows = try modelContext.fetch(FetchDescriptor<ServerConnectionRecord>())
+        for row in rows {
+            if let userID { row.userId = userID } else { modelContext.delete(row) }
+        }
+        try modelContext.save()
     }
 }

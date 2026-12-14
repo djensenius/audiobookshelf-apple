@@ -19,6 +19,10 @@ import SwiftData
         /// The store wasn't made with ``init(sharingWith:)``, so it can't hand a download over,
         /// or delete an episode with its downloads, atomically with the `DownloadStore`'s writes.
         case downloadsNotShared
+        case audioCaptureAccountMismatch
+        case audioReplacementPending
+        case audioCaptureLimitExceeded
+        case audioCaptureInvalidMetadata
     }
 
     /// Whether this store runs on its `DownloadStore`'s executor and context
@@ -221,6 +225,65 @@ import SwiftData
     public func item(serverConnectionID: UUID, libraryItemId: String) throws -> LocalLibraryItemDTO? {
         try fetchItem(serverConnectionID: serverConnectionID, libraryItemId: libraryItemId)
             .map(LocalLibraryItemDTO.init)
+    }
+
+    package static let maximumAudioCaptureMetadataBytes = 1024 * 1024
+    package static let maximumAudioCaptureFiles = 4096
+
+    /// A non-suspending capture turn shared with ALL download publication and hand-off writes.
+    /// The manager must hold physical item cleanup exclusion around this call. `perform` must
+    /// only do bounded metadata/open/clone work, never call an actor, decode media or publish a
+    /// consumer. A fresh capture owns current bytes, NOT a historically complete server edition.
+    package func captureLocalAudio<T: Sendable>(
+        key: MediaKey, serverAddress: String, serverUserID: String,
+        perform: @Sendable (LocalLibraryItemDTO) throws -> T
+    ) throws -> T {
+        guard sharesDownloads else { throw StoreError.downloadsNotShared }
+        guard
+            let model = try fetchItem(
+                serverConnectionID: key.serverConnectionID, libraryItemId: key.libraryItemId)
+        else { throw StoreError.itemNotFound }
+        guard model.libraryItemId.utf8.elementsEqual(key.libraryItemId.utf8),
+            model.serverAddress.utf8.elementsEqual(serverAddress.utf8),
+            model.serverUserId.utf8.elementsEqual(serverUserID.utf8),
+            let connection = try fetchConnection(id: key.serverConnectionID),
+            connection.address.utf8.elementsEqual(serverAddress.utf8),
+            connection.userId.utf8.elementsEqual(serverUserID.utf8)
+        else { throw StoreError.audioCaptureAccountMismatch }
+        let connectionID = key.serverConnectionID
+        let itemID = key.libraryItemId
+        let episodeID = key.episodeId
+        let audioKind = DownloadPartKind.audio.rawValue
+        var pending = FetchDescriptor<DownloadPart>(
+            predicate: #Predicate {
+                $0.kind == audioKind && $0.record?.serverConnectionID == connectionID
+                    && $0.record?.libraryItemId == itemID && $0.record?.episodeId == episodeID
+            })
+        pending.fetchLimit = 1
+        guard try modelContext.fetch(pending).isEmpty else { throw StoreError.audioReplacementPending }
+        let localID = model.id
+        var fileQuery = FetchDescriptor<LocalFile>(predicate: #Predicate { $0.item?.id == localID })
+        fileQuery.fetchLimit = Self.maximumAudioCaptureFiles + 1
+        let files = try modelContext.fetch(fileQuery)
+        guard files.count <= Self.maximumAudioCaptureFiles else { throw StoreError.audioCaptureLimitExceeded }
+        guard files.allSatisfy({ $0.kindValue != nil }) else { throw StoreError.audioCaptureInvalidMetadata }
+        try AudioCaptureMetadata.validateScalarStrings(model, files: files)
+        // SwiftData exposes .codable only AFTER decoding. This cannot bound its initial decode
+        // allocation/latency. Bound our subsequent traversal/encoding before any cloning.
+        let media = model.media
+        try AudioCaptureMetadata.validate(media)
+        let item = LocalLibraryItemDTO(
+            id: model.id, serverConnectionID: model.serverConnectionID, serverAddress: model.serverAddress,
+            serverUserId: model.serverUserId, libraryItemId: model.libraryItemId, libraryId: model.libraryId,
+            mediaType: model.mediaTypeValue, title: model.title, authorName: model.authorName,
+            relativeDirectory: model.relativeDirectory, coverRelativePath: model.coverRelativePath,
+            coverUpdatedAt: model.coverUpdatedAt, addedAt: model.addedAt, updatedAt: model.updatedAt,
+            media: media,
+            files: files.map(LocalFileDTO.init).sorted {
+                ($0.trackIndex ?? .max) != ($1.trackIndex ?? .max)
+                    ? ($0.trackIndex ?? .max) < ($1.trackIndex ?? .max) : $0.relativePath < $1.relativePath
+            })
+        return try perform(item)
     }
 
     /// Every local item, most recently added first.
@@ -528,5 +591,78 @@ import SwiftData
         var descriptor = FetchDescriptor<ServerConnectionRecord>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         return try modelContext.fetch(descriptor).first
+    }
+}
+
+/// A bounded preflight of already-decoded metadata, NOT a bound on SwiftData's decoding.
+/// Structural charges are lower bounds on their JSON representation, so subsequent encoding
+/// has bounded input counts/strings; only the actual encoder decides the accepted byte size.
+private struct AudioCaptureMetadata {
+    var remaining = LocalItemStore.maximumAudioCaptureMetadataBytes
+
+    static func validate(_ media: LocalMediaSnapshot) throws {
+        var budget = Self()
+        try budget.strings([
+            media.metadata.title, media.metadata.subtitle, media.metadata.description, media.metadata.publishedYear,
+        ])
+        try budget.elements(media.metadata.authors.count, minimumBytes: 2)
+        for author in media.metadata.authors { try budget.string(author) }
+        try budget.elements(media.metadata.narrators.count, minimumBytes: 2)
+        for narrator in media.metadata.narrators { try budget.string(narrator) }
+        try budget.elements(media.metadata.series.count, minimumBytes: 8)
+        for series in media.metadata.series { try budget.strings([series.name, series.sequence]) }
+        try budget.chapters(media.chapters)
+        try budget.elements(media.audioTracks.count, minimumBytes: 16)
+        for track in media.audioTracks { try budget.track(track) }
+        if let ebook = media.ebookFile { try budget.strings([ebook.ino, ebook.filename, ebook.format]) }
+        try budget.elements(media.episodes.count, minimumBytes: 16)
+        for episode in media.episodes {
+            try budget.strings([episode.id, episode.title, episode.season, episode.episode])
+            try budget.chapters(episode.chapters)
+            if let track = episode.track { try budget.track(track) }
+        }
+        let encoded: Data
+        do { encoded = try JSONEncoder().encode(media) } catch {
+            throw LocalItemStore.StoreError.audioCaptureInvalidMetadata
+        }
+        guard encoded.count <= LocalItemStore.maximumAudioCaptureMetadataBytes else {
+            throw LocalItemStore.StoreError.audioCaptureLimitExceeded
+        }
+    }
+
+    static func validateScalarStrings(_ item: LocalLibraryItem, files: [LocalFile]) throws {
+        var budget = Self()
+        try budget.strings([
+            item.serverAddress, item.serverUserId, item.libraryItemId, item.libraryId,
+            item.title, item.authorName, item.relativeDirectory, item.coverRelativePath,
+        ])
+        for file in files {
+            try budget.strings([file.relativePath, file.filename, file.mimeType, file.serverIno, file.episodeId])
+        }
+    }
+
+    private mutating func elements(_ count: Int, minimumBytes: Int) throws {
+        guard count <= remaining / minimumBytes else { throw LocalItemStore.StoreError.audioCaptureLimitExceeded }
+        remaining -= count * minimumBytes
+    }
+
+    private mutating func string(_ value: String) throws {
+        for _ in value.utf8 {
+            guard remaining > 0 else { throw LocalItemStore.StoreError.audioCaptureLimitExceeded }
+            remaining -= 1
+        }
+    }
+
+    private mutating func strings(_ values: [String?]) throws {
+        for value in values { if let value { try string(value) } }
+    }
+
+    private mutating func chapters(_ chapters: [LocalMediaSnapshot.Chapter]) throws {
+        try elements(chapters.count, minimumBytes: 16)
+        for chapter in chapters { try string(chapter.title) }
+    }
+
+    private mutating func track(_ track: LocalMediaSnapshot.AudioTrack) throws {
+        try strings([track.title, track.mimeType, track.ino])
     }
 }
