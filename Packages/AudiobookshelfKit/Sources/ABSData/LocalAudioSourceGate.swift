@@ -17,24 +17,49 @@ public final class LocalAudioSourceGate: Sendable {
     /// The most recent closures kept; an older admission fails closed rather than growing this.
     static let recentLimit = 256
 
-    /// A playback start's permission to use `key`'s local audio, valid until a closure covers it.
-    public struct Admission: Sendable, Hashable {
+    /// What a closure covers: an item (or one episode), and either all of its local audio (`paths`
+    /// is `nil`: a deletion) or only the downloaded files about to be unlinked (a cancel, purge or
+    /// sweep). Paths are relative to the downloads root, compared case-insensitively.
+    public struct Scope: Sendable {
         public let key: MediaKey
-        fileprivate let counter: UInt64
+        public let paths: Set<String>?
+
+        init(key: MediaKey, paths: Set<String>?) {
+            self.key = key
+            self.paths = paths.map { Set($0.map(LocalAudioSourceGate.fold)) }
+        }
+
+        /// Whether it covers local audio of `played` read from `files` (`nil`: not known, so any
+        /// closure of the item counts). A key-wide scope covers all of the item's local audio.
+        public func covers(_ played: MediaKey, files: Set<String>?) -> Bool {
+            guard LocalAudioSourceGate.covers(key, played) else { return false }
+            guard let paths, let files else { return true }
+            return !paths.isDisjoint(with: files.map(LocalAudioSourceGate.fold))
+        }
     }
 
-    /// One deletion's closure of an item or episode; ``finish()`` reopens it for new admissions.
-    public final class Closure: Sendable {
+    /// A playback start's permission to use `key`'s local audio, valid until a closure covering the
+    /// files it ends up using begins after it, or while one is open. A closure that was already
+    /// open when it was taken invalidates it for good, even once that closure has finished.
+    public struct Admission: Sendable {
         public let key: MediaKey
+        fileprivate let counter: UInt64
+        fileprivate let during: [Scope]
+    }
+
+    /// One closure of an item, episode or some of their files; ``finish()`` reopens admission.
+    public final class Closure: Sendable {
+        public let scope: Scope
         fileprivate let id = UUID()
         private let gate: LocalAudioSourceGate
 
-        fileprivate init(key: MediaKey, gate: LocalAudioSourceGate) {
-            self.key = key
+        fileprivate init(scope: Scope, gate: LocalAudioSourceGate) {
+            self.scope = scope
             self.gate = gate
         }
 
-        /// Reopens admission. Admissions taken before ``LocalAudioSourceGate/beginClosing(_:)`` stay invalid.
+        /// Reopens admission. Admissions taken before ``LocalAudioSourceGate/beginClosing(_:paths:)``
+        /// or while it was open stay invalid for what it covers.
         public func finish() { gate.state.withLock { $0.closing[id] = nil } }
     }
 
@@ -49,18 +74,20 @@ public final class LocalAudioSourceGate: Sendable {
         deinit { gate.state.withLock { $0.stoppers[id] = nil } }
     }
 
-    public typealias Stopper = @MainActor @Sendable (MediaKey) -> Void
+    public typealias Stopper = @MainActor @Sendable (Scope) -> Void
 
     private struct State {
         var counter: UInt64 = 0
         var floor: UInt64 = 0
-        var closing: [UUID: MediaKey] = [:]
-        var recent: [(counter: UInt64, key: MediaKey)] = []
+        var closing: [UUID: Scope] = [:]
+        var recent: [(counter: UInt64, scope: Scope)] = []
         var stoppers: [UUID: Stopper] = [:]
     }
     private let state = Mutex(State())
 
     public init() {}
+
+    static func fold(_ path: String) -> String { path.folding(options: .caseInsensitive, locale: nil) }
 
     /// Whether closing `closed` covers media `played`: the same item, and every episode when
     /// `closed` is the item itself.
@@ -71,34 +98,43 @@ public final class LocalAudioSourceGate: Sendable {
 
     /// Captures permission for `key` now; call before any `await` of a start.
     public func admit(_ key: MediaKey) -> Admission {
-        Admission(key: key, counter: state.withLock { $0.counter })
+        state.withLock { state in
+            Admission(
+                key: key, counter: state.counter,
+                during: state.closing.values.filter { LocalAudioSourceGate.covers($0.key, key) })
+        }
     }
 
-    /// Whether no closure covering the admission's media began after it or is still open.
-    public func validate(_ admission: Admission) -> Bool {
+    /// Whether no closure covering what the admission uses (`files`, relative paths; `nil` when not
+    /// known) began after it, is open, or was open when it was taken.
+    public func validate(_ admission: Admission, files: Set<String>? = nil) -> Bool {
         state.withLock { state in
             guard admission.counter >= state.floor,
-                !state.closing.values.contains(where: { Self.covers($0, admission.key) }),
-                !state.recent.contains(where: { $0.counter > admission.counter && Self.covers($0.key, admission.key) })
+                !admission.during.contains(where: { $0.covers(admission.key, files: files) }),
+                !state.closing.values.contains(where: { $0.covers(admission.key, files: files) }),
+                !state.recent.contains(where: {
+                    $0.counter > admission.counter && $0.scope.covers(admission.key, files: files)
+                })
             else { return false }
             return true
         }
     }
 
-    /// Closes `key` (an item, or one episode) synchronously. Call it as soon as the key to destroy
-    /// is known, before the next destructive suspension, and `finish()` the result when done.
-    public func beginClosing(_ key: MediaKey) -> Closure {
-        let closure = Closure(key: key, gate: self)
+    /// Closes `key` (an item, or one episode) synchronously, for all of its local audio or only for
+    /// `paths`. Call it as soon as the key to destroy is known, before the next destructive
+    /// suspension, and `finish()` the result when done.
+    public func beginClosing(_ key: MediaKey, paths: Set<String>? = nil) -> Closure {
+        let closure = Closure(scope: Scope(key: key, paths: paths), gate: self)
         state.withLock { state in
             state.counter += 1
-            state.closing[closure.id] = key
-            state.recent.append((state.counter, key))
+            state.closing[closure.id] = closure.scope
+            state.recent.append((state.counter, closure.scope))
             if state.recent.count > Self.recentLimit { state.floor = state.recent.removeFirst().counter }
         }
         return closure
     }
 
-    /// Registers a stopper that ends the playback matching a closed key. It runs on the main actor,
+    /// Registers a stopper that ends the playback matching a closure. It runs on the main actor,
     /// outside the gate's lock.
     public func registerPlayer(_ stop: @escaping Stopper) -> PlayerRegistration {
         let registration = PlayerRegistration(gate: self)
@@ -106,22 +142,41 @@ public final class LocalAudioSourceGate: Sendable {
         return registration
     }
 
-    /// Runs every registered stopper for the closure's key. Returns when each has stopped its
+    /// Runs every registered stopper for the closure's scope. Returns when each has stopped its
     /// engine (clearing its assets); it waits for no progress save or network close.
     public func stopPlayback(for closure: Closure) async {
         let stoppers = state.withLock { Array($0.stoppers.values) }
-        let key = closure.key
-        await MainActor.run { for stop in stoppers { stop(key) } }
+        let scope = closure.scope
+        await MainActor.run { for stop in stoppers { stop(scope) } }
     }
 
     /// Whether any closure is open (tests).
     var openClosures: Int { state.withLock { $0.closing.count } }
 }
 
-/// Hands the player an already admitted audio set (#897). It is consulted by every local start;
-/// `nil` means "play the ordinary downloaded files". Nothing in production admits a set before #898.
+/// What the provider holds for a key.
+public enum LocalAudioSetAdmission: Sendable {
+    /// No set was admitted: the ordinary downloaded files play.
+    case none
+    case admitted(LocalAudioSetBinding)
+    /// A set was admitted and then revoked and not yet withdrawn: a start fails, it never falls back.
+    case revoked
+}
+
+/// Which audio set a start uses (#897). Only a user's explicit start asks the provider.
+public enum LocalAudioSetIntent: Sendable {
+    /// An explicit start: whatever the provider has admitted now.
+    case current
+    /// Continuing media that plays ordinary files (a recovery rebuild, a replaced session): no set.
+    case ordinary
+    /// Continuing media that plays this set: the same one, never re-queried by key.
+    case required(LocalAudioSetBinding)
+}
+
+/// Hands the player an already admitted audio set (#897). It is consulted by an explicit local
+/// start. Nothing in production admits a set before #898, so it answers ``LocalAudioSetAdmission/none``.
 public protocol LocalAudioSetProviding: Sendable {
-    func admittedSet(for key: MediaKey) -> LocalAudioSetBinding?
+    func admittedSet(for key: MediaKey) -> LocalAudioSetAdmission
 }
 
 /// One issued audio set retained by real playback: the entries of the SAME captured bytes in their

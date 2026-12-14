@@ -43,16 +43,34 @@ import Testing
         #expect(gate.validate(gate.admit(key("li_1", episode: "ep_1"))))
     }
 
-    @Test func anAdmissionTakenWhileClosingStaysInvalidAfterFinish() {
+    @Test func anAdmissionTakenWhileAClosureWasOpenStaysInvalidAfterFinish() {
         let gate = LocalAudioSourceGate()
         let closure = gate.beginClosing(key())
         let during = gate.admit(key())
+        let unrelated = gate.admit(key("li_2"))
         #expect(!gate.validate(during))
         closure.finish()
         closure.finish()
         #expect(gate.openClosures == 0)
-        // Taken after the closure began, it was never valid for a media being deleted.
-        #expect(gate.validate(during))
+        #expect(!gate.validate(during))
+        #expect(gate.validate(unrelated))
+        #expect(gate.validate(gate.admit(key())))
+    }
+
+    @Test func aClosureOfSomeFilesOnlyCoversPlaybackOfThoseFiles() {
+        let gate = LocalAudioSourceGate()
+        let admitted = gate.admit(key())
+        let closure = gate.beginClosing(key(), paths: ["Item/Old.mp3"])
+        #expect(!gate.validate(admitted, files: ["item/old.MP3", "item/other.mp3"]))
+        #expect(gate.validate(admitted, files: ["item/other.mp3"]))
+        #expect(gate.validate(admitted, files: []))  // A set plays its own clones.
+        #expect(!gate.validate(admitted))  // Unknown files: conservative.
+        closure.finish()
+        let during = gate.beginClosing(key(), paths: ["a.mp3"])
+        let taken = gate.admit(key())
+        during.finish()
+        #expect(!gate.validate(taken, files: ["a.mp3"]))
+        #expect(gate.validate(taken, files: ["b.mp3"]))
     }
 
     @Test func evictedClosuresFailOlderAdmissionsClosedNeverOpen() {
@@ -72,8 +90,8 @@ import Testing
         var registration: LocalAudioSourceGate.PlayerRegistration? = gate.registerPlayer { closed in
             #expect(Thread.isMainThread)
             // Re-entering the gate from a stopper must not deadlock.
-            _ = gate.admit(closed)
-            stopped.withLock { $0.append(closed) }
+            _ = gate.admit(closed.key)
+            stopped.withLock { $0.append(closed.key) }
         }
         let closure = gate.beginClosing(key())
         await gate.stopPlayback(for: closure)

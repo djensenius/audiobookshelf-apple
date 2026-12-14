@@ -65,6 +65,14 @@ public final class PreferringLocalSessionService: PlaybackSessionService, LocalP
     public func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws
         -> PlaybackSession
     {
+        try await startSession(itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: .current)
+    }
+
+    /// A start bound to an audio set that is gone throws ``LocalPlaybackError/audioSetUnavailable(_:)``,
+    /// which this never turns into a stream: only ``LocalPlaybackError/notDownloaded`` does.
+    public func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
+    ) async throws -> PlaybackSession {
         if forceTranscode {
             return try await remote.startSession(itemID: itemID, episodeID: episodeID, forceTranscode: true)
         }
@@ -73,7 +81,8 @@ public final class PreferringLocalSessionService: PlaybackSessionService, LocalP
             return try await remote.startSession(itemID: itemID, episodeID: episodeID)
         }
         do {
-            return try await local.startSession(itemID: itemID, episodeID: episodeID)
+            return try await local.startSession(
+                itemID: itemID, episodeID: episodeID, forceTranscode: false, audioSet: audioSet)
         } catch LocalPlaybackError.notDownloaded {
             return try await remote.startSession(itemID: itemID, episodeID: episodeID)
         }

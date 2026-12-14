@@ -174,33 +174,45 @@ report/PR evidence.
 ## Layer B (#897): real player binding and deletion/start exclusion
 
 **Still not enabled.** No production code captures or admits a set (#898 supplies the origin-bound
-admission), so every local start asks the manager-owned provider and gets `nil`: ordinary
-downloaded files, ordinary behavior, on every platform. iOS keeps refusing the snapshot namespace.
+admission), so the manager-owned provider answers "none admitted" and ordinary downloaded files
+play unchanged, on every platform. iOS keeps refusing the snapshot namespace.
 
 - **One owner.** `DownloadManager` owns the one `AudioSourceSets` (its locations, shared
-  `LocalItemStore`, one lazily installed namespace; no second origin per root). `AudioSnapshotStorage.capture(using:)`
-  is internal, so no caller passes another manager. `LocalAudioSetBinding`'s `package init` is NOT
-  proof of trust: trust is that the composition hands playback only this provider.
-- **One binding.** A start with an admitted set builds its session from the set's frozen item (podcast
-  offset normalized once by the builder; the captured DTOs keep original indices), `resolveStream` maps
-  session track *i* to entry *i* (index and path checked), and `ResolvedStream.audioSet` →
-  `AudioEngineSource.audioSet` makes the engine retain the owner until `load` replaces it or
-  `stop`/`unload` clears it. Closing the session or withdrawing the admission (a reader's close) does
-  neither stop audio nor release the set. A revoked or mismatched set fails the start; there is no
-  fallback to the original files or a stream.
+  `LocalItemStore`, one lazily installed namespace; no second origin per root).
+  `AudioSnapshotStorage.capture(using:)` is internal. `LocalAudioSetBinding`'s `package init`,
+  the public `LocalAudioSourceGate` and `LocalDownloadFiles.audioSets` are a convention, NOT byte proof of
+  origin: #898 must compose only the real issuer and must not treat a binding as proof of an
+  account or reader origin.
+- **One binding, never re-queried.** An explicit start (`LocalAudioSetIntent.current`) asks the provider,
+  which answers none, admitted, or admitted-but-revoked. The latter fails the start
+  (`audioSetUnavailable`, shown as `downloadFilesMissing`); it never plays the originals or a stream. The
+  session is built from the set's frozen item (podcast offset normalized once by the builder),
+  `resolveStream` maps session track *i* to entry *i*, and `ResolvedStream.audioSet` →
+  `AudioEngineSource.audioSet` makes the engine retain the owner. The coordinator keeps the stream's set
+  and passes it as `.required` (or `.ordinary` when it plays ordinary files) to a recovery rebuild and a
+  replaced session, so those never ask the provider again: after the reader withdraws it, recovery plays
+  the same set, a newly admitted set does not swap in, and a revoked set fails the rebuild closed. Revocation
+  is checked again right before `engine.load`.
 - **Gate (`ABSData/LocalAudioSourceGate`).** A start captures an admission before its first `await`
-  and validates it after resolution and again just before `engine.load` (no suspension between). A
-  deletion closes its known key synchronously (item covers its episodes; an episode only itself), then
-  stops the matching real coordinators on the main actor (engine source, queue and assets cleared; no
-  wait for progress, network or readers), then unlinks the revoked clones, and only then enters the
-  manager's item hold. Admissions older than any closure stay invalid after reopening; a bounded
-  history fails older ones closed. One leaf `Mutex` per gate and namespace; nothing under them awaits,
-  does file work or runs user code.
-- **Unlink paths fenced** the same way, before their hold: item delete, episode delete (so the janitor's
-  disconnected-item removal), `cancel(recordID:)`, `purgeRecord`, and `sweepItem` when it has
-  candidate files. A cancel of an item's redownload record or an orphan sweep therefore stops that
-  item's local playback and revokes an in-flight capture (a deliberate cost of one uniform rule). Cover-only
-  records remove cover files only and are not fenced.
+  and validates it after resolution and again just before `engine.load` (no suspension between). An
+  admission taken while a covering closure was open stays invalid after it finishes. A closure covers an
+  item (or an episode) and either all of its local audio (a deletion) or only some files (a cancel, purge or
+  sweep). Closing is synchronous, then matching real coordinators stop on the main actor (engine source,
+  queue and assets cleared; no wait for progress, network or readers), then revoked clones are unlinked,
+  and only then does the item hold start. One leaf `Mutex` per gate and namespace.
+- **What stops.** Only the media playing local files that a closure covers: its stop is judged apart from a
+  play still waiting on its pre-check, which a deletion of that media cancels alone (the other media keeps
+  playing; a stop of loaded media keeps another waiting play going). Streams, other media and non-matching
+  files are untouched.
+- **Which unlinks are fenced.** Item and episode deletion (key-wide, revoking sets) and, with only the files
+  actually removable (read before the hold: no local item or other record uses them), `cancel(recordID:)`,
+  `purgeRecord` and `sweepItem`. Those remove under their hold ONLY the files they fenced; anything newly
+  removable waits for the next sweep. An installed set is not revoked by them (its clones are not those
+  files), and a book redownload's cancel, a cover orphan or another episode's orphan stops nothing.
+  Cover-only records and engine staging files are not audio.
+- **Not fenced (existing limitation).** Redownload publication replaces ordinary originals in place under
+  a running ordinary engine (`replaceItemAt`); bound clones are not affected. B does not claim every
+  file publication is fenced.
 - **Retained readers.** A reader that never lets go of a revoked binding keeps only its bounded
   namespace slot; unlink is attempted immediately and OS handles may drain later. Nothing waits for it
   and no instant erasure or storage reclamation is claimed. Failed removal blocks new admission until
@@ -209,8 +221,7 @@ downloaded files, ordinary behavior, on every platform. iOS keeps refusing the s
 Generated evidence (`AudioSourcePlaybackBindingTests`, `LocalAudioSourceGateTests`) uses generated WAV
 tracks, the real manager, shared stores, namespace, `LocalPlaybackSessionService`, `PlaybackCoordinator`
 and `AVQueuePlayer`-backed `AudioEngine` on macOS. Readiness, seeks and the engine's state prove it
-opened the retained files, not waveform or recognition content. Not validated: player-failure recovery
-through a bound set, cross-process/crash behavior, iOS (no snapshots, no simulator run), device data
-protection, the unbounded `.codable` decode, production Application Support canonicality, and any real
-user media or Speech. `ABSDownloadsTests` depends on `ABSPlayback` for these tests only; no production
-dependency edge was added.
+opened the retained files, not waveform or recognition content. Not validated: cross-process/crash
+behavior, iOS (no snapshots, no simulator run), device data protection, the unbounded `.codable` decode,
+production Application Support canonicality, and any real user media or Speech.
+`ABSDownloadsTests` depends on `ABSPlayback` for these tests only; no production dependency edge was added.

@@ -11,6 +11,10 @@ public protocol PlaybackSessionService: Sendable {
     /// `POST /api/items/:id/play[/:episodeId]`. `forceTranscode` asks for an HLS transcode, as
     /// the direct-play to HLS fallback after a decode or format error does (ADR 0007).
     func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws -> PlaybackSession
+    /// ``startSession(itemID:episodeID:forceTranscode:)`` that plays the audio set `audioSet` names
+    /// for downloaded media (#897). A service without downloads ignores it, as the default does.
+    func startSession(itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent)
+        async throws -> PlaybackSession
     /// The user's server progress for the media, or `nil` when there is none. The coordinator uses
     /// its `currentTime`, `lastUpdate` and `isFinished` together, since the session's own position
     /// comes from a separate request and can differ (its `updatedAt` is just its creation time).
@@ -38,6 +42,12 @@ public protocol PlaybackSessionService: Sendable {
 }
 
 extension PlaybackSessionService {
+    public func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
+    ) async throws -> PlaybackSession {
+        try await startSession(itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode)
+    }
+
     /// A session without a forced transcode.
     public func startSession(itemID: String, episodeID: String?) async throws -> PlaybackSession {
         try await startSession(itemID: itemID, episodeID: episodeID, forceTranscode: false)

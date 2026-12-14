@@ -80,7 +80,6 @@ package actor AudioSnapshotStorage {
         defer { capturing = false }
         // Before any suspension, like a playback start: a deletion after this invalidates the capture.
         let admission = manager.sourceGate.admit(key)
-        guard manager.sourceGate.validate(admission) else { throw AudioSnapshotError.busy }
         let directory = try namespace.reserve(key: key)
         do {
             // Capacity and namespace preparation occur OUTSIDE manager/store capture exclusion.
@@ -99,7 +98,7 @@ package actor AudioSnapshotStorage {
             }
             try Task.checkCancellation()
             let set = OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
-            guard manager.sourceGate.validate(admission) else {
+            guard manager.sourceGate.validate(admission, files: Set(set.entries.map(\.file.relativePath))) else {
                 // A deletion closed the media after the hold: nothing was admitted, unlink at once.
                 try? set.revokeAndUnlink()
                 throw AudioSnapshotError.busy

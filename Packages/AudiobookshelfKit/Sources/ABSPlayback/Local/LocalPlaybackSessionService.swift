@@ -54,6 +54,9 @@ public enum LocalPlaybackError: Error, Sendable, Hashable {
     /// from the server is a cache: handed to the coordinator as a fetch, it could confirm a pending
     /// PATCH and replay an older socket value over acknowledged progress.
     case serverProgressUnavailable
+    /// The start was bound to an audio set (#897) that was revoked: it never plays the original
+    /// files or a stream instead.
+    case audioSetUnavailable(MediaKey)
 }
 
 /// ``PlaybackSessionService`` for downloaded media on one connection (ADR 0007, decision 7). It
@@ -180,16 +183,34 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
         return session
     }
 
-    public func startSession(itemID: String, episodeID: String?, forceTranscode _: Bool) async throws
+    public func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws
         -> PlaybackSession
     {
+        try await startSession(itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: .current)
+    }
+
+    public func startSession(
+        itemID: String, episodeID: String?, forceTranscode _: Bool, audioSet intent: LocalAudioSetIntent
+    ) async throws -> PlaybackSession {
         let key = MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID)
         // An admitted set is played whole and never replaced by the live files or a stream: the
         // session is built from the set's frozen item, so the engine's tracks are the set's entries.
-        let bound = audioSets?.admittedSet(for: key)
+        // Only an explicit start asks the provider; a continuation keeps what it plays (or ordinary
+        // files), and a revoked set, admitted or kept, fails the start.
+        let bound: LocalAudioSetBinding?
+        switch intent {
+        case .ordinary: bound = nil
+        case .required(let set): bound = set
+        case .current:
+            switch audioSets?.admittedSet(for: key) ?? .none {
+            case .none: bound = nil
+            case .revoked: throw LocalPlaybackError.audioSetUnavailable(key)
+            case .admitted(let set): bound = set
+            }
+        }
         let item: LocalLibraryItemDTO
         if let bound {
-            guard !bound.isRevoked, bound.key == key else { throw LocalPlaybackError.downloadFilesMissing(key) }
+            guard !bound.isRevoked, bound.key == key else { throw LocalPlaybackError.audioSetUnavailable(key) }
             item = bound.item
         } else {
             guard let live = try await playableItem(itemID: itemID, episodeID: episodeID) else {
@@ -210,7 +231,7 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
         else { throw LocalPlaybackError.notDownloaded }
         if let bound {
             guard Self.matches(session.audioTracks, bound.entries) else {
-                throw LocalPlaybackError.downloadFilesMissing(key)
+                throw LocalPlaybackError.audioSetUnavailable(key)
             }
             boundSets.withLock { $0[session.id] = bound }
         }

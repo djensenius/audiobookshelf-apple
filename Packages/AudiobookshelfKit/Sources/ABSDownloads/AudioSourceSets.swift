@@ -54,13 +54,15 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
         }
     }
 
-    func admittedSet(for key: MediaKey) -> LocalAudioSetBinding? {
-        guard let set = state.withLock({ $0.admitted[key] }), !set.isRevoked else { return nil }
+    func admittedSet(for key: MediaKey) -> LocalAudioSetAdmission {
+        guard let set = state.withLock({ $0.admitted[key] }) else { return .none }
+        guard !set.isRevoked else { return .revoked }
         let entries = set.entries.map {
             LocalAudioSetBinding.Entry(sourceIndex: $0.sourceIndex, track: $0.track, file: $0.file, url: $0.url)
         }
-        return LocalAudioSetBinding(
-            id: set.id, key: set.key, item: set.item, entries: entries, owner: set, isRevoked: { set.isRevoked })
+        return .admitted(
+            LocalAudioSetBinding(
+                id: set.id, key: set.key, item: set.item, entries: entries, owner: set, isRevoked: { set.isRevoked }))
     }
 
     /// Stops handing `key`'s set to new starts, as a reader's close does; nothing is revoked or

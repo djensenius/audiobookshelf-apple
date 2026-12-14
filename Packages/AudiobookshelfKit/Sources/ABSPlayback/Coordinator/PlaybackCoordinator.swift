@@ -190,6 +190,17 @@ public final class PlaybackCoordinator {
     /// The gate shared with the download manager, and this coordinator's stopper in it (#897).
     @ObservationIgnored private let localAudioGate: LocalAudioSourceGate?
     @ObservationIgnored private var playerRegistration: LocalAudioSourceGate.PlayerRegistration?
+    /// The media whose latest resolved stream plays downloaded files, and those files (relative
+    /// paths), until it is stopped or another item starts. Kept across recovery attempts, when
+    /// nothing is loaded but the next attempt would load them again (#897).
+    @ObservationIgnored private var localAudioKey: MediaKey?
+    @ObservationIgnored private var localFilePaths: Set<String> = []
+    /// The audio set the current media's stream plays, which recovery and a replaced session keep
+    /// playing instead of asking the provider again.
+    @ObservationIgnored private var currentAudioSet: LocalAudioSetBinding?
+    /// The generation a play waiting on its pre-check needs to still hold: a deletion that stops
+    /// other media moves it with the generation, so the stop doesn't cancel that play.
+    @ObservationIgnored private var pendingPlayGeneration = 0
     @ObservationIgnored private let backgroundActivity: any BackgroundActivity
 
     // MARK: Bookkeeping
@@ -427,7 +438,7 @@ public final class PlaybackCoordinator {
             }
         }
 
-        let checkedGeneration = generation
+        pendingPlayGeneration = generation
         pendingPlayKey = key
         let decision: NetworkDecision
         if await playsLocally(key, forceTranscode: forceTranscode) {
@@ -437,7 +448,7 @@ public final class PlaybackCoordinator {
         }
         guard check == policyCheck else { return }
         pendingPlayKey = nil
-        guard checkedGeneration == generation else { return }
+        guard pendingPlayGeneration == generation else { return }
         switch decision {
         case .allowed: break
         case .askUser(let reason) where allowingMeteredNetwork:
@@ -503,7 +514,7 @@ public final class PlaybackCoordinator {
     /// transcode (a recovery rebuild's, ``transcodeForced``).
     private func start(
         key: MediaKey, startTime: Double?, prepared: PreparedNextItem?, playing: Bool = true,
-        forceTranscode: Bool = false, playRequest: Int? = nil
+        forceTranscode: Bool = false, playRequest: Int? = nil, audioSet: LocalAudioSetIntent = .current
     ) async {
         // Consent is for one item: an auto-advance (or anything else) starting another drops it,
         // so coming back to the item later asks again; its own rebuilds keep it.
@@ -529,6 +540,11 @@ public final class PlaybackCoordinator {
         let unloadedSeek = restarting && phase == .unloaded && startTime == nil ? pendingStartTime : nil
         tearDown(reason: restarting ? .restarted : .itemChanged)
         guard current == generation else { return }
+        if !restarting {
+            localAudioKey = nil
+            localFilePaths = []
+            currentAudioSet = nil
+        }
         error = nil
         pendingStartTime = startTime ?? unloadedSeek
         // Jumps while the same item was unloaded carry over; a new item or an explicit start drops them.
@@ -573,7 +589,7 @@ public final class PlaybackCoordinator {
             guard
                 let result = try await startSessionSerially(
                     itemID: itemID, episodeID: episodeID, generation: current, prepared: prepared,
-                    forceTranscode: forceTranscode)
+                    forceTranscode: forceTranscode, audioSet: audioSet)
             else { return }
             started = result
         } catch is CancellationError {
@@ -609,7 +625,10 @@ public final class PlaybackCoordinator {
             closeInBackground(sessionID: session.id, report: nil)
             return
         }
-        if session.playMethod == .local, let localAudioGate, let admission, !localAudioGate.validate(admission) {
+        let files = Self.localFiles(of: session, playing: stream.audioSet)
+        if session.playMethod == .local, let localAudioGate, let admission,
+            !localAudioGate.validate(admission, files: files) || stream.audioSet?.isRevoked == true
+        {
             closeInBackground(sessionID: session.id, report: nil)
             return fail(.downloadFilesMissing(key), generation: current)
         }
@@ -618,6 +637,9 @@ public final class PlaybackCoordinator {
         streamAccessToken = stream.accessToken
         streamKind = stream.plan.kind
         playsLocalFiles = session.playMethod == .local
+        localAudioKey = playsLocalFiles ? key : nil
+        localFilePaths = files
+        currentAudioSet = stream.audioSet
         // From here teardown can capture this known session without waiting for the engine load.
         opening.resolve(.success(()))
         pendingOpenings[openingID] = nil
@@ -706,7 +728,9 @@ public final class PlaybackCoordinator {
         isResolvingStart = false
         // No suspension between this check and the engine taking the source: a deletion either
         // closed the media before it, failing the start here, or stops the engine after it.
-        if playsLocalFiles, let localAudioGate, let admission, !localAudioGate.validate(admission) {
+        if playsLocalFiles, let localAudioGate, let admission,
+            !localAudioGate.validate(admission, files: localFilePaths) || source.audioSet?.isRevoked == true
+        {
             tearDown(reason: .loadFailed)
             return fail(.downloadFilesMissing(key), generation: current)
         }
@@ -1051,7 +1075,17 @@ public final class PlaybackCoordinator {
         if heldPlay?.generation == generation { heldPlay?.generation = generation + 1 }
         await start(
             key: key, startTime: currentTime, prepared: nil, playing: isPlaybackRequested,
-            forceTranscode: transcodeForced, playRequest: startPlayRequest)
+            forceTranscode: transcodeForced, playRequest: startPlayRequest, audioSet: keptAudioSet)
+    }
+
+    /// What a restart of the current media plays: the set it plays now, or ordinary files; never
+    /// whatever the provider holds by then.
+    private var keptAudioSet: LocalAudioSetIntent { currentAudioSet.map { .required($0) } ?? .ordinary }
+
+    /// The files a local session reads, as the gate compares them: none for a set (it plays its own
+    /// clones, which a removal of the originals does not touch).
+    private static func localFiles(of session: PlaybackSession, playing set: LocalAudioSetBinding?) -> Set<String> {
+        set != nil ? [] : Set(session.audioTracks.compactMap(\.contentUrl))
     }
 
     /// Ordinary user stop remains reusable and clears LastPlayed. Account end permanently
@@ -1080,6 +1114,9 @@ public final class PlaybackCoordinator {
         startPlayRequest = nil
         policyCheck += 1
         pendingPlayKey = nil
+        localAudioKey = nil
+        localFilePaths = []
+        currentAudioSet = nil
         dropHeldPlay()
         let hadItem = mediaKey != nil
         tearDown(reason: .stopped)
@@ -1102,25 +1139,35 @@ public final class PlaybackCoordinator {
         if hadItem { emit(.itemChanged(nil)) }
     }
 
-    /// Stops this coordinator's playback of media a deletion closed (``LocalAudioSourceGate``),
-    /// synchronously: pending and in-flight starts, resolutions and recoveries are dropped, and
-    /// the engine's source, queue and cached assets are cleared before the files are unlinked. It
-    /// waits for no progress save or network close, and never resumes: the media stays unloaded
-    /// at its position. Playback of other media, and of streams, carries on.
-    private func stopForDeletion(of closed: MediaKey) {
-        guard !isRetired, let playing = pendingPlayKey ?? mediaKey,
-            LocalAudioSourceGate.covers(closed, playing),
-            pendingPlayKey != nil || phase == .starting || playsLocalFiles
+    /// Stops this coordinator's playback of downloaded files a closure covers
+    /// (``LocalAudioSourceGate``), synchronously, before they are unlinked. Two things are judged
+    /// apart: the media playing now, which stops when it plays local files the closure covers (the
+    /// engine's source, queue and cached assets are cleared; starts, resolutions and recoveries
+    /// of it are dropped; nothing waits for a progress save or network close, and nothing resumes);
+    /// and a play still waiting on its pre-check, which a deletion of its media cancels alone.
+    /// Streams, other media and sets a path-only closure doesn't touch carry on.
+    private func stopForDeletion(of scope: LocalAudioSourceGate.Scope) {
+        guard !isRetired else { return }
+        if scope.paths == nil, let pending = pendingPlayKey, scope.covers(pending, files: nil) {
+            policyCheck += 1
+            pendingPlayKey = nil
+        }
+        guard let playing = mediaKey, localAudioKey == playing,
+            scope.covers(playing, files: currentAudioSet == nil ? localFilePaths : []),
+            phase == .loaded || phase == .starting || recovery.isRecovering(at: generation)
         else { return }
         cancelAutoAdvance()
         startTask?.cancel()
         for task in resolvingTasks.values { task.cancel() }
         generation += 1
+        // The play waiting on its pre-check was not stopped: it keeps going on the new generation.
+        if pendingPlayKey != nil { pendingPlayGeneration = generation }
         startPlayRequest = nil
-        policyCheck += 1
-        pendingPlayKey = nil
         dropHeldPlay()
         tearDown(reason: .stopped)
+        localAudioKey = nil
+        localFilePaths = []
+        currentAudioSet = nil
         isResolvingStart = false
         reachedEnd = false
         if phase != .idle { phase = .unloaded }
@@ -1619,7 +1666,7 @@ public final class PlaybackCoordinator {
         }
         await start(
             key: key, startTime: target, prepared: nil, playing: playing,
-            forceTranscode: forceTranscode || transcodeForced, playRequest: startPlayRequest)
+            forceTranscode: forceTranscode || transcodeForced, playRequest: startPlayRequest, audioSet: keptAudioSet)
         guard generation == attempt else { return .superseded }
         if phase == .loaded { return .recovered(generation: attempt) }
         guard let error = recoveryAttemptError else { return .superseded }
@@ -1904,7 +1951,8 @@ public final class PlaybackCoordinator {
     /// returns, before the caller registers the close of a stale session, so the next start's
     /// ``waitForCloses()`` sees it.
     private func startSessionSerially(
-        itemID: String, episodeID: String?, generation: Int, prepared: PreparedNextItem?, forceTranscode: Bool
+        itemID: String, episodeID: String?, generation: Int, prepared: PreparedNextItem?, forceTranscode: Bool,
+        audioSet: LocalAudioSetIntent
     ) async throws -> StartedSession? {
         await startGate.acquire()
         defer { startGate.release() }
@@ -1929,7 +1977,7 @@ public final class PlaybackCoordinator {
             if let prepared {
                 // Prepared before the end: only `/play` is left.
                 let session = try await sessions.startSession(
-                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode)
+                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet)
                 return StartedSession(
                     session: session, serverProgress: prepared.serverProgress,
                     progressCapture: prepared.progressCapture)
@@ -1939,7 +1987,7 @@ public final class PlaybackCoordinator {
             // After the closes: a restart must see the previous final report.
             async let serverProgress = Self.serverProgress(sessions, itemID: itemID, episodeID: episodeID)
             let session = try await sessions.startSession(
-                itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode)
+                itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet)
             return StartedSession(session: session, serverProgress: await serverProgress, progressCapture: capture)
         }
         startTask = task
@@ -2000,6 +2048,7 @@ public final class PlaybackCoordinator {
     private static func sessionError(_ error: any Error) -> PlaybackCoordinatorError {
         if let error = error as? APIError { return .sessionStartFailed(error) }
         if case LocalPlaybackError.downloadFilesMissing(let key) = error { return .downloadFilesMissing(key) }
+        if case LocalPlaybackError.audioSetUnavailable(let key) = error { return .downloadFilesMissing(key) }
         // Logged publicly (CarPlay), so a URL in the text loses its token (#662).
         return .unexpected(Log.redact(String(describing: error)))
     }

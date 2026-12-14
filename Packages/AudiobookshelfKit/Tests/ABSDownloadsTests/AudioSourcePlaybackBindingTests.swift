@@ -1,3 +1,4 @@
+import ABSAPI
 import ABSCore
 import ABSPlayback
 import AVFoundation
@@ -28,9 +29,66 @@ import Testing
             var streamingUsingCellular = CellularPolicy.always
         }
 
+        /// Holds the next streaming check until opened, then answers `decision`.
         @MainActor private final class Policy: StreamingPolicyChecking {
-            func streamingDecision() async -> NetworkDecision { .allowed }
-            func currentStreamingDecision() -> NetworkDecision { .allowed }
+            var decision = NetworkDecision.allowed
+            var gate: StubGate?
+            private(set) var arrived = false
+            func streamingDecision() async -> NetworkDecision {
+                if let held = gate {
+                    gate = nil
+                    arrived = true
+                    await withCheckedContinuation { continuation in held.run { continuation.resume() } }
+                }
+                return decision
+            }
+            func currentStreamingDecision() -> NetworkDecision { decision }
+        }
+
+        /// Records every stream and set a session service resolves, so a test sees which files the
+        /// engine was handed. `remote` plays them as a streamed (not downloaded) session.
+        private final class Spy: PlaybackSessionService {
+            let inner: LocalPlaybackSessionService
+            let remote: Bool
+            let resolved = Mutex<[ResolvedStream]>([])
+            let local = Mutex<[String: PlaybackSession]>([:])
+            var serverConnectionID: UUID { inner.serverConnectionID }
+            init(_ inner: LocalPlaybackSessionService, remote: Bool) {
+                self.inner = inner
+                self.remote = remote
+            }
+            func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws -> PlaybackSession
+            {
+                try await startSession(
+                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: .current)
+            }
+            func startSession(
+                itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
+            ) async throws -> PlaybackSession {
+                let session = try await inner.startSession(
+                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet)
+                guard remote else { return session }
+                // The same tracks, as the server would stream them.
+                local.withLock { $0[session.id] = session }
+                var json = try #require(
+                    try JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
+                json["playMethod"] = PlayMethod.directPlay.rawValue
+                return try JSONDecoder().decode(
+                    PlaybackSession.self, from: JSONSerialization.data(withJSONObject: json))
+            }
+            func mediaProgress(itemID: String, episodeID: String?) async throws -> MediaProgress? {
+                try await inner.mediaProgress(itemID: itemID, episodeID: episodeID)
+            }
+            func resolveStream(for session: PlaybackSession) async throws -> ResolvedStream {
+                let stream = try await inner.resolveStream(for: local.withLock { $0[session.id] } ?? session)
+                resolved.withLock { $0.append(stream) }
+                return stream
+            }
+            func closeSession(id: String, report: PlaybackSyncReport?) async throws {
+                try await inner.closeSession(id: id, report: report)
+            }
+            func refreshStreamAccess(replacing rejected: String?) async throws {}
+            func sessionStatus(id: String) async -> PlaybackSessionStatus { await inner.sessionStatus(id: id) }
         }
 
         @MainActor private final class LastPlayed: LastPlayedStoring {
@@ -82,18 +140,20 @@ import Testing
             let storage: AudioSnapshotStorage
             let progress: LocalProgressStore
             let held: HeldProgress
+            let policy = Policy()
 
-            func coordinator() -> (PlaybackCoordinator, AudioEngine, LocalPlaybackSessionService) {
+            func coordinator(remote: Bool = false) -> (PlaybackCoordinator, AudioEngine, Spy) {
                 let engine = AudioEngine()
                 let fixture = fixture
                 let service = LocalPlaybackSessionService(
                     serverConnectionID: fixture.connectionID, items: fixture.localItems, progress: progress,
                     fileURL: { try fixture.locations.fileURL(forRelativePath: $0) },
                     audioSets: manager.audioSetProvider)
+                let spy = Spy(service, remote: remote)
                 let coordinator = PlaybackCoordinator(
-                    engine: engine, sessions: service, progressStore: held, settings: Settings(), policy: Policy(),
-                    lastPlayedStore: LastPlayed(), localAudioGate: gate)
-                return (coordinator, engine, service)
+                    engine: engine, sessions: spy, progressStore: held, settings: Settings(), policy: policy,
+                    lastPlayedStore: LastPlayed(), recoveryWait: { _ in }, localAudioGate: gate)
+                return (coordinator, engine, spy)
             }
         }
 
@@ -195,7 +255,7 @@ import Testing
             #expect(await untilLoaded(coordinator))
             #expect(coordinator.timeline?.tracks.map(\.sourceIndex) == [0, 1, 2])
             #expect(engine.state != .idle)
-            #expect(env.manager.audioSets.admittedSet(for: coordinator.mediaKey!) == nil)
+            #expect(env.manager.audioSets.admittedSet(for: coordinator.mediaKey!).isNone)
             coordinator.stop()
         }
 
@@ -211,15 +271,15 @@ import Testing
             }
             // Only the set's private clones can play now.
             try removeOriginals(env, item)
-            let (coordinator, engine, service) = env.coordinator()
+            let (coordinator, engine, spy) = env.coordinator()
             await coordinator.play(itemID: item.libraryItemId)
             #expect(await untilLoaded(coordinator))
             let session = try #require(coordinator.session)
             #expect(coordinator.timeline?.tracks.map(\.sourceIndex) == [0, 1, 2])
             // The session closing and the reader's mapping withdrawing do not stop audio or release the set.
-            try await service.closeSession(id: session.id, report: nil)
+            try await spy.inner.closeSession(id: session.id, report: nil)
             env.manager.audioSets.withdraw(key)
-            #expect(env.manager.audioSets.admittedSet(for: key) == nil)
+            #expect(env.manager.audioSets.admittedSet(for: key).isNone)
             #expect(weakSet != nil)
             #expect(coordinator.phase == .loaded)
             // Tracks opened lazily after that, forward, back and again forward.
@@ -232,6 +292,7 @@ import Testing
             coordinator.pause()
             #expect(engine.state == .paused)
             #expect(weakSet != nil)
+            spy.resolved.withLock { $0 = [] }  // The spy's record is not an owner.
             coordinator.stop()
             #expect(engine.state == .idle)
             #expect(await eventually { weakSet == nil })
@@ -243,23 +304,33 @@ import Testing
             let set = try await admit(env, item)
             let urls = set.entries.map(\.url)
             let (coordinator, engine, _) = env.coordinator()
-            let order = Mutex<[String]>([])
+            let originals = try item.files.filter { $0.kind == .audio }.map {
+                try env.fixture.locations.fileURL(forRelativePath: $0.relativePath)
+            }
+            // What exists the moment the real player is stopped: BOTH the clones and the originals.
+            let atStop = Mutex<[Bool]>([])
             _ = coordinator.addObserver { event in
-                if case .sessionWillClose = event { order.withLock { $0.append("stopped") } }
+                if case .sessionWillClose = event {
+                    atStop.withLock {
+                        $0.append((urls + originals).allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+                    }
+                }
             }
             await coordinator.play(itemID: item.libraryItemId)
             #expect(await untilLoaded(coordinator))
             // An uncooperative reader that never lets go of its binding.
-            let reader = try #require(env.manager.audioSetProvider.admittedSet(for: set.key))
+            guard case .admitted(let reader) = env.manager.audioSetProvider.admittedSet(for: set.key) else {
+                throw AudioSnapshotError.busy
+            }
             #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
-            order.withLock { $0.append("deleting") }
             try await env.manager.deleteLocalItem(id: item.id)
-            #expect(Array(order.withLock { $0 }.prefix(2)) == ["deleting", "stopped"])
+            #expect(atStop.withLock { $0 } == [true])
+            #expect(originals.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
             #expect(engine.state == .idle)
             #expect(coordinator.phase == .unloaded)
             #expect(reader.isRevoked)
             #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
-            #expect(env.manager.audioSetProvider.admittedSet(for: set.key) == nil)
+            #expect(env.manager.audioSetProvider.admittedSet(for: set.key).isNone)
             for file in item.files where file.kind == .audio {
                 let original = try env.fixture.locations.fileURL(forRelativePath: file.relativePath)
                 #expect(!FileManager.default.fileExists(atPath: original.path))
@@ -365,7 +436,7 @@ import Testing
             captureGate.open()
             await #expect(throws: (any Error).self) { try await capture.value }
             #expect(try await deletion.value)
-            #expect(env.manager.audioSets.admittedSet(for: key) == nil)
+            #expect(env.manager.audioSets.admittedSet(for: key).isNone)
             try await env.storage.retryCleanup()
             let namespace = env.fixture.locations.downloadsRoot.deletingLastPathComponent().appending(
                 path: "AudioSourceSets")
@@ -373,16 +444,251 @@ import Testing
             #expect(remaining.filter { $0 != ".owner" }.isEmpty)
         }
 
-        @Test func cancellingARecordClosesItsMediaThroughTheGateWithoutTouchingOtherMedia() async throws {
+        // MARK: Deletion and plays waiting on their pre-check
+
+        @Test(arguments: [false, true])
+        func deletingLoadedMediaStopsItBeforeUnlinkWhileAnotherPlayWaitsOnItsCheck(bound: Bool) async throws {
             let env = try await makeEnv()
-            let stopped = Mutex<[MediaKey]>([])
-            let registration = env.gate.registerPlayer { key in stopped.withLock { $0.append(key) } }
+            let item = try await download(env, wavBook())
+            let clones = bound ? try await admit(env, item).entries.map(\.url) : []
+            let originals = try item.files.filter { $0.kind == .audio }.map {
+                try env.fixture.locations.fileURL(forRelativePath: $0.relativePath)
+            }
+            let (coordinator, engine, _) = env.coordinator()
+            let atStop = Mutex<[Bool]>([])
+            _ = coordinator.addObserver { event in
+                if case .sessionWillClose = event {
+                    atStop.withLock {
+                        $0.append((clones + originals).allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+                    }
+                }
+            }
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            let waiting = StubGate()
+            env.policy.gate = waiting
+            env.policy.decision = .askUser(.cellular)
+            let other = "li_streamed"
+            let pending = Task { @MainActor in await coordinator.play(itemID: other) }
+            #expect(await eventually { env.policy.arrived })
+            #expect(coordinator.pendingPlayKey?.libraryItemId == other)
+            try await env.manager.deleteLocalItem(id: item.id)
+            #expect(atStop.withLock { $0 } == [true])
+            #expect(engine.state == .idle)
+            #expect((clones + originals).allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            // The waiting play was not the media deleted: its check still ends in its own answer.
+            waiting.open()
+            await pending.value
+            let otherKey = MediaKey(serverConnectionID: env.fixture.connectionID, libraryItemId: other)
+            #expect(coordinator.error == .streamingNeedsConfirmation(.cellular, key: otherKey))
+        }
+
+        @Test func deletingMediaWhoseCheckIsPendingCancelsOnlyThatCheckAndKeepsOtherMediaPlaying() async throws {
+            let env = try await makeEnv()
+            let playing = try await download(env, wavBook(id: "li_other"))
+            let target = try await download(env, wavBook())
+            let (coordinator, engine, _) = env.coordinator()
+            await coordinator.play(itemID: playing.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            let waiting = StubGate()
+            env.policy.gate = waiting
+            let pending = Task { @MainActor in await coordinator.play(itemID: target.libraryItemId) }
+            #expect(await eventually { env.policy.arrived })
+            try await env.manager.deleteLocalItem(id: target.id)
+            #expect(coordinator.pendingPlayKey == nil)
+            #expect(coordinator.phase == .loaded)
+            #expect(engine.state != .idle)
+            waiting.open()
+            await pending.value
+            // The cancelled check started nothing, and the other media was never touched.
+            #expect(coordinator.mediaKey?.libraryItemId == playing.libraryItemId)
+            #expect(coordinator.phase == .loaded)
+            #expect(engine.state != .idle)
+        }
+
+        // MARK: Recovery and restarts keep the set
+
+        private func networkFailure() -> AudioEngineEvent {
+            .failed(
+                .playerFailed(PlaybackFailure(kind: .network, domain: "test", code: -1, description: "dropped")))
+        }
+
+        @Test func aWithdrawnSetKeepsPlayingThroughRecoveryAndANewAdmissionNeverSwapsIt() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let first = try await admit(env, item)
+            try await env.storage.promoteCandidate(first)
+            let (coordinator, engine, spy) = env.coordinator()
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            // The session closed and the reader withdrew; then another set is admitted for the media.
+            try await spy.inner.closeSession(id: #require(coordinator.session).id, report: nil)
+            env.manager.audioSets.withdraw(first.key)
+            let second = try await admit(env, item)
+            try removeOriginals(env, item)
+            engine.onEvent?(networkFailure())
+            #expect(await eventually { spy.resolved.withLock { $0.count } == 2 && coordinator.phase == .loaded })
+            let sets = spy.resolved.withLock { $0.map { $0.audioSet?.id } }
+            #expect(sets == [first.id, first.id])
+            #expect(!sets.contains(second.id))
+            #expect(engine.state != .idle)
+            coordinator.stop()
+        }
+
+        @Test func aRevokedAdmittedSetFailsTheStartWithoutPlayingTheOriginals() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let set = try await admit(env, item)
+            try set.revokeAndUnlink()
+            let (coordinator, engine, spy) = env.coordinator()
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(coordinator.error == .downloadFilesMissing(set.key))
+            #expect(engine.state == .idle)
+            #expect(spy.resolved.withLock { $0.isEmpty })
+        }
+
+        @Test func aRevokedSetKeptByRecoveryFailsTheRebuildInsteadOfFallingBack() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let set = try await admit(env, item)
+            let (coordinator, engine, spy) = env.coordinator()
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            try await spy.inner.closeSession(id: #require(coordinator.session).id, report: nil)
+            env.manager.audioSets.withdraw(set.key)
+            try set.revokeAndUnlink()
+            engine.onEvent?(networkFailure())
+            #expect(await eventually { coordinator.phase == .unloaded })
+            #expect(spy.resolved.withLock { $0.count } == 1)  // Only the first start's: never the originals.
+            #expect(engine.state == .idle)
+        }
+
+        // MARK: Which unlinks stop playback
+
+        @Test(arguments: [false, true])
+        func cancelOrPurgeOfARedownloadOfPlayingFilesStopsNothing(purge: Bool) async throws {
+            let env = try await makeEnv()
+            let book = wavBook()
+            let item = try await download(env, book)
+            let stopped = Mutex(0)
+            let registration = env.gate.registerPlayer { _ in stopped.withLock { $0 += 1 } }
+            let (coordinator, engine, _) = env.coordinator()
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
             let result = try await env.manager.enqueue(
-                item: LibraryItemFixtures.podcast(), episodeID: "ep_1", connectionID: env.fixture.connectionID)
+                item: book, episodeID: nil, connectionID: env.fixture.connectionID, replacingExisting: true)
             guard case .started(let id) = result else { throw UnexpectedResult(result: result) }
-            #expect(try await env.manager.cancel(recordID: id))
-            #expect(stopped.withLock { $0 } == [env.fixture.key(LibraryItemFixtures.podcast(), episodeID: "ep_1")])
+            if purge {
+                #expect(try await env.manager.purgeRecord(id: id))
+            } else {
+                #expect(try await env.manager.cancel(recordID: id))
+            }
+            // Every path the record planned is used by the playing item: nothing may be removed, so
+            // nothing closes.
+            #expect(stopped.withLock { $0 } == 0)
+            #expect(coordinator.phase == .loaded)
+            #expect(engine.state != .idle)
             withExtendedLifetime(registration) {}
+        }
+
+        @Test func sweepingACoverAndAnotherEpisodesOrphansLeavesTheEpisodePlaying() async throws {
+            let env = try await makeEnv()
+            let podcast = LibraryItemFixtures.podcast(episodes: [wavEpisode("ep_1", ino: "301")])
+            let item = try await download(env, podcast, episodeID: "ep_1")
+            let stopped = Mutex(0)
+            let registration = env.gate.registerPlayer { _ in stopped.withLock { $0 += 1 } }
+            let (coordinator, engine, _) = env.coordinator()
+            await coordinator.play(itemID: item.libraryItemId, episodeID: "ep_1")
+            #expect(await untilLoaded(coordinator))
+            let orphans = ["cover-old.jpg", "episodes/ep_2/ep_2.wav"].map { item.relativeDirectory + "/" + $0 }
+            for orphan in orphans {
+                let url = try env.fixture.locations.fileURL(forRelativePath: orphan)
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("orphan".utf8).write(to: url)
+            }
+            let key = MediaKey(serverConnectionID: env.fixture.connectionID, libraryItemId: item.libraryItemId)
+            let swept = try await env.manager.sweepItem(
+                key, files: orphans, folders: [], protecting: [], changedBefore: .distantFuture)
+            #expect(Set(swept.removedFiles) == Set(orphans))
+            // The fence ran for those files and left this playback alone.
+            #expect(stopped.withLock { $0 } == 1)
+            #expect(coordinator.phase == .loaded)
+            #expect(engine.state != .idle)
+            withExtendedLifetime(registration) {}
+        }
+
+        @Test func sweepingTheActualPlayingFilesOfAnOrdinaryPlayerStopsItBeforeTheyAreUnlinked() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let (coordinator, engine, _) = env.coordinator()
+            let paths = item.files.filter { $0.kind == .audio }.map(\.relativePath)
+            let urls = try paths.map { try env.fixture.locations.fileURL(forRelativePath: $0) }
+            let atStop = Mutex<[Bool]>([])
+            _ = coordinator.addObserver { event in
+                if case .sessionWillClose = event {
+                    atStop.withLock { $0.append(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }) }
+                }
+            }
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            // The item left the store while its player still reads the files (a redownload renamed
+            // them): they are now orphans, and the sweep that unlinks them stops that player first.
+            _ = try await env.fixture.localItems.deleteItemDiscardingCompletions(id: item.id)
+            let key = MediaKey(serverConnectionID: env.fixture.connectionID, libraryItemId: item.libraryItemId)
+            let swept = try await env.manager.sweepItem(
+                key, files: paths, folders: [], protecting: [], changedBefore: .distantFuture)
+            #expect(Set(swept.removedFiles) == Set(paths))
+            #expect(atStop.withLock { $0 } == [true])
+            #expect(engine.state == .idle)
+            #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        }
+
+        @Test func aStreamedLoadedOrStartingPlayIsNotStoppedByDeletingTheLocalCopy() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let (coordinator, engine, _) = env.coordinator(remote: true)
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            try await env.manager.deleteLocalItem(id: item.id)
+            #expect(coordinator.phase == .loaded)
+            #expect(engine.state != .idle)
+            // A start still before its session, in a coordinator with no local files, is not stopped.
+            let second = try await download(env, wavBook(id: "li_next"))
+            let (starting, startingEngine, _) = env.coordinator(remote: true)
+            let held = StubGate()
+            env.held.gate.withLock { $0 = held }
+            let start = Task { @MainActor in await starting.play(itemID: second.libraryItemId) }
+            #expect(await eventually { env.held.arrived.withLock { $0 } })
+            #expect(starting.phase == .starting)
+            try await env.manager.deleteLocalItem(id: second.id)
+            #expect(starting.phase == .starting)
+            #expect(startingEngine.state == .idle)
+            held.open()
+            await start.value
+        }
+
+        // MARK: Admission during an open closure
+
+        @Test func aStartAdmittedWhileAClosureWasOpenCannotLoadAfterItFinished() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let key = MediaKey(serverConnectionID: env.fixture.connectionID, libraryItemId: item.libraryItemId)
+            // A closure of the item is open and no stopper is run for it: nothing but the admission's
+            // own validation can refuse the start below, and the files and item stay in place.
+            let closure = env.gate.beginClosing(key)
+            let (coordinator, engine, _) = env.coordinator()
+            let held = StubGate()
+            env.held.gate.withLock { $0 = held }
+            let start = Task { @MainActor in await coordinator.play(itemID: item.libraryItemId) }
+            #expect(await eventually { env.held.arrived.withLock { $0 } })
+            closure.finish()
+            #expect(env.gate.openClosures == 0)
+            held.open()
+            await start.value
+            #expect(engine.state == .idle)
+            #expect(coordinator.phase != .loaded)
+            #expect(coordinator.error == .downloadFilesMissing(key))
         }
 
         private func wavEpisode(_ id: String, ino: String) -> PodcastEpisode {
@@ -396,6 +702,13 @@ import Testing
                     index: nil, startOffset: 0, duration: Self.trackSeconds, title: "Episode \(id)",
                     contentUrl: "/api/items/li_pod/file/url-\(ino)", mimeType: "audio/wav", metadata: metadata),
                 publishedAt: 1_690_000_000_000, duration: Self.trackSeconds, size: 100)
+        }
+    }
+
+    extension LocalAudioSetAdmission {
+        fileprivate var isNone: Bool {
+            if case .none = self { return true }
+            return false
         }
     }
 #endif
