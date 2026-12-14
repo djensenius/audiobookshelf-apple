@@ -163,18 +163,19 @@ public enum LocalAudioSetAdmission: Sendable {
     case revoked
 }
 
-/// Which audio set a start uses (#897). Only a user's explicit start asks the provider.
+/// Which local source a start requests (#897). Same-media play/resume keeps an adopted source.
 public enum LocalAudioSetIntent: Sendable {
-    /// An explicit start: whatever the provider has admitted now.
+    /// A fresh local selection: whatever the provider has admitted now.
     case current
-    /// Continuing media that plays ordinary files (a recovery rebuild, a replaced session): no set.
+    /// Continuing without a set, including same-media play/resume of ordinary local files.
     case ordinary
     /// Continuing media that plays this set: the same one, never re-queried by key.
     case required(LocalAudioSetBinding)
 }
 
-/// Hands the player an already admitted audio set (#897). It is consulted by an explicit local
-/// start. Nothing in production admits a set before #898, so it answers ``LocalAudioSetAdmission/none``.
+/// Hands the player an already admitted audio set (#897). A fresh local selection consults it;
+/// continuing an adopted source does not. Production admits no set before #898, so it answers
+/// ``LocalAudioSetAdmission/none``.
 public protocol LocalAudioSetProviding: Sendable {
     func admittedSet(for key: MediaKey) -> LocalAudioSetAdmission
 }

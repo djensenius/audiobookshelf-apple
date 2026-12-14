@@ -445,8 +445,9 @@ public final class PlaybackCoordinator {
             !changingAudioRoute && key == mediaKey && localAudioKey == key ? keptAudioSet : .current
         pendingPlayGeneration = generation
         pendingPlayKey = key
+        let playsLocally = await playsLocally(key, forceTranscode: forceTranscode)
         let decision: NetworkDecision
-        if await playsLocally(key, forceTranscode: forceTranscode) {
+        if playsLocally {
             decision = .allowed
         } else {
             decision = await policy.streamingDecision()
@@ -465,6 +466,13 @@ public final class PlaybackCoordinator {
         case .denied(let reason): return block(.streamingNotAllowed(reason, key: key))
         }
         meteredConsent = allowingMeteredNetwork ? key : nil
+        // A deferred "Stream instead" choice can outlive its blocked play. The route hint may
+        // clear unbound local bookkeeping, never replace a required binding or query the provider.
+        if case .ordinary = audioSet, !playsLocally {
+            localAudioKey = nil
+            localFilePaths = []
+            currentAudioSet = nil
+        }
         await start(
             key: key, startTime: startTime, prepared: nil, forceTranscode: forceTranscode, playRequest: check,
             audioSet: audioSet)

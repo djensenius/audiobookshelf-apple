@@ -195,8 +195,8 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
         let key = MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID)
         // An admitted set is played whole and never replaced by the live files or a stream: the
         // session is built from the set's frozen item, so the engine's tracks are the set's entries.
-        // Only an explicit start asks the provider; a continuation keeps what it plays (or ordinary
-        // files), and a revoked set, admitted or kept, fails the start.
+        // A fresh local selection asks the provider. After adoption, same-media play/resume,
+        // recovery and replacement keep that source. A revoked set, admitted or kept, fails the start.
         let bound: LocalAudioSetBinding?
         switch intent {
         case .ordinary: bound = nil
@@ -257,7 +257,8 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
     ///   ``TrackURLResolutionError/unsupportedPlayMethod(_:)`` for a session that isn't local,
     ///   ``TrackURLResolutionError/noTracks`` without tracks, and
     ///   ``TrackURLResolutionError/invalidContentURL`` when a track's file path is invalid or the
-    ///   file is gone.
+    ///   file is gone. Bound entry validation instead throws
+    ///   ``LocalPlaybackError/audioSetUnavailable(_:)``; it never falls back to ordinary URLs.
     public func resolveStream(for session: PlaybackSession) async throws -> ResolvedStream {
         guard session.playMethod == .local else {
             throw StreamResolutionError.resolution(.unsupportedPlayMethod(session.playMethod))
@@ -279,7 +280,7 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
     private func resolveBound(_ session: PlaybackSession, _ bound: LocalAudioSetBinding) throws -> ResolvedStream {
         guard !bound.isRevoked, Self.matches(session.audioTracks, bound.entries),
             bound.entries.allSatisfy({ fileExists($0.url) })
-        else { throw StreamResolutionError.resolution(.invalidContentURL) }
+        else { throw LocalPlaybackError.audioSetUnavailable(bound.key) }
         let files = zip(session.audioTracks, bound.entries).map {
             (url: $1.url, mimeType: $0.mimeType, startOffset: $0.startOffset ?? 0, duration: $0.duration)
         }

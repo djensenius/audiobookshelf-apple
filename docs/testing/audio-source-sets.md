@@ -183,16 +183,22 @@ play unchanged, on every platform. iOS keeps refusing the snapshot namespace.
   the public `LocalAudioSourceGate` and `LocalDownloadFiles.audioSets` are a convention, NOT byte proof of
   origin: #898 must compose only the real issuer and must not treat a binding as proof of an
   account or reader origin.
-- **One binding, never re-queried.** An explicit start (`LocalAudioSetIntent.current`) asks the provider,
+- **One adopted binding, never re-queried.** A fresh local selection (`LocalAudioSetIntent.current`) asks the provider,
   which answers none, admitted, or admitted-but-revoked. The latter fails the start
   (`audioSetUnavailable`, shown as `downloadFilesMissing`); it never plays the originals or a stream. The
   session is built from the set's frozen item (podcast offset normalized once by the builder),
   `resolveStream` maps session track *i* to entry *i*, and `ResolvedStream.audioSet` →
   `AudioEngineSource.audioSet` makes the engine retain the owner. The coordinator keeps the stream's set
-  and passes it as `.required` (or `.ordinary` when it plays ordinary files) to a recovery rebuild and a
-  replaced session, so those never ask the provider again: after the reader withdraws it, recovery plays
-  the same set, a newly admitted set does not swap in, and a revoked set fails the rebuild closed. Revocation
-  is checked again right before `engine.load`.
+  and passes it as `.required` (or `.ordinary` for ordinary files) to same-media user play/resume,
+  recovery and session replacement, without querying the provider again. A withdrawn set stays the source,
+  a newly admitted set does not swap in, and a revoked set fails closed. Only the user's "Stream instead"
+  choice intentionally changes the local route; a blocked choice can be consumed by a later plain play.
+  That routing hint is not byte evidence and never replaces a required binding. Revocation is checked
+  again right before `engine.load`.
+- **Deferred to #898 before enabling admission.** A first start that fails before adopting its binding
+  can query the provider again on resume. A key-wide deletion while unloaded and not recovering can
+  retain a revoked adopted binding, so later same-media play fails closed until another selection or
+  "Stream instead". These admission/readmission semantics remain unresolved; production admits no sets.
 - **Gate (`ABSData/LocalAudioSourceGate`).** A start captures an admission before its first `await`
   and validates it after resolution and again just before `engine.load` (no suspension between). An
   admission taken while a covering closure was open stays invalid after it finishes. A closure covers an

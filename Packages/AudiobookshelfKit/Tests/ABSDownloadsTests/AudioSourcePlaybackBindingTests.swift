@@ -766,6 +766,73 @@ import Testing
             coordinator.stop()
         }
 
+        @Test(arguments: [false, true], [false, true])
+        func aDeferredStreamChoiceSurvivesDeletionDuringPlainRetry(userPlay: Bool, confirm: Bool) async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let key = env.fixture.key(wavBook())
+            let (coordinator, engine, remote) = env.coordinator(preferringLocal: true)
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            try removeOriginals(env, item)
+            engine.onEvent?(
+                .failed(
+                    .playerFailed(
+                        PlaybackFailure(kind: .tls, domain: "test", code: -1, description: "fatal"))))
+            await coordinator.resume()
+            #expect(coordinator.error == .downloadFilesMissing(key))
+            env.policy.decision = .askUser(.cellular)
+            await coordinator.streamInsteadOfDownload()
+            #expect(coordinator.error == .streamingNeedsConfirmation(.cellular, key: key))
+            #expect(coordinator.phase == .unloaded)
+            #expect(remote.starts.withLock { $0.isEmpty })
+            // Declining forgets the coordinator's route-change reason, not the service's choice.
+            coordinator.declineMeteredStreaming()
+            if !confirm { env.policy.decision = .allowed }
+            let stopped = Mutex(false)
+            _ = coordinator.addObserver { event in
+                if case .sessionWillClose(let closing) = event, closing.reason == .stopped {
+                    stopped.withLock { $0 = true }
+                }
+            }
+            let held = StubGate()
+            defer { held.open() }
+            env.held.gate.withLock { $0 = held }
+            let start = Task { @MainActor in
+                if userPlay {
+                    await coordinator.play(itemID: item.libraryItemId)
+                } else {
+                    await coordinator.resume()
+                }
+                if confirm { await coordinator.confirmMeteredStreaming() }
+            }
+            #expect(await eventually { env.held.arrived.withLock { $0 } })
+            #expect(coordinator.phase == .starting)
+            try await env.manager.deleteLocalItem(id: item.id)
+            #expect(coordinator.phase == .starting)
+            held.open()
+            await start.value
+            #expect(await untilLoaded(coordinator))
+            #expect(coordinator.session?.playMethod == .directPlay)
+            #expect(remote.resolved.withLock { $0.map(\.urls) } == [[env.remoteURL]])
+            #expect(engine.state != .idle)
+            #expect(!stopped.withLock { $0 })
+            coordinator.stop()
+        }
+
+        @Test func aSetRevokedAfterSessionCreationFailsResolutionWithItsTypedKey() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let set = try await admit(env, item)
+            let (_, _, spy) = env.coordinator()
+            let session = try await spy.inner.startSession(itemID: item.libraryItemId, episodeID: nil)
+            try set.revokeAndUnlink()
+            await #expect(throws: LocalPlaybackError.audioSetUnavailable(set.key)) {
+                try await spy.inner.resolveStream(for: session)
+            }
+            try await spy.inner.closeSession(id: session.id, report: nil)
+        }
+
         @Test(arguments: [false, true])
         func aRequiredSetCannotBeRoutedToTheRemoteService(forceTranscode: Bool) async throws {
             let env = try await makeEnv()
