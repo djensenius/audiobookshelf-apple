@@ -229,6 +229,8 @@ import SwiftData
 
     package static let maximumAudioCaptureMetadataBytes = 1024 * 1024
     package static let maximumAudioCaptureFiles = 4096
+    /// The existing snapshot clone limit, checked here before the caller's file work too.
+    package static let maximumAudioCaptureTracks = 128
 
     /// A non-suspending capture turn shared with ALL download publication and hand-off writes.
     /// The manager must hold physical item cleanup exclusion around this call. `perform` must
@@ -271,6 +273,12 @@ import SwiftData
         // SwiftData exposes .codable only AFTER decoding. This cannot bound its initial decode
         // allocation/latency. Bound our subsequent traversal/encoding before any cloning.
         let media = model.media
+        // A selected podcast episode has one source, not the podcast's entire episode array.
+        if key.episodeId == nil, model.mediaTypeValue == .book,
+            media.audioTracks.count > Self.maximumAudioCaptureTracks
+        {
+            throw StoreError.audioCaptureLimitExceeded
+        }
         try AudioCaptureMetadata.validate(media)
         let item = LocalLibraryItemDTO(
             id: model.id, serverConnectionID: model.serverConnectionID, serverAddress: model.serverAddress,

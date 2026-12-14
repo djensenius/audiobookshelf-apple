@@ -107,10 +107,263 @@ arrays and UTF-8 strings are short-circuit budgeted BEFORE encoding, and accepte
 **SwiftData's `.codable` attribute exposes no predecode Data length. Its initial
 metadata decoding/materialization remains unbounded.** Fetch limits do not bound
 DB query time. These guards bound subsequent supported input, not initial decode
-allocation, shared-executor latency, or kernel syscall duration. A bounded raw
-projection/schema may be required before production enablement; A does not claim
-that limitation fixed. A blocked filesystem call is not interruptible by a Swift
-cancellation check. Cancellation checks occur between bounded operations.
+allocation, shared-executor latency, or kernel syscall duration. A blocked filesystem
+call is not interruptible by a Swift cancellation check. Cancellation checks occur
+between bounded operations.
+
+### #901: provisional ordinary-cost reassessment — NOT qualification or enablement
+
+The no-schema direction is **provisional pending independent assessment of the generated
+observations below**. No production admission, privacy/release approval, or #898 completion
+follows from this harness or successful evidence collection. A projection remains a separately reviewed option after
+reassessment, not an automatic fallback or a requirement for forced re-download.
+
+Static source evidence in `ABSData/Stores/LocalItemStore.swift`:
+
+- `captureLocalAudio` calls the keyed `fetchItem` helper once; that helper performs
+  one limited item fetch. Capture does NOT call either `item` facade. It reads
+  `model.media` once into a local value and passes that value to the DTO; no second
+  item fetch or media accessor is introduced. Other queries fetch the connection,
+  pending download parts and bounded file rows. This is source-level evidence,
+  **not an instrumented SwiftData fault/decoder count**.
+- Ordinary `item(serverConnectionID:libraryItemId:)` uses the same helper and
+  `LocalLibraryItemDTO.init` reads the same `.media` attribute. Both are on the
+  actual shared DownloadStore executor when composed with `init(sharingWith:)`.
+  Ordinary local playback and deletion already use full item DTOs. Write observer
+  notification can read every item for an observed connection. Ordinary download
+  publication has no new metadata-size/track cap.
+- Capture adds account/replacement/file checks, bounded post-materialization
+  traversal/encoding and DTO file sorting, then the caller's file operations.
+  The new early selected-book limit refuses >128 tracks before `perform`, keeping
+  the downstream source-count ceiling but changing the error visible to internal
+  capture callers: `LocalItemStore.StoreError.audioCaptureLimitExceeded` now escapes
+  instead of the later `AudioSnapshotError.limitExceeded`. This earlier typed store
+  failure is intentional; no Data-to-Downloads error mapping/dependency is added.
+  Ordinary reads/downloads are unchanged, and C admission remains OFF. A selected
+  podcast episode has one source; its containing podcast's episode count is NOT
+  capped at 128. Both metadata/track guards are AFTER materialization, not allocation
+  bounds.
+
+The proposed risk envelope is one ordinary-item materialization exposure per
+explicit user admission, one active set plus one candidate, no automatic capture
+retry loop. This is NOT a claim of equal elapsed time/RSS, a constant incremental
+cost, a hard memory limit, or bounded shared-executor/kernel latency. Revisit and
+stop for parent review if ordinary reads gain a bound capture lacks, C adds
+repeated/automatic admission, or generated evidence shows materially worse capture
+cost. Do not raise timeouts, shrink/retry failed sizes, or redesign a schema
+silently. Admission policy itself remains separate unimplemented C work.
+
+### Generated observations — 2026-12-14
+
+One authorized debug-build experiment completed all 21 fresh-process invocations
+(seven shapes, each seed → ordinary → capture), with no retries or omitted shapes.
+The three focused suites passed: 61 reported tests, including all track-count and
+existing storage-error cases. Executed source frontier: B commit `6282482a` plus
+seven-file WIP manifest `feea46c2a27d8b2ce5f585b8fae59e8a28038643e72cfa2b8c3aa21e77bee404`.
+This documentation records the results afterward; executable/test sources are unchanged.
+
+Each cell pair is **ordinary / capture**. JSON size is the generator's encoding,
+not SwiftData's private representation. Peak RSS is process-lifetime high water,
+not current resident memory or operation-exclusive allocation. Capture's callback
+only increments a probe: these are not descriptor, clone or full admission timings.
+
+| JSON MiB / tracks | API elapsed ms | Final process peak MiB | Capture outcome / callbacks |
+| --- | --- | --- | --- |
+| 0.5 / 2 | 20.42 / 33.34 | 49.78 / 51.34 | accepted / 1 |
+| 0.5 / 128 | 24.90 / 37.50 | 50.36 / 52.05 | accepted / 1 |
+| 0.5 / 129 | 24.86 / 24.39 | 50.44 / 50.33 | limitExceeded / 0 |
+| 1 / 2 | 19.97 / 43.11 | 50.91 / 54.42 | accepted / 1 |
+| 4 / 2 | 37.13 / 56.40 | 66.67 / 66.47 | limitExceeded / 0 |
+| 16 / 2 | 187.53 / 207.28 | 117.58 / 117.70 | limitExceeded / 0 |
+| 64 / 2 | 240.18 / 257.46 | 241.47 / 241.50 | limitExceeded / 0 |
+
+Capture is **not resource-equal** to an ordinary read. In the single accepted 1 MiB
+pair it took about 2.16× the elapsed time, with about 3.7 MB more high-water increase.
+Both 64 MiB paths reached substantial memory peaks before capture's post-decode
+rejection; the guard is not an allocation bound. These increments require the
+stated engineering reassessment, not an invented performance threshold or an
+automatic schema fallback. Ordinary reads accepted all shapes; synchronization
+limits did not alter ordinary download/read availability.
+
+There is one pair per shape, one host, debug code, shared OS/page caches, and a
+fixed ordinary-before-capture order that can favor capture. Setup, first fault,
+actor scheduling and validation are included. There is no statistical, optimized
+release, hard-memory, malicious/corrupt-store, kernel-time or device guarantee.
+Read-only reopening of these seven generated stores worked, not every possible
+store. Raw receipts and full phase logs are retained with the qualification evidence;
+collection status remains `observed-not-qualified`. C admission remains OFF.
+
+### Generated harness — measurement support, not enablement
+
+`LocalAudioCaptureQualificationTests` adds three ordinary (non-opt-in) test
+methods: selected-book 128/129 (two argument cases), >1 MiB rejection, and selected
+podcast with 129 containing episodes. They exercise actual shared-store capture,
+including explicit perform-call probes (zero on rejection). The accepted book case
+checks exact media key and track-index/ino/path associations. These probes prove
+only the store callback boundary, not real FD syscall counts. The production
+storage caller performs opens/clones inside that callback; its separate storage
+regressions remain necessary. No frozen schema/custom decoder is instrumented.
+
+`LocalAudioCaptureResourceTests.measure` is one NEW macOS-only opt-in declaration
+using the existing Swift Testing `.enabled(if:)` convention. Without
+`ABS_AUDIO_CAPTURE_QUALIFICATION=1` a normal package suite reports **one additional
+skip, not a passing measurement**. It does not use `ABS_SLOW_TESTS`, so existing
+slow-test CI cannot accidentally allocate 64 MiB fixtures. No old tests are skipped.
+The existing `AudioSnapshotStorageTests` kind-4 over-track-limit case explicitly
+expects the new exact store error; kind 0–3 typed errors and the shared no-residue
+assertion stay unchanged. Validation must include this storage suite, not
+just data tests; the recorded focused run did so. Unknown phases/absent required controls fail when explicitly enabled.
+
+The planned commands use SwiftPM's default **DEBUG** configuration (no `-c release`).
+Each receipt labels its compiled configuration via `#if DEBUG`; the driver requires
+`debug` and labels the command manifest likewise. These observations are not
+production/release performance evidence.
+
+The Python driver runs seven configurations, in this fixed order:
+
+| Generated JSON bytes | Tracks | Chapters |
+| ---: | ---: | ---: |
+| 524288 (0.5 MiB) | 2 | 1000 |
+| 524288 | 128 | 1000 |
+| 524288 | 129 | 1000 |
+| 1048576 (1 MiB) | 2 | 1000 |
+| 4194304 (4 MiB) | 2 | 10000 |
+| 16777216 (16 MiB) | 2 | 100000 |
+| 67108864 (64 MiB) | 2 | 100000 |
+
+This order was chosen before ANY resource phases ran, to observe cheap track
+boundaries before the largest inputs. Shapes/counts are unchanged; no reordering,
+shrink, omission or resume after an experiment failure is authorized.
+
+Each configuration has exactly three sequential `swift test --skip-build`
+invocations filtered to `LocalAudioCaptureResourceTests/measure`: **seed, ordinary,
+capture** (21 invocations total). Seeding uses the real publisher, saves, and its
+whole process exits before either measurement opens the SAME persistent generated
+store. Both measurement phases create a real DataStack and shared
+DownloadStore/LocalItemStore; neither reconstructs or JSON-encodes the large input.
+Ordinary calls the actual keyed `item` facade; capture calls actual
+`captureLocalAudio` with only a perform-count increment (no FD/clone work).
+The exact 1 MiB outcome is recorded, not assumed to pass both budgets. Larger JSON
+and 129 book tracks must report the existing typed limit rejection and zero calls.
+No wall-time or memory pass/fail threshold is asserted. Separate-process read-only
+reopen/WAL behavior is untested; a failure at the first ordinary phase is an actual
+stop result, not permission for a guessed code fix or reopen-mode fallback.
+
+Generation fixes chapters/tracks first, then uses synthetic ASCII description
+padding to hit the requested `JSONEncoder` byte count exactly; minimum-too-large
+requests fail without changing shape. That encoded Data length is verified and
+reported; SwiftData's private stored representation/length remains UNKNOWN.
+Synthetic source IDs/inos/paths are associations, never historical edition proof.
+Public SwiftData does not expose whether `.codable` materializes at fetch or first
+access, nor raw attribute bytes. Exact fault timing and runtime decoder counts
+remain UNKNOWN; no custom codec stand-in is called a real decode measurement.
+
+Actual TEST-PROCESS metrics (receipt includes PID):
+
+- `ContinuousClock` monotonic elapsed begins BEFORE DataStack/container/context/
+  actor construction and ends after the ordinary read or capture return. This
+  includes first-fetch/fault, framework setup and actor scheduling, plus small
+  outcome/count checks; it is not a pure decoder microbenchmark.
+- Darwin `getrusage(RUSAGE_SELF).ru_maxrss` records process-lifetime peak RSS in
+  **bytes**, unlike Linux KiB. Baseline and final lifetime peaks and their arithmetic
+  increase are retained. The increase can be zero if earlier framework/test startup
+  set a higher high-water mark; it is NOT operation-exclusive allocation, an
+  allocation bound or `peak - baseline resident`. Attribution remains uncertain.
+  **Current resident baseline/final RSS is NOT COLLECTED**, not zero or fabricated:
+  the optional Mach sampler and its two receipt fields were removed before any
+  measurement. No mutable Mach C global or replacement C-bridge sampler is used.
+- These are NOT SwiftPM/compiler/Python driver RSS. Each test receipt must come
+  from a distinct PID, not its SwiftPM parent. Fresh-process does NOT mean cold
+  disk: seed, compilation and preceding reads can warm OS/SQLite page caches.
+  Ordinary always precedes capture, an intentional order/cache confound; no cache
+  purge or statistical equivalence/causal claim is made. One pair per shape only.
+
+### Proposed execution manifest — parent admission required, NOT run here
+
+Parent reviews exact source and controls the ONE shared Apple queue admission.
+Hold the preserved-inode shared lock across the initial build, normal regressions
+and entire driver below, using the host's cooperating `lockf -k` protocol. The
+script does not acquire/verify that lock; its admission environment flag is only
+an acknowledgement. Parent checks disk/capacity and concurrent Apple use first.
+A NEW future controller must archive all SEVEN source bodies (including untracked
+files) and a complete patch, update its FILES/EXPECTED/path-cap guards to include
+`Tests/ABSDownloadsTests/AudioSnapshotStorageTests.swift`, and freeze a NEW manifest
+pin. The old six-file eUoIZv/S4B58T controllers/archives are historical evidence,
+not reusable execution authority or current source pins; they are not edited here.
+The three-suite focus below must run the old storage cases too. Parent approves
+any new admission after independent review. Do not execute these commands merely
+because this document exists:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+swift build --build-tests --package-path Packages/AudiobookshelfKit \
+  --scratch-path .build/swiftpm --jobs 2 --disable-automatic-resolution
+swift test --skip-build --package-path Packages/AudiobookshelfKit \
+  --scratch-path .build/swiftpm --disable-automatic-resolution \
+  --filter 'LocalItemStoreTests|LocalAudioCaptureQualificationTests|AudioSnapshotStorageTests'
+ABS_AUDIO_CAPTURE_QUEUE_ADMITTED=1 python3 scripts/qualify-audio-capture-metadata.py \
+  --execute --source-pin '<HEAD+NEW-seven-file-WIP-manifestSHA>'
+```
+
+One build invocation, one focused regression invocation, then 21 fresh filtered
+invocations: 23 Swift CLI invocations maximum. Source pin is a reviewed identifier,
+not generation/edition authority; any WIP diff must be retained with it. One
+invocation failure/trap, missing receipt, or safety time limit stops the ENTIRE
+experiment and returns evidence to parent. No fallback, retry, per-size omission,
+production hard limit, or automatic schema decision. Driver safety cutoffs are
+180 seconds per invocation and 1800 seconds overall (including seeds), plus at
+most 10 seconds TERM grace before KILL for its own invocation process group; these
+are experiment safeguards, not performance acceptance criteria or new app limits.
+Parent must approve them with the command manifest before execution.
+
+SIGTERM and SIGINT handlers latch the first signal without raising asynchronously:
+this avoids losing a child handle between OS spawn and `Popen` assignment, and
+prevents repeated interrupts from aborting cleanup. Active invocation waits use
+0.25-second slices solely to deliver a handled interruption at safe checkpoints
+(no invocation retry); scheduling/kernel latency is not thereby guaranteed. A
+handled interruption stops only the invocation's new-session process group with
+TERM, up to 10 seconds grace, then KILL/reap, before writing stopped.json. It cannot
+continue to later phases. The previous handlers are restored when the experiment
+scope exits. Parent must keep its lock held until driver cleanup/exit finishes;
+the script never acquires the lock or kills the parent's process group. Uncatchable
+SIGKILL/external forced termination is not covered by this handler path.
+
+A separately admitted pure-Python controller check is proposed (NOT run here):
+
+```sh
+python3 scripts/qualify-audio-capture-metadata-tests.py
+```
+
+Three new unit methods check exact owner-only seed layout with its log open outside
+the case; signal latching during mocked spawn/handler restoration and reentrant
+interrupt suppression; and actual SIGTERM of an isolated fake-CLI controller,
+including a second SIGINT during cleanup, TERM/KILL group ownership, descendant
+exit, stopped artifact and no later stage. The fake CLI uses only private temporary
+files/Python processes, not SwiftData, Swift, stores or resource evidence. The
+unit command is intentionally standalone, not added to an existing CI/mise task;
+its execution also requires explicit parent permission. Parent previously observed
+3 PASS on the OLD driver source; that partial controller/layout result does not
+validate this latest driver/receipt/configuration change. No Python tests, Swift
+compilation or resource phases ran during this edit-only preflight-fix phase.
+
+Only a unique canonical `.build/audio-capture-metadata/run-UUID/` namespace is
+used for generated stores, WAL/SHM, logs, marker/manifest and test-process receipts.
+Root/shape markers and explicit phase/size/chapter/track/store UUID controls are
+checked; no arbitrary external database path is accepted. Generator bounds are
+64 MiB JSON, 100000 chapters, 129 tracks. Disk usage of SwiftData representation is
+not predicted from JSON size. Logs are shape-prefixed siblings in the run root
+(`<shape>-seed.log`, `<shape>-ordinary.log`, `<shape>-capture.log`), never inside
+the generated-store case. Thus opening seed.log before spawn leaves the case
+contents exactly `[.owner]`; the strict Swift seed guard is unchanged. All artifacts
+are preserved; the script has NO file cleanup/removal or user-stack opening path.
+Parent reviews command-manifest.json, 21 phase JSON/run-root-log pairs, seed
+manifests and complete.json or stopped.json.
+Completion is labelled `observed-not-qualified`; parent independently assesses
+cost differences and whether any result is materially worse before risk acceptance.
+
+This slice does not prove bounded memory, immediate unlink wall time, production
+sandbox/root/flock/crash behavior, iOS protection, device or privacy release
+qualification. Those remain separate gates; C stays OFF.
 
 ## Generated evidence and local validation
 
