@@ -328,7 +328,7 @@ final class ManagerFixture: Sendable {
         case coverHandOffReading
     }
 
-    let root = FileManager.default.temporaryDirectory.appending(path: "manager-\(UUID().uuidString)")
+    let root: URL
     let store: DownloadStore
     let localItems: LocalItemStore
     let connections: ServerConnectionStore
@@ -348,7 +348,10 @@ final class ManagerFixture: Sendable {
     let checkpoints: AsyncStream<Checkpoint>
     private let checkpoint: AsyncStream<Checkpoint>.Continuation
 
-    init() async throws {
+    init(root: URL = FileManager.default.temporaryDirectory.appending(path: "manager-\(UUID().uuidString)"))
+        async throws
+    {
+        self.root = root
         let (stream, continuation) = AsyncStream.makeStream(of: Checkpoint.self)
         checkpoints = stream
         checkpoint = continuation
