@@ -73,17 +73,24 @@ public final class PreferringLocalSessionService: PlaybackSessionService, LocalP
     public func startSession(
         itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
     ) async throws -> PlaybackSession {
+        let key = MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID)
+        if case .required = audioSet,
+            forceTranscode || streamingInstead.withLock({ $0.contains(key) })
+        {
+            throw LocalPlaybackError.audioSetUnavailable(key)
+        }
         if forceTranscode {
             return try await remote.startSession(itemID: itemID, episodeID: episodeID, forceTranscode: true)
         }
-        let key = MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID)
         if streamingInstead.withLock({ $0.remove(key) != nil }) {
+            if case .required = audioSet { throw LocalPlaybackError.audioSetUnavailable(key) }
             return try await remote.startSession(itemID: itemID, episodeID: episodeID)
         }
         do {
             return try await local.startSession(
                 itemID: itemID, episodeID: episodeID, forceTranscode: false, audioSet: audioSet)
         } catch LocalPlaybackError.notDownloaded {
+            if case .required = audioSet { throw LocalPlaybackError.audioSetUnavailable(key) }
             return try await remote.startSession(itemID: itemID, episodeID: episodeID)
         }
     }

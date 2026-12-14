@@ -228,7 +228,10 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
             let session = LocalPlaybackSessionBuilder.session(
                 for: item, episodeID: episodeID, id: UUID().uuidString, currentTime: currentTime,
                 startedAt: startedAt, deviceInfo: deviceInfo)
-        else { throw LocalPlaybackError.notDownloaded }
+        else {
+            if bound != nil { throw LocalPlaybackError.audioSetUnavailable(key) }
+            throw LocalPlaybackError.notDownloaded
+        }
         if let bound {
             guard Self.matches(session.audioTracks, bound.entries) else {
                 throw LocalPlaybackError.audioSetUnavailable(key)

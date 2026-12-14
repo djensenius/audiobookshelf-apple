@@ -45,17 +45,18 @@ import Testing
             func currentStreamingDecision() -> NetworkDecision { decision }
         }
 
-        /// Records every stream and set a session service resolves, so a test sees which files the
-        /// engine was handed. `remote` plays them as a streamed (not downloaded) session.
+        /// Records resolutions. The remote route starts and resolves its own session and generated
+        /// source outside Downloads, independently of the local builder, store and original files.
         private final class Spy: PlaybackSessionService {
             let inner: LocalPlaybackSessionService
-            let remote: Bool
+            let remoteURL: URL?
             let resolved = Mutex<[ResolvedStream]>([])
-            let local = Mutex<[String: PlaybackSession]>([:])
+            let starts = Mutex<[String]>([])
+            let startError = Mutex<APIError?>(nil)
             var serverConnectionID: UUID { inner.serverConnectionID }
-            init(_ inner: LocalPlaybackSessionService, remote: Bool) {
+            init(_ inner: LocalPlaybackSessionService, remoteURL: URL?) {
                 self.inner = inner
-                self.remote = remote
+                self.remoteURL = remoteURL
             }
             func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws -> PlaybackSession
             {
@@ -65,27 +66,38 @@ import Testing
             func startSession(
                 itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
             ) async throws -> PlaybackSession {
-                let session = try await inner.startSession(
+                starts.withLock { $0.append(itemID) }
+                if let error = startError.withLock({ $0 }) { throw error }
+                if let remoteURL {
+                    return PlaybackSession(
+                        id: UUID().uuidString, libraryItemId: itemID, episodeId: episodeID, mediaType: .book,
+                        duration: 3, playMethod: .directPlay,
+                        audioTracks: [
+                            AudioTrack(
+                                index: 0, startOffset: 0, duration: 3, contentUrl: remoteURL.absoluteString,
+                                mimeType: "audio/wav")
+                        ])
+                }
+                return try await inner.startSession(
                     itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet)
-                guard remote else { return session }
-                // The same tracks, as the server would stream them.
-                local.withLock { $0[session.id] = session }
-                var json = try #require(
-                    try JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
-                json["playMethod"] = PlayMethod.directPlay.rawValue
-                return try JSONDecoder().decode(
-                    PlaybackSession.self, from: JSONSerialization.data(withJSONObject: json))
             }
             func mediaProgress(itemID: String, episodeID: String?) async throws -> MediaProgress? {
                 try await inner.mediaProgress(itemID: itemID, episodeID: episodeID)
             }
             func resolveStream(for session: PlaybackSession) async throws -> ResolvedStream {
-                let stream = try await inner.resolveStream(for: local.withLock { $0[session.id] } ?? session)
+                let stream: ResolvedStream
+                if let remoteURL {
+                    stream = ResolvedStream(
+                        plan: .localFiles([(url: remoteURL, mimeType: "audio/wav", startOffset: 0, duration: 3)]),
+                        urls: [remoteURL])
+                } else {
+                    stream = try await inner.resolveStream(for: session)
+                }
                 resolved.withLock { $0.append(stream) }
                 return stream
             }
             func closeSession(id: String, report: PlaybackSyncReport?) async throws {
-                try await inner.closeSession(id: id, report: report)
+                if remoteURL == nil { try await inner.closeSession(id: id, report: report) }
             }
             func refreshStreamAccess(replacing rejected: String?) async throws {}
             func sessionStatus(id: String) async -> PlaybackSessionStatus { await inner.sessionStatus(id: id) }
@@ -140,19 +152,29 @@ import Testing
             let storage: AudioSnapshotStorage
             let progress: LocalProgressStore
             let held: HeldProgress
+            let remoteURL: URL
             let policy = Policy()
 
-            func coordinator(remote: Bool = false) -> (PlaybackCoordinator, AudioEngine, Spy) {
+            func coordinator(
+                remote: Bool = false, preferringLocal: Bool = false,
+                recoveryWait: @escaping @Sendable (Duration) async -> Void = { _ in }
+            ) -> (PlaybackCoordinator, AudioEngine, Spy) {
                 let engine = AudioEngine()
                 let fixture = fixture
                 let service = LocalPlaybackSessionService(
                     serverConnectionID: fixture.connectionID, items: fixture.localItems, progress: progress,
                     fileURL: { try fixture.locations.fileURL(forRelativePath: $0) },
                     audioSets: manager.audioSetProvider)
-                let spy = Spy(service, remote: remote)
+                let spy = Spy(service, remoteURL: remote || preferringLocal ? remoteURL : nil)
+                let sessions: any PlaybackSessionService
+                if preferringLocal {
+                    sessions = PreferringLocalSessionService(local: service, remote: spy)
+                } else {
+                    sessions = spy
+                }
                 let coordinator = PlaybackCoordinator(
-                    engine: engine, sessions: spy, progressStore: held, settings: Settings(), policy: policy,
-                    lastPlayedStore: LastPlayed(), recoveryWait: { _ in }, localAudioGate: gate)
+                    engine: engine, sessions: sessions, progressStore: held, settings: Settings(), policy: policy,
+                    lastPlayedStore: LastPlayed(), recoveryWait: recoveryWait, localAudioGate: gate)
                 return (coordinator, engine, spy)
             }
         }
@@ -172,9 +194,11 @@ import Testing
             let storage = try AudioSnapshotStorage(locations: fixture.locations, capacity: Capacity(), hooks: hooks)
             manager.audioSets.install(storage)
             let progress = LocalProgressStore(modelContainer: fixture.container)
+            let remoteURL = fixture.locations.downloadsRoot.deletingLastPathComponent().appending(path: "remote.wav")
+            try Self.writeWAV(to: remoteURL)
             return Env(
                 fixture: fixture, gate: gate, manager: manager, storage: storage, progress: progress,
-                held: HeldProgress(progress))
+                held: HeldProgress(progress), remoteURL: remoteURL)
         }
 
         private func wavBook(id: String = "li_book", tracks: Int = 3) -> LibraryItem {
@@ -359,7 +383,7 @@ import Testing
             #expect(coordinator.session == nil)
         }
 
-        @Test func aStartHeldAfterItsFilesWereResolvedCannotLoadThemAfterTheDeletion() async throws {
+        @Test func aClosureAfterResolutionIsRejectedByThePreloadValidationAlone() async throws {
             let env = try await makeEnv()
             let item = try await download(env, wavBook())
             let (coordinator, engine, _) = env.coordinator()
@@ -368,12 +392,16 @@ import Testing
             let start = Task { @MainActor in await coordinator.play(itemID: item.libraryItemId) }
             #expect(await eventually { env.held.sessionArrived.withLock { $0 } })
             #expect(coordinator.session != nil)
-            try await env.manager.deleteLocalItem(id: item.id)
+            let key = env.fixture.key(wavBook())
+            // Resolution and validation 1 have finished. No stopper, generation bump, revocation
+            // or unlink: only validation 2 can reject these otherwise playable files.
+            let closure = env.gate.beginClosing(key)
+            defer { closure.finish() }
             gate.open()
             await start.value
-            // The engine never took the resolved URLs of the deleted files (a load would have failed).
             #expect(engine.state == .idle)
-            #expect(coordinator.phase != .loaded)
+            #expect(coordinator.phase == .unloaded)
+            #expect(coordinator.error == .downloadFilesMissing(key))
         }
 
         @Test func episodeDeletionStopsOnlyThatEpisodeAndUnrelatedMediaKeepsPlaying() async throws {
@@ -513,20 +541,32 @@ import Testing
                 .playerFailed(PlaybackFailure(kind: .network, domain: "test", code: -1, description: "dropped")))
         }
 
-        @Test func aWithdrawnSetKeepsPlayingThroughRecoveryAndANewAdmissionNeverSwapsIt() async throws {
+        @Test(arguments: [false, true], [false, true])
+        func aWithdrawnSetSurvivesRecoveryOrSessionReplacementWithoutSwapping(episode: Bool, replacement: Bool)
+            async throws
+        {
             let env = try await makeEnv()
-            let item = try await download(env, wavBook())
-            let first = try await admit(env, item)
+            let episodeID: String? = episode ? "ep_1" : nil
+            let media =
+                episode
+                ? LibraryItemFixtures.podcast(episodes: [wavEpisode("ep_1", ino: "301")]) : wavBook()
+            let item = try await download(env, media, episodeID: episodeID)
+            let first = try await admit(env, item, episodeID: episodeID)
             try await env.storage.promoteCandidate(first)
             let (coordinator, engine, spy) = env.coordinator()
-            await coordinator.play(itemID: item.libraryItemId)
+            await coordinator.play(itemID: item.libraryItemId, episodeID: episodeID)
             #expect(await untilLoaded(coordinator))
             // The session closed and the reader withdrew; then another set is admitted for the media.
-            try await spy.inner.closeSession(id: #require(coordinator.session).id, report: nil)
+            let sessionID = try #require(coordinator.session).id
+            try await spy.inner.closeSession(id: sessionID, report: nil)
             env.manager.audioSets.withdraw(first.key)
-            let second = try await admit(env, item)
+            let second = try await admit(env, item, episodeID: episodeID)
             try removeOriginals(env, item)
-            engine.onEvent?(networkFailure())
+            if replacement {
+                await coordinator.replaceGoneSession(sessionID)
+            } else {
+                engine.onEvent?(networkFailure())
+            }
             #expect(await eventually { spy.resolved.withLock { $0.count } == 2 && coordinator.phase == .loaded })
             let sets = spy.resolved.withLock { $0.map { $0.audioSet?.id } }
             #expect(sets == [first.id, first.id])
@@ -561,6 +601,188 @@ import Testing
             #expect(await eventually { coordinator.phase == .unloaded })
             #expect(spy.resolved.withLock { $0.count } == 1)  // Only the first start's: never the originals.
             #expect(engine.state == .idle)
+        }
+
+        @Test(arguments: [false, true], [false, true])
+        func aUserResumeAfterGiveUpKeepsTheWithdrawnSet(revoked: Bool, userPlay: Bool) async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let first = try await admit(env, item)
+            try await env.storage.promoteCandidate(first)
+            let (coordinator, engine, spy) = env.coordinator()
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            env.manager.audioSets.withdraw(first.key)
+            engine.onEvent?(
+                .failed(
+                    .playerFailed(
+                        PlaybackFailure(kind: .tls, domain: "test", code: -1, description: "fatal"))))
+            #expect(coordinator.phase == .unloaded)
+            #expect(!coordinator.isRecovering)
+            let second = try await admit(env, item)
+            if revoked { try first.revokeAndUnlink() }
+            if userPlay {
+                await coordinator.play(itemID: item.libraryItemId)
+            } else {
+                await coordinator.resume()
+            }
+            if revoked {
+                #expect(coordinator.error == .downloadFilesMissing(first.key))
+                #expect(engine.state == .idle)
+                #expect(spy.resolved.withLock { $0.count } == 1)
+            } else {
+                #expect(await untilLoaded(coordinator))
+                #expect(spy.resolved.withLock { $0.map { $0.audioSet?.id } } == [first.id, first.id])
+            }
+            #expect(!spy.resolved.withLock { $0.contains { $0.audioSet?.id == second.id } })
+            coordinator.stop()
+        }
+
+        @Test func resumingAnInitiallyRejectedBoundLoadKeepsItsSetInsteadOfANewAdmission() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let first = try await admit(env, item)
+            try await env.storage.promoteCandidate(first)
+            let (coordinator, engine, spy) = env.coordinator()
+            let held = StubGate()
+            env.held.sessionGate.withLock { $0 = held }
+            let start = Task { @MainActor in await coordinator.play(itemID: item.libraryItemId) }
+            #expect(await eventually { env.held.sessionArrived.withLock { $0 } })
+            let closure = env.gate.beginClosing(first.key)
+            held.open()
+            await start.value
+            #expect(coordinator.error == .downloadFilesMissing(first.key))
+            #expect(coordinator.phase == .unloaded)
+            #expect(engine.state == .idle)
+            closure.finish()
+            env.manager.audioSets.withdraw(first.key)
+            let second = try await admit(env, item)
+            await coordinator.resume()
+            #expect(await untilLoaded(coordinator))
+            #expect(spy.resolved.withLock { $0.map { $0.audioSet?.id } } == [first.id, first.id])
+            #expect(!spy.resolved.withLock { $0.contains { $0.audioSet?.id == second.id } })
+            coordinator.stop()
+        }
+
+        @Test func deletingAfterARebuildCannotRearmAnAlreadyStalePendingPlay() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let other = try await download(env, wavBook(id: "li_waiting"))
+            let (coordinator, engine, spy) = env.coordinator()
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            let waiting = StubGate()
+            env.policy.gate = waiting
+            let pending = Task { @MainActor in await coordinator.play(itemID: other.libraryItemId) }
+            #expect(await eventually { env.policy.arrived })
+            try await spy.inner.closeSession(id: #require(coordinator.session).id, report: nil)
+            engine.onEvent?(networkFailure())
+            #expect(
+                await eventually {
+                    spy.resolved.withLock { $0.count } == 2 && coordinator.phase == .loaded && !coordinator.isRecovering
+                })
+            // The actual recovery rebuild advanced generation while L's policy check still waits.
+            #expect(coordinator.pendingPlayKey?.libraryItemId == other.libraryItemId)
+            try await env.manager.deleteLocalItem(id: item.id)
+            waiting.open()
+            await pending.value
+            #expect(coordinator.mediaKey?.libraryItemId == item.libraryItemId)
+            #expect(coordinator.phase == .unloaded)
+            #expect(engine.state == .idle)
+            #expect(spy.starts.withLock { $0 } == [item.libraryItemId, item.libraryItemId])
+        }
+
+        @Test func deletionBetweenFailedLocalRebuildsCancelsRecoveryWhileUnloaded() async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let waiting = StubGate()
+            let waits = Mutex(0)
+            let departed = Mutex(false)
+            let (coordinator, engine, spy) = env.coordinator(recoveryWait: { _ in
+                let call = waits.withLock {
+                    $0 += 1; return $0
+                }
+                if call >= 2 {
+                    await withCheckedContinuation { continuation in waiting.run { continuation.resume() } }
+                    departed.withLock { $0 = true }
+                }
+            })
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            try await spy.inner.closeSession(id: #require(coordinator.session).id, report: nil)
+            spy.startError.withLock { $0 = .timedOut }
+            engine.onEvent?(networkFailure())
+            // Wait 2 is reached only after rebuild 1 failed transiently and updated its generation.
+            #expect(await eventually { waits.withLock { $0 } == 2 })
+            #expect(coordinator.phase == .unloaded)
+            #expect(coordinator.isRecovering)
+            #expect(engine.state == .idle)
+            #expect(spy.starts.withLock { $0.count } == 2)
+            try await env.manager.deleteLocalItem(id: item.id)
+            // This must fail if the stopper's recovery.isRecovering clause alone is removed.
+            #expect(!coordinator.isRecovering)
+            #expect(engine.state == .idle)
+            spy.startError.withLock { $0 = nil }
+            waiting.open()
+            #expect(await eventually { departed.withLock { $0 } })
+            #expect(!coordinator.isRecovering)
+            #expect(spy.starts.withLock { $0.count } == 2)
+            #expect(spy.resolved.withLock { $0.count } == 1)
+            #expect(engine.state == .idle)
+        }
+
+        @Test(arguments: [false, true])
+        func anIntentionalStreamRestartSurvivesDeletionWhileStarting(metered: Bool) async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let (coordinator, engine, remote) = env.coordinator(preferringLocal: true)
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(await untilLoaded(coordinator))
+            #expect(coordinator.session?.playMethod == .local)
+            try removeOriginals(env, item)
+            engine.onEvent?(
+                .failed(
+                    .playerFailed(
+                        PlaybackFailure(kind: .tls, domain: "test", code: -1, description: "fatal"))))
+            await coordinator.resume()
+            #expect(coordinator.error == .downloadFilesMissing(env.fixture.key(wavBook())))
+            if metered { env.policy.decision = .askUser(.cellular) }
+            let held = StubGate()
+            env.held.gate.withLock { $0 = held }
+            let start = Task { @MainActor in
+                await coordinator.streamInsteadOfDownload()
+                if metered { await coordinator.confirmMeteredStreaming() }
+            }
+            #expect(await eventually { env.held.arrived.withLock { $0 } })
+            #expect(coordinator.phase == .starting)
+            try await env.manager.deleteLocalItem(id: item.id)
+            #expect(coordinator.phase == .starting)
+            held.open()
+            await start.value
+            #expect(await untilLoaded(coordinator))
+            #expect(coordinator.session?.playMethod == .directPlay)
+            #expect(remote.resolved.withLock { $0.map(\.urls) } == [[env.remoteURL]])
+            #expect(engine.state != .idle)
+            coordinator.stop()
+        }
+
+        @Test(arguments: [false, true])
+        func aRequiredSetCannotBeRoutedToTheRemoteService(forceTranscode: Bool) async throws {
+            let env = try await makeEnv()
+            let item = try await download(env, wavBook())
+            let set = try await admit(env, item)
+            guard case .admitted(let binding) = env.manager.audioSetProvider.admittedSet(for: set.key) else {
+                throw AudioSnapshotError.busy
+            }
+            let (_, _, remote) = env.coordinator(remote: true)
+            let service = PreferringLocalSessionService(local: remote.inner, remote: remote)
+            if !forceTranscode { service.streamInstead(set.key) }
+            await #expect(throws: LocalPlaybackError.audioSetUnavailable(set.key)) {
+                try await service.startSession(
+                    itemID: item.libraryItemId, episodeID: nil, forceTranscode: forceTranscode,
+                    audioSet: .required(binding))
+            }
+            #expect(remote.starts.withLock { $0.isEmpty })
         }
 
         // MARK: Which unlinks stop playback
@@ -666,6 +888,11 @@ import Testing
             #expect(startingEngine.state == .idle)
             held.open()
             await start.value
+            #expect(await untilLoaded(starting))
+            #expect(starting.session?.playMethod == .directPlay)
+            #expect(startingEngine.state != .idle)
+            coordinator.stop()
+            starting.stop()
         }
 
         // MARK: Admission during an open closure

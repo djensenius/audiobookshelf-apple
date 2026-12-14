@@ -92,7 +92,7 @@ public final class PlaybackCoordinator {
     /// The play that ``error``'s `.streamingNeedsConfirmation` blocked, which
     /// ``confirmMeteredStreaming()`` replays; `forceTranscode` for a blocked recovery rebuild's HLS
     /// fallback, which the replay keeps.
-    private var blockedPlay: (key: MediaKey, startTime: Double?, forceTranscode: Bool)?
+    private var blockedPlay: (key: MediaKey, startTime: Double?, forceTranscode: Bool, changingAudioRoute: Bool)?
     private var unloadedPosition: Double = 0
     private var unloadedDuration: Double = 0
     /// Where playback is or is going. An interrupted seek leaves the engine's own time behind
@@ -399,7 +399,8 @@ public final class PlaybackCoordinator {
     /// for an HLS transcode, which only ``confirmMeteredStreaming()`` does, replaying a blocked
     /// fallback. A user's play never forces one.
     private func play(
-        itemID: String, episodeID: String?, startTime: Double?, allowingMeteredNetwork: Bool, forceTranscode: Bool
+        itemID: String, episodeID: String?, startTime: Double?, allowingMeteredNetwork: Bool, forceTranscode: Bool,
+        changingAudioRoute: Bool = false
     ) async {
         guard !isRetired else { return }
         playbackIntentRevision &+= 1
@@ -438,6 +439,10 @@ public final class PlaybackCoordinator {
             }
         }
 
+        // Capture before the policy await and teardown: a same-media resume keeps its local
+        // selection even after a failed load or give-up. Only "Stream instead" changes that route.
+        let audioSet: LocalAudioSetIntent =
+            !changingAudioRoute && key == mediaKey && localAudioKey == key ? keptAudioSet : .current
         pendingPlayGeneration = generation
         pendingPlayKey = key
         let decision: NetworkDecision
@@ -454,12 +459,15 @@ public final class PlaybackCoordinator {
         case .askUser(let reason) where allowingMeteredNetwork:
             logger.info("Streaming on a metered path (\(String(describing: reason), privacy: .public))")
         case .askUser(let reason):
-            return block(.streamingNeedsConfirmation(reason, key: key), startTime: startTime)
+            return block(
+                .streamingNeedsConfirmation(reason, key: key), startTime: startTime,
+                changingAudioRoute: changingAudioRoute)
         case .denied(let reason): return block(.streamingNotAllowed(reason, key: key))
         }
         meteredConsent = allowingMeteredNetwork ? key : nil
         await start(
-            key: key, startTime: startTime, prepared: nil, forceTranscode: forceTranscode, playRequest: check)
+            key: key, startTime: startTime, prepared: nil, forceTranscode: forceTranscode, playRequest: check,
+            audioSet: audioSet)
     }
 
     /// The user agreed to stream on a metered network: replays the play (or queue advance) that
@@ -474,7 +482,8 @@ public final class PlaybackCoordinator {
         else { return }
         await play(
             itemID: key.libraryItemId, episodeID: key.episodeId, startTime: blockedPlay.startTime,
-            allowingMeteredNetwork: true, forceTranscode: blockedPlay.forceTranscode)
+            allowingMeteredNetwork: true, forceTranscode: blockedPlay.forceTranscode,
+            changingAudioRoute: blockedPlay.changingAudioRoute)
     }
 
     /// The user declined to stream on a metered network: clears the
@@ -497,7 +506,9 @@ public final class PlaybackCoordinator {
             let sessions = sessions as? PreferringLocalSessionService
         else { return }
         sessions.streamInstead(key)
-        await play(itemID: key.libraryItemId, episodeID: key.episodeId)
+        await play(
+            itemID: key.libraryItemId, episodeID: key.episodeId, startTime: nil,
+            allowingMeteredNetwork: false, forceTranscode: false, changingAudioRoute: true)
     }
 
     /// Whether `key`'s next start plays from a download on this device (#74), so it streams nothing
@@ -540,7 +551,14 @@ public final class PlaybackCoordinator {
         let unloadedSeek = restarting && phase == .unloaded && startTime == nil ? pendingStartTime : nil
         tearDown(reason: restarting ? .restarted : .itemChanged)
         guard current == generation else { return }
-        if !restarting {
+        // Only a continuation of actual local playback keeps the old fields while resolving.
+        // A fresh selection or intentional stream must not be stopped by deleting the old copy.
+        let keepsLocalAudio: Bool
+        switch audioSet {
+        case .current: keepsLocalAudio = false
+        case .ordinary, .required: keepsLocalAudio = restarting && localAudioKey == key
+        }
+        if !keepsLocalAudio {
             localAudioKey = nil
             localFilePaths = []
             currentAudioSet = nil
@@ -1159,9 +1177,10 @@ public final class PlaybackCoordinator {
         cancelAutoAdvance()
         startTask?.cancel()
         for task in resolvingTasks.values { task.cancel() }
+        let pendingWasCurrent = pendingPlayKey != nil && pendingPlayGeneration == generation
         generation += 1
-        // The play waiting on its pre-check was not stopped: it keeps going on the new generation.
-        if pendingPlayKey != nil { pendingPlayGeneration = generation }
+        // Keep a current unrelated check alive, but never re-arm one a rebuild already invalidated.
+        if pendingWasCurrent { pendingPlayGeneration = generation }
         startPlayRequest = nil
         dropHeldPlay()
         tearDown(reason: .stopped)
@@ -1649,7 +1668,7 @@ public final class PlaybackCoordinator {
         case .askUser(let reason):
             // ``confirmMeteredStreaming()`` plays it again where recovery stopped, keeping a forced
             // transcode.
-            blockedPlay = (key, target, forceTranscode || transcodeForced)
+            blockedPlay = (key, target, forceTranscode || transcodeForced, false)
             return .failed(.streamingNeedsConfirmation(reason, key: key), generation: generation)
         case .denied(let reason): return .failed(.streamingNotAllowed(reason, key: key), generation: generation)
         }
@@ -1688,9 +1707,11 @@ public final class PlaybackCoordinator {
     /// A streaming-policy block: the current item, and anything in flight for it, carries on.
     /// A confirmation block keeps the blocked play, with its `startTime`, for
     /// ``confirmMeteredStreaming()``.
-    private func block(_ error: PlaybackCoordinatorError, startTime: Double? = nil) {
+    private func block(
+        _ error: PlaybackCoordinatorError, startTime: Double? = nil, changingAudioRoute: Bool = false
+    ) {
         if case .streamingNeedsConfirmation(_, let key) = error {
-            blockedPlay = (key, startTime, false)
+            blockedPlay = (key, startTime, false, changingAudioRoute)
         } else {
             blockedPlay = nil
         }
