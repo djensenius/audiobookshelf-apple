@@ -1153,7 +1153,7 @@
         if (!allowed) return { status: 'unsupported' }
       }
       if (name === 'link' && node.getAttribute('rel') !== 'canonical') return { status: 'unsupported' }
-      if (name === 'meta' && node.getAttribute('name') === 'viewport') return { status: 'unsupported' }
+      if (name === 'meta' && (node.getAttribute('name') || '').trim().toLowerCase() === 'viewport') return { status: 'unsupported' }
     }
     const parsed = new DOMParser().parseFromString(payload, 'text/html')
     if (!parsed.body || !parsed.head || !bindingTreeSize(parsed.documentElement)) return { status: 'unsupported' }
@@ -1591,6 +1591,19 @@
     return current ? { view: current } : { status: 'unavailable' }
   }
 
+  // Only a sealed, reader-generated viewport may receive redundant content setters. Keep
+  // record history: change+revert has an old value different from the sealed/current value.
+  function preparationMutationsChanged(records, viewport) {
+    if (!records.length) return false
+    if (!viewport || records.length > 256) return true
+    for (const record of records) {
+      if (record.type !== 'attributes' || record.target !== viewport.node ||
+        record.attributeName !== 'content' || record.attributeNamespace !== null ||
+        record.oldValue !== viewport.content || viewport.node.getAttribute('content') !== viewport.content) return true
+    }
+    return false
+  }
+
   function preparationCurrent(requestID, epoch, openGeneration) {
     const receipt = preparedReceipt, metadata = receipt && receipt.metadata
     if (!receipt || receipt.requestID !== requestID || receipt.epoch !== epoch || preparationEpoch !== epoch ||
@@ -1603,7 +1616,8 @@
       metadata.frame.srcdoc !== metadata.payload || metadata.frame.getAttribute('sandbox') !== 'allow-same-origin' ||
       !preparationForeground(metadata.document)) return false
     const box = document.getElementById('viewer').getBoundingClientRect()
-    if (box.width !== receipt.box.width || box.height !== receipt.box.height || receipt.mutations.takeRecords().length) {
+    if (box.width !== receipt.box.width || box.height !== receipt.box.height ||
+      preparationMutationsChanged(receipt.mutations.takeRecords(), receipt.viewport)) {
       cancelPreparation()
       return false
     }
@@ -1742,10 +1756,14 @@
         state.preparationBindings.get(metadata.view) === metadata && metadata.document && metadata.view.onLoad === owner.onLoad &&
         preparationOwned(shown, owner)
     }
-    let binding, mutations, resize, completed = false
+    let binding, mutations, resize, viewport = null, completed = false
     try {
-      mutations = new MutationObserver(cancelPreparation)
-      mutations.observe(metadata.document, { subtree: true, childList: true, attributes: true, characterData: true })
+      mutations = new MutationObserver(function (records) {
+        if (preparationMutationsChanged(records, viewport)) cancelPreparation(requestID)
+      })
+      mutations.observe(metadata.document, {
+        subtree: true, childList: true, attributes: true, characterData: true, attributeOldValue: true
+      })
       const viewer = document.getElementById('viewer')
       // Compare the SAME fractional border box at intent and delivery; never compare clientWidth
       // (integer padding box) with contentRect (fractional content box). ResizeObserver still
@@ -1763,7 +1781,8 @@
       })
       resize.observe(viewer)
       await preparationFrames()
-      if (!current() || mutations.takeRecords().length || !preparationForeground(metadata.document)) {
+      if (!current() || preparationMutationsChanged(mutations.takeRecords(), viewport) ||
+        !preparationForeground(metadata.document)) {
         return { status: 'stale' }
       }
       const selected = preparationView(shown)
@@ -1787,6 +1806,15 @@
         bindingCSSOM(doc) !== 'unverified' || bindingComputedStyles(doc, binding.frame, 4096) !== 'unverified') {
         return { status: 'contentUnsupported' }
       }
+      // Source forbids authored viewport metadata. bindingRendered verified this exact head
+      // position and shape; CSSOM/frame checks above must succeed before the node is sealed.
+      const node = doc.head.childNodes[input.document.head.childNodes.length]
+      const content = node.getAttribute('content')
+      if (typeof content !== 'string' || content.length > 192) return { status: 'contentUnsupported' }
+      const canonical = /^width=(\d+(?:\.\d+)?), height=(\d+(?:\.\d+)?), initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no$/.exec(content)
+      if (!canonical || !(+canonical[1] > 0 && +canonical[1] <= 100000 &&
+        +canonical[2] > 0 && +canonical[2] <= 100000)) return { status: 'contentUnsupported' }
+      viewport = { node: node, content: content }
       const nodes = [], walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
       let units = 0
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -1834,11 +1862,11 @@
       }
       // No await between final actual frame/document/generation checks and bounded serialization.
       if (!current() || !bindingCurrent(state, opened, shown, binding) || !preparationForeground(doc) ||
-        mutations.takeRecords().length || !bindingTreeSize(doc.documentElement) ||
+        preparationMutationsChanged(mutations.takeRecords(), viewport) || !bindingTreeSize(doc.documentElement) ||
         !doc.documentElement.isEqualNode(binding.baseline)) return { status: 'stale' }
       completed = true
       preparedReceipt = { requestID: requestID, epoch: epoch, generation: openGeneration,
-        state: state, metadata: metadata, mutations: mutations, resize: resize, box: initialBox }
+        state: state, metadata: metadata, mutations: mutations, resize: resize, box: initialBox, viewport: viewport }
       return { status: 'prepared', segments: segments, rendererEpoch: epoch,
         openGeneration: openGeneration, requestID: requestID }
     } catch (error) {

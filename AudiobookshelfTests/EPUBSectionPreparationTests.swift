@@ -42,6 +42,9 @@ struct EPUBSectionPreparationTests {
         "<p><template shadowrootmode=\"closed\">Hidden</template>Light</p>",
         "<p><input value=\"Unsafe\"/></p>", "<p><img src=\"x\"/></p>",
         "<p><span is=\"custom-prose\">Unknown</span></p>",
+        "<meta name=\"viewport\" content=\"width=1\"/><p>Authored viewport</p>",
+        "<meta name=\"VIEWPORT\" content=\"width=1\"/><p>Authored viewport</p>",
+        "<meta name=\"&#118;iewport\" content=\"width=1\"/><p>Authored viewport</p>",
     ])
     func authoredStylesHiddenResourcesAndUnsafeMarkupDeny(body: String) async throws {
         let fixture = try Fixture(bookData: TinyEPUB.data(chapterBody: body))
@@ -72,7 +75,7 @@ struct EPUBSectionPreparationTests {
         #expect(result.segments == nil)
     }
 
-    @Test(arguments: ["mutation", "navigation", "settings", "reopen", "touch"])
+    @Test(arguments: ["mutation", "navigation", "settings", "reopen", "touch", "viewportNoOp"])
     func changesDuringNativeFramesInvalidateDerivedOnly(change: String) async throws {
         let body = String(repeating: "<p>Original generated text across multiple pages.</p>", count: 100)
         let fixture = try Fixture(bookData: TinyEPUB.data(chapterBody: body))
@@ -84,17 +87,25 @@ struct EPUBSectionPreparationTests {
         case "mutation":
             action = "document.querySelector('iframe').contentDocument.querySelector('p').append('changed')"
         case "navigation": action = "await window.absReader.handle({ type: 'next' })"
-        case "settings": action = """
-            await window.absReader.handle({ type: 'applySettings',
-              settings: { spread: 'none', fontScale: 120, themeRules: {} } })
-            """
-        case "reopen": action = """
-            await window.absReader.handle({ type: 'open', url: 'absreader://book/original-890.epub',
-              settings: { spread: 'none', themeRules: {} }, locations: '["epubcfi(/6/2!/4/2/1:0)"]' })
-            """
+        case "settings":
+            action = """
+                await window.absReader.handle({ type: 'applySettings',
+                  settings: { spread: 'none', fontScale: 120, themeRules: {} } })
+                """
+        case "reopen":
+            action = """
+                await window.absReader.handle({ type: 'open', url: 'absreader://book/original-890.epub',
+                  settings: { spread: 'none', themeRules: {} }, locations: '["epubcfi(/6/2!/4/2/1:0)"]' })
+                """
+        case "viewportNoOp":
+            action = """
+                const viewport = document.querySelector('iframe').contentDocument.querySelector('meta[name="viewport"]')
+                viewport.setAttribute('content', viewport.getAttribute('content'))
+                """
         default: action = "window.absReader.touchBegan()"
         }
-        let result = try await fixture.js("""
+        let result = try await fixture.js(
+            """
             const target = \(String(data: try JSONEncoder().encode(cfi), encoding: .utf8)!)
             const pending = window.absReader.prepareSection(target, 'contract-control')
             \(action)
@@ -111,45 +122,46 @@ struct EPUBSectionPreparationTests {
     @Test func ordinaryOpenDoesNotProcessPreparationTextBeforeConsent() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        try await fixture.startUninstrumentedReader(beforeOpen: """
-            window.preparationWork = { parse: 0, walk: 0, copy: 0, cfi: 0, serialize: 0 }
-            const work = window.preparationWork
-            const preparing = () => /prepareSection|bindingPayload|bindingRendered/.test(String(new Error().stack))
-            const parse = DOMParser.prototype.parseFromString
-            DOMParser.prototype.parseFromString = function () {
-              if (preparing()) work.parse++
-              return parse.apply(this, arguments)
-            }
-            const walk = Document.prototype.createTreeWalker
-            Document.prototype.createTreeWalker = function () {
-              if (preparing()) work.walk++
-              return walk.apply(this, arguments)
-            }
-            const cfi = window.ePub.Contents.prototype.cfiFromRange
-            window.ePub.Contents.prototype.cfiFromRange = function () {
-              if (preparing()) work.cfi++
-              return cfi.apply(this, arguments)
-            }
-            const stringify = JSON.stringify
-            JSON.stringify = function (value, ...rest) {
-              if (value && value.status === 'prepared' && value.segments) work.serialize++
-              return stringify(value, ...rest)
-            }
-            const displayed = window.ePub.Rendition.prototype.afterDisplayed
-            window.ePub.Rendition.prototype.afterDisplayed = function (view) {
-              const d = view.document, clone = d.documentElement.cloneNode, walker = d.createTreeWalker
-              d.documentElement.cloneNode = function (...args) {
-                if (preparing()) work.copy++
-                return clone.apply(this, args)
-              }
-              d.createTreeWalker = function (...args) {
-                if (preparing()) work.walk++
-                return walker.apply(this, args)
-              }
-              return displayed.call(this, view)
-            }
-            return {}
-            """)
+        try await fixture.startUninstrumentedReader(
+            beforeOpen: """
+                window.preparationWork = { parse: 0, walk: 0, copy: 0, cfi: 0, serialize: 0 }
+                const work = window.preparationWork
+                const preparing = () => /prepareSection|bindingPayload|bindingRendered/.test(String(new Error().stack))
+                const parse = DOMParser.prototype.parseFromString
+                DOMParser.prototype.parseFromString = function () {
+                  if (preparing()) work.parse++
+                  return parse.apply(this, arguments)
+                }
+                const walk = Document.prototype.createTreeWalker
+                Document.prototype.createTreeWalker = function () {
+                  if (preparing()) work.walk++
+                  return walk.apply(this, arguments)
+                }
+                const cfi = window.ePub.Contents.prototype.cfiFromRange
+                window.ePub.Contents.prototype.cfiFromRange = function () {
+                  if (preparing()) work.cfi++
+                  return cfi.apply(this, arguments)
+                }
+                const stringify = JSON.stringify
+                JSON.stringify = function (value, ...rest) {
+                  if (value && value.status === 'prepared' && value.segments) work.serialize++
+                  return stringify(value, ...rest)
+                }
+                const displayed = window.ePub.Rendition.prototype.afterDisplayed
+                window.ePub.Rendition.prototype.afterDisplayed = function (view) {
+                  const d = view.document, clone = d.documentElement.cloneNode, walker = d.createTreeWalker
+                  d.documentElement.cloneNode = function (...args) {
+                    if (preparing()) work.copy++
+                    return clone.apply(this, args)
+                  }
+                  d.createTreeWalker = function (...args) {
+                    if (preparing()) work.walk++
+                    return walker.apply(this, args)
+                  }
+                  return displayed.call(this, view)
+                }
+                return {}
+                """)
         let before = try await fixture.js("return window.preparationWork")
         for key in ["parse", "walk", "copy", "cfi", "serialize"] { #expect(before[key] as? Int == 0) }
         let result = try await fixture.controller.prepareSection(at: #require(fixture.currentCFI))
@@ -206,8 +218,9 @@ struct EPUBSectionPreparationTests {
         #expect(revoked)
         _ = try await fixture.js("window.finishPreparation(); return {}")
         for _ in 0..<100 {
-            do { _ = try await fixture.controller.inspectCurrentSource(); return }
-            catch EPUBReaderController.CommandError.inspectionInProgress {
+            do { _ = try await fixture.controller.inspectCurrentSource(); return } catch EPUBReaderController
+                .CommandError.inspectionInProgress
+            {
                 try await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -223,13 +236,15 @@ struct EPUBSectionPreparationTests {
             lineSpacing: 155, textStroke: 5, margins: 10, spread: spread ? .auto : .none)
         let payload = ReaderSettingsPayload(settings: settings, resolvedAppearance: .light, gap: 17.5)
         let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
-        try await fixture.startUninstrumentedReader(beforeOpen: """
-            const viewer = document.getElementById('viewer')
-            viewer.style.width = '\(spread ? "1101.5" : "375.5")px'
-            viewer.style.height = '599.25px'
-            return {}
-            """, settings: object)
-        let geometry = try await fixture.js("""
+        try await fixture.startUninstrumentedReader(
+            beforeOpen: """
+                const viewer = document.getElementById('viewer')
+                viewer.style.width = '\(spread ? "1101.5" : "375.5")px'
+                viewer.style.height = '599.25px'
+                return {}
+                """, settings: object)
+        let geometry = try await fixture.js(
+            """
             const viewer = document.getElementById('viewer'), r = viewer.getBoundingClientRect()
             return { fractional: r.width % 1 !== 0, padding: parseFloat(getComputedStyle(viewer).paddingLeft) }
             """)
@@ -277,14 +292,16 @@ struct EPUBSectionPreparationTests {
         switch control {
         case "frame": change = "document.querySelector('iframe').remove()"
         case "srcdoc": change = "document.querySelector('iframe').srcdoc = '<html><body>New document</body></html>'"
-        case "document": change = """
-            Object.defineProperty(document.querySelector('iframe'), 'contentDocument', {
-              value: new DOMParser().parseFromString('<p>Other document</p>', 'text/html') })
-            """
+        case "document":
+            change = """
+                Object.defineProperty(document.querySelector('iframe'), 'contentDocument', {
+                  value: new DOMParser().parseFromString('<p>Other document</p>', 'text/html') })
+                """
         case "destroy": change = "window.preparationView.destroy()"
         default: change = "document.getElementById('viewer').style.width = '301.5px'"
         }
-        let result = try await fixture.js("""
+        let result = try await fixture.js(
+            """
             const pending = window.absReader.prepareSection(target, 'frame-control')
             \(change)
             return await pending
@@ -359,12 +376,15 @@ struct EPUBSectionPreparationTests {
 
     @Test(arguments: ["payload", "aggregate", "views"])
     func metadataReferenceCapsDenyWithoutParsingAndClearOnReopen(cap: String) async throws {
-        let book = cap == "payload" ? TinyEPUB.data(chapterBody: "<p>" + String(repeating: "x", count: 65536) + "</p>")
+        let book =
+            cap == "payload"
+            ? TinyEPUB.data(chapterBody: "<p>" + String(repeating: "x", count: 65536) + "</p>")
             : TinyEPUB.data(chapterBody: Fixture.body)
         let fixture = try Fixture(bookData: book)
         defer { fixture.close() }
         try await fixture.startUninstrumentedReader(beforeOpen: Self.retainRendition)
-        _ = try await fixture.js("""
+        _ = try await fixture.js(
+            """
             window.limitParses = 0
             const parse = DOMParser.prototype.parseFromString
             DOMParser.prototype.parseFromString = function (...args) {
@@ -376,7 +396,8 @@ struct EPUBSectionPreparationTests {
         // Privileged admission control through REAL owned create/load/destroy writers. Only this
         // negative fixture pauses background maintenance, never browser animation scheduling.
         if cap != "payload" {
-            _ = try await fixture.js("""
+            _ = try await fixture.js(
+                """
                 const m = window.preparationRendition.manager, original = window.firstPreparationView
                 m.q.pause()
                 const views = [original]
@@ -409,7 +430,8 @@ struct EPUBSectionPreparationTests {
         let fixture = try Fixture()
         defer { fixture.close() }
         try await fixture.startUninstrumentedReader()
-        _ = try await fixture.js("""
+        _ = try await fixture.js(
+            """
             const prepare = window.absReader.prepareSection, M = window.MutationObserver, R = window.ResizeObserver
             window.restorePreparation = () => { window.absReader.prepareSection = prepare }
             window.receiptDisconnects = { mutation: 0, resize: 0 }
@@ -439,18 +461,22 @@ struct EPUBSectionPreparationTests {
         #endif
         let cfi = try #require(fixture.currentCFI)
         request = Task { try await fixture.controller.prepareSection(at: cfi) }
-        do { _ = try await request?.value; Issue.record("Expected delivery/cancellation/decode rejection") }
-        catch is CancellationError { #expect(control == "cancelAfterDelivery") }
-        catch is DecodingError { #expect(control == "decodeReject") }
+        do {
+            _ = try await request?.value; Issue.record("Expected delivery/cancellation/decode rejection")
+        } catch is CancellationError { #expect(control == "cancelAfterDelivery") } catch is DecodingError {
+            #expect(control == "decodeReject")
+        }
         let receipt = try await fixture.js("return window.deliveredReceipt")
         #expect(receipt["status"] as? String == "prepared")
         var retired = false
         for _ in 0..<100 {
-            retired = try await fixture.js("""
-                const r = window.deliveredReceipt, d = window.receiptDisconnects
-                const current = window.absReader.preparationCurrent(r.requestID, r.rendererEpoch, r.openGeneration)
-                return { retired: !current && d.mutation > 0 && d.resize > 0 }
-                """)["retired"] as? Bool == true
+            retired =
+                try await fixture.js(
+                    """
+                    const r = window.deliveredReceipt, d = window.receiptDisconnects
+                    const current = window.absReader.preparationCurrent(r.requestID, r.rendererEpoch, r.openGeneration)
+                    return { retired: !current && d.mutation > 0 && d.resize > 0 }
+                    """)["retired"] as? Bool == true
             if retired { break }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -458,13 +484,75 @@ struct EPUBSectionPreparationTests {
         _ = try await fixture.js("window.restorePreparation(); return {}")
         let next = try await fixture.controller.prepareSection(at: cfi)
         #expect(next.status == .prepared)
-        let stillCurrent = try await fixture.js("""
+        let stillCurrent = try await fixture.js(
+            """
             window.absReader.cancelPreparation(oldID)
             return { current: window.absReader.preparationCurrent(requestID, epoch, generation) }
-            """, arguments: ["oldID": try #require(receipt["requestID"] as? String),
+            """,
+            arguments: [
+                "oldID": try #require(receipt["requestID"] as? String),
                 "requestID": try #require(next.requestID), "epoch": try #require(next.rendererEpoch),
-                "generation": try #require(next.openGeneration)])
+                "generation": try #require(next.openGeneration),
+            ])
         #expect(stillCurrent["current"] as? Bool == true)
+    }
+
+    @Test(
+        arguments: [false, true],
+        ["identical", "changed", "reverted", "unknown", "style", "text", "structure", "overflow"])
+    func sealedViewportNoOpIsTheOnlyAcceptedMutation(callback: Bool, control: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        try await fixture.startUninstrumentedReader()
+        // Privileged callback observation, not a replacement extractor or animation scheduler.
+        _ = try await fixture.js(
+            """
+            const M = window.MutationObserver
+            window.preparationCallbackCount = 0
+            window.MutationObserver = class extends M {
+              constructor(callback) { super((records, owner) => {
+                if (records.length) window.preparationCallbackCount++
+                callback(records, owner)
+              }) }
+            }
+            return {}
+            """)
+        _ = try await fixture.js(Self.holdRealPreparation)
+        let cfi = try #require(fixture.currentCFI)
+        let pending = Task { try await fixture.controller.prepareSection(at: cfi) }
+        defer { pending.cancel() }
+        var held = false
+        for _ in 0..<100 {
+            held = try await fixture.js("return { held: !!window.finishPreparation }")["held"] as? Bool == true
+            if held { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(held)
+        #expect(try await fixture.js("return window.heldPreparation")["status"] as? String == "prepared")
+        let check = try await fixture.js(
+            """
+            const r = window.heldPreparation, d = document.querySelector('iframe').contentDocument
+            const v = d.head.querySelector('meta[name="viewport"]'), content = v.getAttribute('content')
+            const before = window.preparationCallbackCount
+            switch (control) {
+              case 'identical': v.setAttribute('content', content); break
+              case 'changed': v.setAttribute('content', content + ' '); break
+              case 'reverted': v.setAttribute('content', content + ' '); v.setAttribute('content', content); break
+              case 'unknown': v.setAttribute('data-unknown', 'value'); break
+              case 'style': d.body.setAttribute('style', d.body.getAttribute('style')); break
+              case 'text': d.body.querySelector('p').firstChild.data += 'changed'; break
+              case 'structure': { const n = d.createTextNode(''); d.body.appendChild(n); n.remove(); break }
+              case 'overflow': for (let i = 0; i < 257; i++) v.setAttribute('content', content); break
+            }
+            if (callback) await Promise.resolve()
+            return { current: window.absReader.preparationCurrent(r.requestID, r.rendererEpoch, r.openGeneration),
+              callbacks: window.preparationCallbackCount - before }
+            """, arguments: ["callback": callback, "control": control])
+        #expect(check["current"] as? Bool == (control == "identical"))
+        if callback { #expect((check["callbacks"] as? Int ?? 0) > 0) }
+        _ = try await fixture.js("window.finishPreparation(); return {}")
+        let result = try await pending.value
+        #expect(result.status == (control == "identical" ? .prepared : .stale))
     }
 
 }

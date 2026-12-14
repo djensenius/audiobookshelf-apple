@@ -224,4 +224,14 @@ failure retires exactly that nonce, never a newer one. A DEBUG-only delivery sea
 exercises that gap using the real extractor and observer-disconnect controls.
 Paragraph IDs affect preview layout only; joining groups exactly reproduces the
 admitted UTF-16 snapshot and inserts no unmapped characters into CFI coordinates.
-These additional regressions remain uncompiled/unexecuted under the resource hold.
+The focused native-foreground iOS 27.2 gate passed 21 methods / 68 case runs,
+with no failures or skips. Full local/project/package/tools, hosted macOS and
+independent review gates remain required.
+
+The uncached-locations diagnostic established that currentLocation/layout rewrites
+the generated viewport content identically. After strict source/head/CSSOM/frame
+validation seals that exact node, only existing bounded canonical `content`
+writes with identical old/current values are ignored. A shared <=256-record
+predicate covers observer callbacks and takeRecords; pre-seal, unknown/style,
+text/structure, real change+revert and overflow records still invalidate. This
+narrow exception does not trust author viewport metadata or arbitrary writers.

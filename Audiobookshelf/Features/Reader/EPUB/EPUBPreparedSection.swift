@@ -57,8 +57,11 @@ struct EPUBPreparedSection: Decodable {
         guard validatedText != nil, let segments else { return [] }
         var result: [String] = []
         for segment in segments {
-            if result.count == segment.paragraph { result.append(segment.text) }
-            else { result[segment.paragraph] += segment.text }
+            if result.count == segment.paragraph {
+                result.append(segment.text)
+            } else {
+                result[segment.paragraph] += segment.text
+            }
         }
         return result
     }

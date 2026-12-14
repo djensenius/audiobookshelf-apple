@@ -279,11 +279,13 @@ final class EPUBReaderSession {
                 guard preparationIntent == intent, !isClosed else { return }
                 isPreparing = false
                 preparationTask = nil
-                if error is CancellationError { preparationStatus = .cancelled }
-                else if error as? EPUBReaderController.CommandError == .inspectionInProgress {
+                if error is CancellationError {
+                    preparationStatus = .cancelled
+                } else if error as? EPUBReaderController.CommandError == .inspectionInProgress {
                     preparationStatus = .busy
+                } else {
+                    preparationStatus = .unavailable
                 }
-                else { preparationStatus = .unavailable }
                 isPreparationPresented = true
                 return
             }

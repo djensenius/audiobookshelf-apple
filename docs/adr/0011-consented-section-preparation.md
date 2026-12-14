@@ -101,12 +101,24 @@ Many ordinary books, including short adjacent preloaded sections, may not qualif
 
 ## Validation
 
-Implementation and generated tests are under review; this ADR asserts no passing
-build/runtime gate. Require production-theme/margins/fractional/spread/font
-positives; exact unsupported, independent render/frame/layout and cancellation
+Implementation remains under review. Focused native-foreground iOS 27.2 validation
+passed 21 methods / 68 case runs, with zero failures or skips. This does not replace
+full local or actual hosted macOS gates or independent review. Coverage includes
+production-theme/margins/fractional/spread/font positives; exact unsupported, independent render/frame/layout and cancellation
 controls; actual session/original-source lifetime tests; pre-consent no-processing
 checks; ordinary progress preservation; and exact-head independent review, full
 local gates and actual hosted macOS execution. No user books are test inputs.
+
+### Runtime finding
+
+The actual native-rAF uncached-locations diagnostic found an unchanged generated
+viewport `content` setter invalidating a held receipt (before valid, after stale).
+Only after strict source/head/CSSOM/frame checks seal that exact generated node,
+a shared <=256-record predicate accepts an existing canonical bounded viewport
+content value written identically. Other attributes/body styles/text/structure,
+real changes including change+revert, and overflow still invalidate. Source meta
+viewport names (including case/entity forms) reject before HTML parsing. Callback
+and synchronous takeRecords apply the same rule; this is not general DOM equality.
 
 ## References
 

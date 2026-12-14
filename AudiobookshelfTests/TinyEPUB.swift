@@ -74,8 +74,14 @@ enum TinyEPUB {
             files.filter { navigation || $0.name != "OEBPS/nav.xhtml" }.map {
                 Entry(name: $0.name, body: Data($0.text.utf8))
             }
-            + (secondChapter ? [Entry(name: "OEBPS/c2.xhtml", body: Data(
-                #"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Two</title></head><body><p>Second section.</p></body></html>"#.utf8))] : [])
+            + (secondChapter
+                ? [
+                    Entry(
+                        name: "OEBPS/c2.xhtml",
+                        body: Data(
+                            #"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Two</title></head><body><p>Second section.</p></body></html>"#
+                                .utf8))
+                ] : [])
             + extra
         return zip(entries)
     }

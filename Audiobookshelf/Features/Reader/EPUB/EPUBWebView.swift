@@ -196,13 +196,13 @@ final class EPUBReaderController {
                         guard let self, let inspection = self.inspection, inspection.id == id else { return }
                         // Own the exact delivered nonce BEFORE clearing the slot/resuming. A task
                         // cancelled or failing decode in the delivery/resume gap can still retire it.
-                        if let requestID = inspection.preparationID { completedPreparationID = requestID }
+                        if let requestID = inspection.preparationID { self.completedPreparationID = requestID }
                         self.inspection = nil
                         #if DEBUG
-                            if inspection.preparationID != nil { preparationDidDeliver?() }
+                            if inspection.preparationID != nil { self.preparationDidDeliver?() }
                         #endif
                         if inspection.waiter == nil, let requestID = inspection.preparationID {
-                            invalidatePreparation(requestID)
+                            self.invalidatePreparation(requestID)
                         }
                         inspection.waiter?.resume(
                             with: result.flatMap { value in

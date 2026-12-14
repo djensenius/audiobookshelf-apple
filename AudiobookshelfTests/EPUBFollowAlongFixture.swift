@@ -73,10 +73,12 @@ final class EPUBFollowAlongFixture {
         // No audio-session category, activation or route changes. The owned player is muted.
         player.isMuted = true
         player.replaceCurrentItem(with: AVPlayerItem(url: audioURL))
-        controller = readerController ?? EPUBReaderController { id in
-            guard id == "original-890" || id == "replacement-890" else { throw URLError(.fileDoesNotExist) }
-            return bookData ?? TinyEPUB.data(chapterBody: Self.body)
-        }
+        controller =
+            readerController
+            ?? EPUBReaderController { id in
+                guard id == "original-890" || id == "replacement-890" else { throw URLError(.fileDoesNotExist) }
+                return bookData ?? TinyEPUB.data(chapterBody: Self.body)
+            }
         #if os(iOS)
             guard
                 let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
