@@ -80,6 +80,7 @@
       pendingDisplays: 0,
       lastDisplay: Promise.resolve(),
       fontApplied: false,
+      themeRulesKey: null,
       coarse: false,
       closed: closed,
       close: close
@@ -237,8 +238,17 @@
   function applySettings(next) {
     settings = validSettings(next)
     if (!rendition) return
-    rendition.themes.register('abs', settings.themeRules)
-    rendition.themes.select('abs')
+    // An immutable projection of exact validated ReaderTheme keys/string values; only key order
+    // is canonicalized. Unknown rule shapes never reuse an installation.
+    const key = bindingReaderTheme() ? JSON.stringify(Object.keys(settings.themeRules).sort().map(selector => [
+      selector, Object.keys(settings.themeRules[selector]).sort().map(name => [name, settings.themeRules[selector][name]])
+    ])) : null
+    if (key === null || session.themeRulesKey !== key) {
+      session.themeRulesKey = null
+      rendition.themes.register('abs', settings.themeRules)
+      rendition.themes.select('abs')
+      session.themeRulesKey = key
+    }
     rendition.themes.fontSize((Number(settings.fontScale) || 100) + '%')
     // As the legacy reader does: the font overrides the book's own (`!important`).
     if (settings.fontFamily) {
@@ -280,6 +290,7 @@
   function closeBook() {
     // Settle what's awaiting the old book first: epub.js's destroy can leave its displays pending.
     if (session) {
+      session.themeRulesKey = null
       clearViewBinding(session)
       clearPreparationBinding(session)
       session.close()
@@ -1028,10 +1039,12 @@
   // This is a rejection-only historical observation, not text, visibility or authorization.
   // One opt-in open may retain at most one bounded actual view-load payload and its DOM.
   function releaseViewBindingData(binding) {
-    if (binding.frameObserver) binding.frameObserver.disconnect()
+    // Candidates borrow frame/onload provenance; only their document observer is owned.
+    const candidate = binding.slot === 'preparationCandidate'
+    if (!candidate && binding.frameObserver) binding.frameObserver.disconnect()
     if (binding.documentObserver) binding.documentObserver.disconnect()
     binding.documentObserver = null
-    if (binding.frame && binding.onload && binding.frame.onload === binding.onload) {
+    if (!candidate && binding.frame && binding.onload && binding.frame.onload === binding.onload) {
       binding.frame.onload = binding.originalOnload
     }
     binding.payload = binding.expected = binding.baseline = binding.document = null
@@ -1802,6 +1815,7 @@
       bindingRendered(state, opened, shown, binding.section, binding.view, binding)
       const doc = binding.document
       // These shared checks are NECESSARY, never approval via the existing diagnostic.
+      if (binding.status === 'limitExceeded') return { status: 'limitExceeded' }
       if (binding.status !== 'unverified' || !binding.baseline ||
         bindingCSSOM(doc) !== 'unverified' || bindingComputedStyles(doc, binding.frame, 4096) !== 'unverified') {
         return { status: 'contentUnsupported' }
@@ -1823,7 +1837,7 @@
         if (doc.defaultView.getComputedStyle(node.parentElement).writingMode !== 'horizontal-tb') return { status: 'contentUnsupported' }
         if (node.length) nodes.push(node)
       }
-      if (!units || typeof binding.section.cfiBase !== 'string' || binding.section.cfiBase.length > 512) {
+      if (!units || !nodes.some(function (node) { return node.data.trim() }) || typeof binding.section.cfiBase !== 'string' || binding.section.cfiBase.length > 512) {
         return { status: 'contentUnsupported' }
       }
       const segments = [], contents = binding.view.contents
@@ -1856,7 +1870,13 @@
         if (cfiUnits > 32768) return { status: 'limitExceeded' }
         let block = node.parentElement
         while (block !== doc.body && !blocks.has(block.localName)) block = block.parentElement
-        if (block !== previousBlock) { paragraph++; previousBlock = block }
+        // Keep every physical whitespace node/offset, but attach body separators to the
+        // adjacent paragraph instead of creating blank presentation rows.
+        if (block === doc.body && !node.data.trim()) paragraph = Math.max(0, paragraph)
+        else if (block !== previousBlock) {
+          paragraph = previousBlock ? paragraph + 1 : Math.max(0, paragraph)
+          previousBlock = block
+        }
         segments.push({ text: node.data, start: offset, end: offset + node.length, cfi: cfi, paragraph: paragraph })
         offset += node.length
       }

@@ -555,4 +555,102 @@ struct EPUBSectionPreparationTests {
         #expect(result.status == (control == "identical" ? .prepared : .stale))
     }
 
+    @Test(arguments: ["limit", "body", "head"])
+    func candidateRejectionDoesNotRetireMetadata(control: String) async throws {
+        let settings = try #require(
+            JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(
+                    ReaderSettingsPayload(settings: ReaderSettings(), resolvedAppearance: .light, layout: .single)))
+                as? [String: Any])
+        let instrumentation = """
+            window.candidateWalks = 0; window.frameDisconnects = 0
+            const M = window.MutationObserver, displayed = ePub.Rendition.prototype.afterDisplayed
+            window.MutationObserver = class extends M {
+              observe(target, options) { this.frame = target.localName === 'iframe'; super.observe(target, options) }
+              disconnect() { if (this.frame) window.frameDisconnects++; super.disconnect() }
+            }
+            ePub.Rendition.prototype.afterDisplayed = function (view) {
+              window.candidateView = view
+              const walk = view.document.createTreeWalker
+              view.document.createTreeWalker = function (...args) {
+                if (String(new Error().stack).includes('bindingRendered')) window.candidateWalks++
+                return walk.apply(this, args)
+              }
+              return displayed.call(this, view)
+            }
+            window.units = root => {
+              let u = 0, w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ALL)
+              for (let n = w.currentNode; n; n = w.nextNode()) {
+                if (n.nodeType === 1) { u += n.localName.length; for (const a of n.attributes) u += a.name.length + a.value.length }
+                else u += n.length || 0
+              }
+              return u
+            }
+            return {}
+            """
+        let probe = try Fixture(bookData: TinyEPUB.data(chapterBody: "<p>x</p>"))
+        defer { probe.close() }
+        try await probe.startUninstrumentedReader(beforeOpen: instrumentation, settings: settings)
+        let size = try await probe.js(
+            """
+            const v = window.candidateView, payload = v.iframe.srcdoc
+            const source = units(new DOMParser().parseFromString(payload, 'application/xhtml+xml').documentElement)
+            return { count: 65536 - Math.max(payload.length - 1, source - 1), live: units(v.document.documentElement) - 1 }
+            """)
+        let count = try #require(size["count"] as? Int)
+        try #require(count > 65000 && count + (size["live"] as? Int ?? 0) > 65536)
+        probe.close()
+        let fixture = try Fixture(
+            bookData: TinyEPUB.data(
+                chapterBody: "<p>" + String(repeating: "x", count: control == "limit" ? count : 1) + "</p>"))
+        defer { fixture.close() }
+        try await fixture.startUninstrumentedReader(beforeOpen: instrumentation, settings: settings)
+        _ = try await fixture.js(
+            """
+            const v = window.candidateView
+            window.originalLoad = v.iframe.onload
+            if (control === 'body') v.document.body.firstElementChild.append('changed')
+            if (control === 'head') v.document.head.appendChild(v.document.createElement('meta'))
+            return {}
+            """, arguments: ["control": control])
+        for _ in 0..<2 {
+            let result = try await fixture.controller.prepareSection(at: #require(fixture.currentCFI))
+            #expect(result.status == (control == "limit" ? .limitExceeded : .contentUnsupported))
+        }
+        let healthy = try await fixture.js(
+            """
+            return { walks: window.candidateWalks, disconnects: window.frameDisconnects,
+              live: units(window.candidateView.document.documentElement),
+              load: window.candidateView.iframe.onload === window.originalLoad }
+            """)
+        if control == "limit" { #expect((healthy["live"] as? Int ?? 0) > 65536) }
+        #expect((healthy["walks"] as? Int ?? 0) >= 2)
+        #expect(healthy["disconnects"] as? Int == 0)
+        #expect(healthy["load"] as? Bool == true)
+        _ = try await fixture.js(
+            """
+            const f = window.candidateView.iframe
+            f.setAttribute('sandbox', f.getAttribute('sandbox')); await Promise.resolve(); return {}
+            """)
+        #expect(try await fixture.controller.prepareSection(at: #require(fixture.currentCFI)).status == .unavailable)
+    }
+
+    @Test(arguments: [2, 64])
+    func formattedWhitespaceKeepsPhysicalNodesAndOffsets(paragraphs: Int) async throws {
+        let text = "Alpha 😀 cafe\u{301}."
+        let body = "\n" + Array(repeating: "<p>\(text)</p>", count: paragraphs).joined(separator: "\n") + "\n"
+        let fixture = try Fixture(bookData: TinyEPUB.data(chapterBody: body))
+        defer { fixture.close() }
+        try await fixture.startUninstrumentedReader()
+        let result = try await fixture.controller.prepareSection(at: #require(fixture.currentCFI))
+        #expect(result.status == (paragraphs == 2 ? .prepared : .limitExceeded))
+        if paragraphs == 2 {
+            let raw = "\n" + Array(repeating: text, count: 2).joined(separator: "\n") + "\n"
+            #expect(result.validatedText?.utf16.elementsEqual(raw.utf16) == true)
+            #expect(result.paragraphs.count == 2)
+            #expect(result.paragraphs.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            #expect(result.paragraphs.joined().utf16.elementsEqual(raw.utf16))
+        }
+    }
+
 }

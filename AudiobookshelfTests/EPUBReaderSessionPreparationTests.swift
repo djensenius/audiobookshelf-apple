@@ -24,7 +24,6 @@ struct EPUBReaderSessionPreparationTests {
         let model: ReaderContainerModel
         let session: EPUBReaderSession
         let fixture: EPUBFollowAlongFixture
-        let payload: ReaderSettingsPayload
 
         init(
             proof: Bool = true, unsupported: Bool = false, cachedLocations: Bool = true,
@@ -73,7 +72,6 @@ struct EPUBReaderSessionPreparationTests {
             self.model = model
             self.session = session
             self.fixture = fixture
-            self.payload = payload
             do {
                 if let beforeOpen {
                     try await fixture.wait("reader bootstrap before actual session open") { ready != nil }
@@ -218,24 +216,6 @@ struct EPUBReaderSessionPreparationTests {
         let h = try await Harness(
             cachedLocations: false,
             beforeOpen: """
-                const NativeObserver = window.MutationObserver
-                window.preparationMutationTrace = []
-                window.MutationObserver = function (callback) {
-                  const observer = new NativeObserver((records, owner) => {
-                    if (window.tracePreparationMutations && window.preparationMutationTrace.length < 32) {
-                      window.preparationMutationTrace.push(records.slice(0, 8).map(record => ({
-                        type: record.type, target: record.target.nodeName, attribute: record.attributeName,
-                        oldValue: record.oldValue, currentValue: record.type === 'attributes'
-                          ? record.target.getAttribute(record.attributeName) : null
-                      })))
-                    }
-                    callback(records, owner)
-                  })
-                  observer.observe = (target, options) => NativeObserver.prototype.observe.call(observer, target,
-                    Object.assign({}, options, { attributeOldValue: true, characterDataOldValue: true }))
-                  return observer
-                }
-                window.MutationObserver.prototype = NativeObserver.prototype
                 const render = window.ePub.Book.prototype.renderTo
                 window.ePub.Book.prototype.renderTo = function (...args) {
                   const generate = this.locations.generate, locations = this.locations
@@ -251,27 +231,22 @@ struct EPUBReaderSessionPreparationTests {
         #expect(h.fixture.locationsReadyCount == 0)
         #expect(h.model.progress == 0)
         if inFlight { try await h.hold() } else { h.session.prepareSection(); try await h.finish() }
+        let receiptCheck = """
+            const r = window.heldPreparation
+            return { current: absReader.preparationCurrent(r.requestID, r.rendererEpoch, r.openGeneration) }
+            """
         if inFlight {
-            let before = try await h.fixture.js(
-                "const r = window.heldPreparation; return { current: absReader.preparationCurrent(r.requestID, r.rendererEpoch, r.openGeneration) }"
-            )
-            #expect(before["current"] as? Bool == true, "Receipt must be valid before locations generation")
+            #expect(
+                try await h.fixture.js(receiptCheck)["current"] as? Bool == true, "Valid before locations generation")
         }
-        _ = try await h.fixture.js("window.tracePreparationMutations = true; window.finishLocations(); return {}")
+        _ = try await h.fixture.js("window.finishLocations(); return {}")
         try await h.fixture.wait("real locations ready and refined percentage") {
             h.fixture.locationsReadyCount == 1 && (h.model.progress ?? 0) > 0
         }
         #expect(h.model.location == cfi)
         if inFlight {
             #expect(h.session.isPreparing)
-            let receipt = try await h.fixture.js(
-                """
-                const r = window.heldPreparation
-                return { current: window.absReader.preparationCurrent(r.requestID, r.rendererEpoch, r.openGeneration),
-                  trace: JSON.stringify(window.preparationMutationTrace) }
-                """)
-            let trace = receipt["trace"] as? String ?? "missing"
-            #expect(receipt["current"] as? Bool == true, Comment(rawValue: trace))
+            #expect(try await h.fixture.js(receiptCheck)["current"] as? Bool == true)
             _ = try await h.fixture.js("window.finishPreparation(); return {}")
             try await h.finish()
         }
@@ -288,6 +263,71 @@ struct EPUBReaderSessionPreparationTests {
         #expect((h.model.progress ?? 0) > progress)
         #expect(h.session.preparedSectionText == nil)
         #expect(!h.session.isPreparationPresented)
+    }
+
+    @Test func sheetOwnershipAndLateDismissalDoNotCancelNewIntent() async throws {
+        let h = try await Harness()
+        defer { h.close() }
+        h.session.showContents()
+        h.session.prepareSection()
+        #expect(h.session.sheet?.id == -1 && !h.session.isPreparing)
+        h.session.sheet = nil
+        h.session.prepareSection()
+        try await h.finish()
+        let old = try #require(h.session.sheet?.id)
+        h.session.sheet = nil
+        try await h.hold()
+        h.session.dismissPreparation(intent: old)
+        #expect(h.session.isPreparing)
+        _ = try await h.fixture.js("window.finishPreparation(); return {}")
+        try await h.finish()
+        #expect(h.session.preparationStatus == .prepared && h.session.isPreparationPresented)
+    }
+
+    @Test(arguments: ["same", "reordered", "changed"])
+    func supportedSectionCanPrepareAgainAfterSettingsChange(control: String) async throws {
+        // Privileged real command/queue/relocation completion, not a replacement scheduler.
+        let h = try await Harness(
+            beforeOpen: """
+                const render = ePub.Book.prototype.renderTo, handle = absReader.handle
+                ePub.Book.prototype.renderTo = function (...args) {
+                  return window.settingsRendition = render.apply(this, args)
+                }
+                window.settingsComplete = new Promise(resolve => {
+                  absReader.handle = async function (command) {
+                    if (command.type === 'open') window.initialThemeRules = command.settings.themeRules
+                    if (command.type === 'applySettings' && \(control == "reordered")) {
+                      const next = command.settings.themeRules
+                      command.settings.themeRules = Object.fromEntries(Object.entries(window.initialThemeRules).reverse()
+                        .map(([s, r]) => [s, Object.fromEntries(Object.keys(r).reverse().map(p => [p, next[s][p]]))]))
+                    }
+                    const result = handle.call(this, command)
+                    if (command.type === 'applySettings') {
+                      await result
+                      const r = window.settingsRendition
+                      await r.q.enqueue(() => {})
+                      await new Promise(done => { r.once('relocated', done); r.reportLocation() })
+                      resolve()
+                    }
+                    return result
+                  }
+                })
+                return {}
+                """)
+        defer { h.close() }
+        h.session.prepareSection()
+        try await h.finish()
+        h.session.apply(
+            ReaderSettingsPayload(
+                settings: ReaderSettings(theme: control == "changed" ? .sepia : .light, fontScale: 110, margins: 10),
+                resolvedAppearance: .light, layout: .single))
+        _ = try await h.fixture.js("await window.settingsComplete; return {}")
+        h.session.prepareSection()
+        try await h.finish()
+        #expect(h.session.preparationStatus == (control == "changed" ? .contentUnsupported : .prepared))
+        let style = try await h.fixture.js(
+            "return { color: getComputedStyle(document.querySelector('iframe').contentDocument.body).color }")
+        #expect(style["color"] as? String == (control == "changed" ? "rgb(91, 70, 54)" : "rgb(0, 0, 0)"))
     }
 
 }

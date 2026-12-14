@@ -164,74 +164,25 @@ those harness errors were corrected. This was not a hosted or iOS test.
 
 ## Independent consent-only preparation (under review)
 
-[ADR 0011](../adr/0011-consented-section-preparation.md) records the separate
-contract. Its new API is not an approval mode of either diagnostic. Ordinary
-unarmed opens retain only bounded existing-payload/object provenance at the actual
-load boundary; they do not run preparation parsing, traversal, snapshots, CFIs or
-serialization. Armed diagnostic opens continue their existing observation path
-and are not preparation-capable. Reference retention is at most three per-view
-entries, each AND in aggregate at most 65,536 UTF-16 units, with per-view cleanup
-on invalid writer/replacement/destroy and all-entry cleanup on close. No rejected
-view/string graveyard exists: existing wrappers hold scalar limit flags only.
-A capped load returns `limitExceeded` until an ordinary reload can admit it;
-neighbour load/trim preserves other entries. At most three manager entries are
-examined; destroyed placeholders do not count as attached documents.
+This new API is **not** an approval mode of either diagnostic: `unverified`
+still denies every use. Armed observation opens are not preparation-capable.
+The source-owned consumer is `EPUBReaderSession`, implemented with the fixed
+bundled reader; no arbitrary privileged-native-writer guarantee is made.
 
-On explicit explained consent, preparation validates that exact current view,
-iframe, contentDocument and supported source/render path, using the rejection
-helpers only as necessary checks. It accepts only horizontal reflowable LTR
-paginated simple prose; authored CSS/resources, shadow/custom/built-in controls,
-multiple attached frames and unknown layouts are unsupported. Body text is limited to
-128 nonempty nodes/16,384 UTF-16 units, with depth/CFI projections before CFI
-construction and a 256 KiB worst-case serialized-result bound. Original node text
-and offsets must round-trip exactly through real epub.js CFIs. No normalization,
-matching, narration, persistent index, highlight or seek permission is added.
+[ADR 0011 metadata provenance](../adr/0011-consented-section-preparation.md#metadata-only-provenance-processing-after-consent)
+is the authoritative pre-consent/retention contract: <=3 references, <=65,536 units
+per payload AND aggregate, no additional parse/traversal/copy/hash/snapshot/CFI.
+Its [decision](../adr/0011-consented-section-preparation.md#decision) defines strict
+source/live/visibility/UTF-16/CFI bounds, nonce/cancellation/progress and historical
+preview semantics. Snapshots grant no narration/audio/highlight/seek authority.
+Its [consequences](../adr/0011-consented-section-preparation.md#consequences) list
+audited writers and scope limits; its [runtime finding](../adr/0011-consented-section-preparation.md#runtime-finding)
+defines the sealed viewport's <=256-record identical-content exception. Other
+mutations, including body styles, text, structure and change+revert still deny.
 
-Writer inventory: View.create/render/load(srcdoc)/onLoad/Contents;
-Section.load/content/serialize hooks and guarded resource substitution;
-Rendition render/content hooks, layout sizing, viewport/CSSOM/theme injection and
-overrides; reader font restoration/settings/margins; native commands, gestures,
-resize and snapper scroll/touch. The bootstrap factory and per-open manager/View
-load/onLoad/destroy and complete hook-group/key/function identities are checked.
-A matching author-controlled style ID or primitive string alone is not authority.
-No audited configured writer creates shadow roots. This is a fixed-bundle trust
-boundary, not protection from arbitrary privileged native JavaScript injection.
-
-A native request nonce, JS open/render epochs and current receipt bind delivery.
-The ResizeObserver compares fractional content boxes consistently and checks the
-same border box at intent/delivery; padding-box integers are never compared with
-contentRect. Mutation/resize receipt observers continue until cancellation/new
-preparation/close to reject a delayed completion. Original source admission is
-separate; no completion upgrades itself to a newer account/source. Slot busy,
-source denial, unavailability and cancellation are not content-unsupported.
-
-Generated tests target the actual session/model/controller as well as the real
-native-rAF JS path, production themes/fonts/margins/spreads/fractional sizes,
-pre-consent zero additional preparation work, strict denial statuses, real
-cancellation/receipt revocation, source retirement and ordinary progress. Tests
-which mutate CSSOM, visibility properties, frame/document or view methods are
-explicit privileged branch controls, not EPUB attacks or proof against native
-compromise. No passing gate is asserted by this documentation: exact-head runtime,
-full local and hosted macOS validation/review remain required.
-
-Progress-only native postCurrentLocation after uncached locations generation is
-not a renderer relocation: same captured start CFI preserves preparation/preview
-while updating the model percentage without an opening edit. Real JS rendition
-relocation/resize and changed native start CFI still invalidate derived work;
-in-flight navigation/settings show typed cancellation rather than silent hiding.
-Delivered nonce ownership precedes native slot release; cancellation or decode
-failure retires exactly that nonce, never a newer one. A DEBUG-only delivery seam
-exercises that gap using the real extractor and observer-disconnect controls.
-Paragraph IDs affect preview layout only; joining groups exactly reproduces the
-admitted UTF-16 snapshot and inserts no unmapped characters into CFI coordinates.
-The focused native-foreground iOS 27.2 gate passed 21 methods / 68 case runs,
-with no failures or skips. Full local/project/package/tools, hosted macOS and
-independent review gates remain required.
-
-The uncached-locations diagnostic established that currentLocation/layout rewrites
-the generated viewport content identically. After strict source/head/CSSOM/frame
-validation seals that exact node, only existing bounded canonical `content`
-writes with identical old/current values are ignored. A shared <=256-record
-predicate covers observer callbacks and takeRecords; pre-seal, unknown/style,
-text/structure, real change+revert and overflow records still invalidate. This
-narrow exception does not trust author viewport metadata or arbitrary writers.
+Generated controls live in [EPUBSectionPreparationTests](../../AudiobookshelfTests/EPUBSectionPreparationTests.swift)
+and [EPUBReaderSessionPreparationTests](../../AudiobookshelfTests/EPUBReaderSessionPreparationTests.swift).
+Privileged CSSOM/visibility/frame/prototype mutations exercise branches, not EPUB
+attacks or security against native compromise. See ADR [validation](../adr/0011-consented-section-preparation.md#validation)
+for actual prior results and **remaining** exact-head review, full local/project/
+package/tools, and hosted macOS gates; old-head passes do not approve new changes.
