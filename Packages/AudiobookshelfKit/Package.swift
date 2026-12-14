@@ -56,7 +56,7 @@ let package = Package(
 
         // Offline downloads.
         .target(name: "ABSDownloads", dependencies: ["ABSCore", "ABSAPI", "ABSData"]),
-        .testTarget(name: "ABSDownloadsTests", dependencies: ["ABSDownloads"]),
+        .testTarget(name: "ABSDownloadsTests", dependencies: ["ABSDownloads", "ABSPlayback"]),
 
         // Opt-in contract tests against a real Audiobookshelf server (`mise run test:server`).
         // They are skipped unless ABS_TEST_SERVER_URL is set.
