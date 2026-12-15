@@ -51,7 +51,7 @@ public final class LocalAudioSourceGate: Sendable {
     public final class Closure: Sendable {
         public let scope: Scope
         fileprivate let id = UUID()
-        private let gate: LocalAudioSourceGate
+        fileprivate let gate: LocalAudioSourceGate
 
         fileprivate init(scope: Scope, gate: LocalAudioSourceGate) {
             self.scope = scope
@@ -84,8 +84,16 @@ public final class LocalAudioSourceGate: Sendable {
         var stoppers: [UUID: Stopper] = [:]
     }
     private let state = Mutex(State())
+    private let beforeStopping: (@Sendable (Scope) async -> Void)?
 
-    public init() {}
+    public init() { beforeStopping = nil }
+    init(beforeStopping: @escaping @Sendable (Scope) async -> Void) { self.beforeStopping = beforeStopping }
+
+    /// Opaque acknowledgment issued only after this closure's own gate ran its real stoppers.
+    public struct StoppedClosure: Sendable {
+        fileprivate let closure: Closure
+        public func matches(_ other: Closure) -> Bool { closure === other }
+    }
 
     static func fold(_ path: String) -> String { path.folding(options: .caseInsensitive, locale: nil) }
 
@@ -144,10 +152,14 @@ public final class LocalAudioSourceGate: Sendable {
 
     /// Runs every registered stopper for the closure's scope. Returns when each has stopped its
     /// engine (clearing its assets); it waits for no progress save or network close.
-    public func stopPlayback(for closure: Closure) async {
+    @discardableResult
+    public func stopPlayback(for closure: Closure) async -> StoppedClosure {
+        precondition(closure.gate === self)
+        if let beforeStopping { await beforeStopping(closure.scope) }
         let stoppers = state.withLock { Array($0.stoppers.values) }
         let scope = closure.scope
         await MainActor.run { for stop in stoppers { stop(scope) } }
+        return StoppedClosure(closure: closure)
     }
 
     /// Whether any closure is open (tests).

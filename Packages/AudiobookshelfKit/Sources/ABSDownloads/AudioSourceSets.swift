@@ -47,10 +47,24 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
     /// Makes `set`, captured by this manager's storage, the one real playback is handed for its key.
     /// Origin-bound admission (#898) is the only caller; a key already admitted must be revoked first.
     func admit(_ set: OwnedAudioSnapshotSet) throws {
-        try state.withLock { state in
-            guard let storage = state.storage, storage.owns(set), !set.isRevoked, state.admitted[set.key] == nil
-            else { throw AudioSnapshotError.busy }
-            state.admitted[set.key] = set
+        guard let storage, storage.owns(set) else { throw AudioSnapshotError.busy }
+        // Outside the provider lock; a concurrent closure revokes this slot or rejects late protection.
+        try set.protectPlayback()
+        do {
+            try state.withLock { state in
+                guard state.admitted[set.key] == nil else { throw AudioSnapshotError.busy }
+                state.admitted[set.key] = set
+            }
+        } catch {
+            set.abandonUnissuedProtection()
+            throw error
+        }
+        if set.isRevoked {
+            let dropped = state.withLock { state in
+                state.admitted[set.key] === set ? state.admitted.removeValue(forKey: set.key) : nil
+            }
+            withExtendedLifetime(dropped) {}
+            throw AudioSnapshotError.busy
         }
     }
 
@@ -75,13 +89,14 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
     /// Synchronously denies every admitted or in-flight set the closed item or episode covers:
     /// drops them from admission and marks their slots revoked, before any suspension. A set a
     /// player still retains keeps only its bounded slot.
-    func closeAdmissions(covering closed: MediaKey) {
-        let (dropped, storage) = state.withLock { state in
-            let covered = state.admitted.keys.filter { LocalAudioSourceGate.covers(closed, $0) }
-            return (covered.compactMap { state.admitted.removeValue(forKey: $0) }, state.storage)
+    func closeAdmissions(for closure: LocalAudioSourceGate.Closure) -> AudioSnapshotNamespace.Revocation? {
+        let revoked = storage?.revokeSlots(for: closure)
+        let dropped = state.withLock { state in
+            let covered = state.admitted.keys.filter { LocalAudioSourceGate.covers(closure.scope.key, $0) }
+            return covered.compactMap { state.admitted.removeValue(forKey: $0) }
         }
-        storage?.revokeSlots(covering: closed)
         withExtendedLifetime(dropped) {}
+        return revoked
     }
 
     /// Unlinks the revoked sets' clones now. A failure leaves the bounded cleanup slot in place,

@@ -8,7 +8,7 @@ extension DownloadManager {
     /// Lock order: manager item hold -> shared store executor -> bounded filesystem operations.
     func captureLocalAudio<T: Sendable>(
         key: MediaKey, serverAddress: String, serverUserID: String, namespace: AudioSnapshotNamespace,
-        admission: LocalAudioSourceGate.Admission, perform: @escaping @Sendable (LocalLibraryItemDTO) throws -> T
+        perform: @escaping @Sendable (LocalLibraryItemDTO) throws -> T
     ) async throws -> T {
         try await holdingItem(key) {
             try Task.checkCancellation()

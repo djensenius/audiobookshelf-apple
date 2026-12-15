@@ -25,7 +25,16 @@ import Testing
 
         @MainActor final class Policy: StreamingPolicyChecking {
             var decision = NetworkDecision.allowed
-            func streamingDecision() async -> NetworkDecision { decision }
+            var gate: StubGate?
+            private(set) var arrived = false
+            func streamingDecision() async -> NetworkDecision {
+                if let held = gate {
+                    gate = nil
+                    arrived = true
+                    await withCheckedContinuation { continuation in held.run { continuation.resume() } }
+                }
+                return decision
+            }
             func currentStreamingDecision() -> NetworkDecision { decision }
         }
 
@@ -36,6 +45,7 @@ import Testing
             let remoteURL: URL?
             let resolved = Mutex<[ResolvedStream]>([])
             let starts = Mutex<[String]>([])
+            let startError = Mutex<APIError?>(nil)
             var serverConnectionID: UUID { inner.serverConnectionID }
 
             init(_ inner: LocalPlaybackSessionService, remoteURL: URL?) {
@@ -45,7 +55,17 @@ import Testing
 
             func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws -> PlaybackSession
             {
+                try await startSession(
+                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: .current,
+                    allowStreamingFallback: true)
+            }
+
+            func startSession(
+                itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+                allowStreamingFallback: Bool
+            ) async throws -> PlaybackSession {
                 starts.withLock { $0.append(itemID) }
+                if let error = startError.withLock({ $0 }) { throw error }
                 if let remoteURL {
                     return PlaybackSession(
                         id: UUID().uuidString, libraryItemId: itemID, episodeId: episodeID, mediaType: .book,
@@ -57,7 +77,8 @@ import Testing
                         ])
                 }
                 return try await inner.startSession(
-                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode)
+                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet,
+                    allowStreamingFallback: allowStreamingFallback)
             }
 
             func mediaProgress(itemID: String, episodeID: String?) async throws -> MediaProgress? {
@@ -96,9 +117,17 @@ import Testing
             let store: LocalProgressStore
             let gate = Mutex<StubGate?>(nil)
             let arrived = Mutex(false)
+            let sessionGate = Mutex<StubGate?>(nil)
+            let sessionArrived = Mutex(false)
             init(_ store: LocalProgressStore) { self.store = store }
             func progress(for key: MediaKey) async throws -> LocalMediaProgressDTO? {
-                try await store.progress(for: key)
+                if let held = sessionGate.withLock({ gate in
+                    defer { gate = nil }; return gate
+                }) {
+                    sessionArrived.withLock { $0 = true }
+                    await withCheckedContinuation { continuation in held.run { continuation.resume() } }
+                }
+                return try await store.progress(for: key)
             }
             func captureStartProgress(for key: MediaKey) async throws -> PlaybackStartProgressCapture {
                 if let held = gate.withLock({ gate in
@@ -119,7 +148,8 @@ import Testing
         typealias ServiceFactory = @MainActor (ManagerFixture, LocalProgressStore) -> LocalPlaybackSessionService
         typealias CoordinatorFactory =
             @MainActor (
-                AudioEngine, any PlaybackSessionService, HeldProgress, Policy
+                AudioEngine, any PlaybackSessionService, HeldProgress, Policy,
+                @escaping @Sendable (Duration) async -> Void
             ) -> PlaybackCoordinator
 
         let fixture: ManagerFixture
@@ -138,10 +168,10 @@ import Testing
                     serverConnectionID: fixture.connectionID, items: fixture.localItems, progress: progress,
                     fileURL: { try fixture.locations.fileURL(forRelativePath: $0) })
             },
-            coordinatorFactory: @escaping CoordinatorFactory = { engine, sessions, held, policy in
+            coordinatorFactory: @escaping CoordinatorFactory = { engine, sessions, held, policy, recoveryWait in
                 PlaybackCoordinator(
                     engine: engine, sessions: sessions, progressStore: held, settings: Settings(), policy: policy,
-                    lastPlayedStore: LastPlayed(), recoveryWait: { _ in })
+                    lastPlayedStore: LastPlayed(), recoveryWait: recoveryWait)
             }
         ) throws {
             self.fixture = fixture
@@ -192,8 +222,10 @@ import Testing
             return fixture
         }
 
-        func coordinator(remote: Bool = false, preferringLocal: Bool = false) -> (PlaybackCoordinator, AudioEngine, Spy)
-        {
+        func coordinator(
+            remote: Bool = false, preferringLocal: Bool = false,
+            recoveryWait: @escaping @Sendable (Duration) async -> Void = { _ in }
+        ) -> (PlaybackCoordinator, AudioEngine, Spy) {
             let engine = AudioEngine()
             engine.setVolume(0)
             let service = serviceFactory(fixture, progress)
@@ -204,7 +236,7 @@ import Testing
             } else {
                 sessions = spy
             }
-            return (coordinatorFactory(engine, sessions, held, policy), engine, spy)
+            return (coordinatorFactory(engine, sessions, held, policy, recoveryWait), engine, spy)
         }
 
         static func wavBook(id: String = "li_book", tracks: Int = 3) -> LibraryItem {

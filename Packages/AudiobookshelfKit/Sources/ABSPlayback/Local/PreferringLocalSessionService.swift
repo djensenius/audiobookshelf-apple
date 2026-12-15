@@ -45,6 +45,8 @@ public final class PreferringLocalSessionService: PlaybackSessionService, LocalP
         _ = streamingInstead.withLock { $0.insert(key) }
     }
 
+    func isStreamingInstead(_ key: MediaKey) -> Bool { streamingInstead.withLock { $0.contains(key) } }
+
     public var serverConnectionID: UUID { remote.serverConnectionID }
 
     /// Whether `key`'s next unforced start goes to `local`: it has a completed download on this
@@ -73,16 +75,29 @@ public final class PreferringLocalSessionService: PlaybackSessionService, LocalP
     public func startSession(
         itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
     ) async throws -> PlaybackSession {
+        try await startSession(
+            itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet,
+            allowStreamingFallback: true)
+    }
+
+    public func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+        allowStreamingFallback: Bool
+    ) async throws -> PlaybackSession {
         let key = MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID)
         if case .required = audioSet,
             forceTranscode || streamingInstead.withLock({ $0.contains(key) })
         {
             throw LocalPlaybackError.audioSetUnavailable(key)
         }
+        if !allowStreamingFallback, forceTranscode || isStreamingInstead(key) {
+            throw LocalPlaybackError.downloadFilesMissing(key)
+        }
         if forceTranscode {
             return try await remote.startSession(itemID: itemID, episodeID: episodeID, forceTranscode: true)
         }
         if streamingInstead.withLock({ $0.remove(key) != nil }) {
+            guard allowStreamingFallback else { throw LocalPlaybackError.downloadFilesMissing(key) }
             if case .required = audioSet { throw LocalPlaybackError.audioSetUnavailable(key) }
             return try await remote.startSession(itemID: itemID, episodeID: episodeID)
         }
@@ -91,6 +106,7 @@ public final class PreferringLocalSessionService: PlaybackSessionService, LocalP
                 itemID: itemID, episodeID: episodeID, forceTranscode: false, audioSet: audioSet)
         } catch LocalPlaybackError.notDownloaded {
             if case .required = audioSet { throw LocalPlaybackError.audioSetUnavailable(key) }
+            guard allowStreamingFallback else { throw LocalPlaybackError.downloadFilesMissing(key) }
             return try await remote.startSession(itemID: itemID, episodeID: episodeID)
         }
     }
