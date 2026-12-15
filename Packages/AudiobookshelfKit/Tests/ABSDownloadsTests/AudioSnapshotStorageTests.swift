@@ -383,7 +383,14 @@ import Testing
             }
             try await fixture.localItems.upsertFromDownload(record)
             let storage = try storage(fixture)
-            await #expect(throws: expected) { try await capture(storage, fixture) }
+            if kind == 4 {
+                // The shared-store guard now rejects before the downstream clone callback.
+                await #expect(throws: LocalItemStore.StoreError.audioCaptureLimitExceeded) {
+                    try await capture(storage, fixture)
+                }
+            } else {
+                await #expect(throws: expected) { try await capture(storage, fixture) }
+            }
             #expect(try snapshotDirectories(fixture).isEmpty)
         }
 
