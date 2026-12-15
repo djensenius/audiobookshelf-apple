@@ -2025,7 +2025,7 @@ public final class PlaybackCoordinator {
         }
         let openSession = {
             if !allowStreamingFallback, let admission, let gate = self.localAudioGate,
-                !gate.validate(admission)
+                !gate.validate(admission, files: [])
             {
                 throw LocalPlaybackError.downloadFilesMissing(key)
             }

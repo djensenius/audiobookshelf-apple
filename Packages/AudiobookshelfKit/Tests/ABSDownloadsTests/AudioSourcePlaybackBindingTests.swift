@@ -207,7 +207,8 @@ import Testing
             }
         }
 
-        @Test func aClosureDuringTheRouteProbeInvalidatesTheOriginalAdmission() async throws {
+        @Test(arguments: [false, true])
+        func aClosureDuringTheRouteProbeInvalidatesTheOriginalAdmission(unrelatedFiles: Bool) async throws {
             let held = StubGate()
             defer { held.open() }
             let arrived = Mutex(false)
@@ -220,15 +221,17 @@ import Testing
             defer { coordinator.stop() }
             let start = Task { @MainActor in await coordinator.play(itemID: item.libraryItemId) }
             #expect(await env.playback.eventually { arrived.withLock { $0 } })
-            // No stopper, revocation, metadata loss or unlink: only the old admission rejects this.
-            let closure = env.gate.beginClosing(key)
+            // No stopper or file changes: reject deletion, not an unrelated orphan path.
+            let closure = env.gate.beginClosing(
+                key, paths: unrelatedFiles ? [item.relativeDirectory + "/cover-old.jpg"] : nil)
             closure.finish()
             held.open()
             await start.value
-            #expect(coordinator.error == .downloadFilesMissing(key))
-            #expect(coordinator.session == nil)
+            #expect(coordinator.error == (unrelatedFiles ? nil : .downloadFilesMissing(key)))
+            #expect((coordinator.session == nil) == !unrelatedFiles)
+            #expect(coordinator.phase == (unrelatedFiles ? .loaded : .unloaded))
             #expect(remote.starts.withLock { $0.isEmpty })
-            #expect(engine.state == .idle)
+            #expect((engine.state == .idle) == !unrelatedFiles)
         }
 
         @Test(arguments: [false, true])

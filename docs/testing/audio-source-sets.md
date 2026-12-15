@@ -207,8 +207,8 @@ play unchanged, on every platform. iOS keeps refusing the snapshot namespace.
 - **Gate (`ABSData/LocalAudioSourceGate`).** A start captures its admission and source origin before
   the route probe's first `await`. Selecting local pins a no-stream-fallback request through progress
   capture and session creation: missing metadata fails with its typed key, even without a gate closure.
-  It validates before local session creation, after resolution and just before `engine.load` (no
-  suspension between the last check and load). An admission taken while a covering closure was open
+  It checks key-wide closures before session creation; file-scoped checks run after resolution and
+  just before `engine.load` (no intervening suspension). An admission taken during a covering closure
   stays invalid after it finishes. A closure covers an
   item (or an episode) and either all of its local audio (a deletion) or only some files (a cancel, purge or
   sweep). Closing is synchronous, then matching real coordinators stop on the main actor (engine source,
