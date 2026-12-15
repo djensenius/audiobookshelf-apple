@@ -37,7 +37,14 @@ extension DownloadManager {
     @discardableResult
     public func deleteLocalItem(id: UUID) async throws(DownloadManagerError) -> Bool {
         guard let item = try await read({ try await self.localItems.item(id: id) }) else { return false }
-        return try await holdingItem(Self.key(of: item)) { () async throws(DownloadManagerError) -> Bool in
+        let key = Self.key(of: item)
+        let closure = await closeLocalAudio(key)
+        defer { closure.finish() }
+        return try await holdingItem(key) { () async throws(DownloadManagerError) -> Bool in
+            // The lookup above only chose the key: nothing is deleted unless the item still has it.
+            guard let current = try await read({ try await self.localItems.item(id: id) }),
+                Self.key(of: current) == key
+            else { return false }
             // Downloads of its media go with it (#826): a replacement under way is cancelled.
             guard let deletion = try await read({ try await self.localItems.deleteItemDiscardingCompletions(id: id) })
             else { return false }
@@ -62,9 +69,14 @@ extension DownloadManager {
     public func deleteEpisode(itemID: UUID, episodeId: String) async throws(DownloadManagerError) -> Bool {
         guard let item = try await read({ try await self.localItems.item(id: itemID) }) else { return false }
         let itemKey = Self.key(of: item)
+        let episodeKey = MediaKey(
+            serverConnectionID: itemKey.serverConnectionID, libraryItemId: itemKey.libraryItemId, episodeId: episodeId)
+        let closure = await closeLocalAudio(episodeKey)
+        defer { closure.finish() }
         return try await holdingItem(itemKey) { () async throws(DownloadManagerError) -> Bool in
             // Read again under the hold: a finalise can only add episodes meanwhile.
             guard let item = try await read({ try await self.localItems.item(id: itemID) }),
+                Self.key(of: item) == itemKey,
                 item.files.contains(where: { $0.episodeId == episodeId })
                     || item.media.episodes.contains(where: { $0.id == episodeId }),
                 let deletion = try await read({
@@ -84,6 +96,49 @@ extension DownloadManager {
                 await cleanUp(after: itemKey, removing: paths, folder: nil, cover: nil)
             }
             return true
+        }
+    }
+
+    /// Closes the downloaded audio of `key` (an item, or one episode) to every playback and audio
+    /// set before anything is deleted (#897), outside the item's hold:
+    ///
+    /// 1. synchronously, before the first suspension: the gate closes the key (so no earlier or
+    ///    concurrent start can install), and admitted or in-flight sets are revoked;
+    /// 2. the matching real coordinators stop on the main actor, clearing their engines' assets and
+    ///    queues; this waits for no progress save, network close or input reader;
+    /// 3. the revoked sets' clones are unlinked now. A reader that still holds one drains its handle
+    ///    later: unlinking is immediate, physical erasure is not claimed.
+    ///
+    /// The caller finishes the returned closure once its deletion ended, failed or not. A failure
+    /// reopens admission for later starts and resumes nothing.
+    ///
+    /// With `paths` (a cancel, purge or sweep removing only unused files), the closure covers only
+    /// playback of those files: admitted sets are untouched, since their clones are not the files
+    /// removed, and so is any other playback. ``removablePaths(of:among:excludingRecord:)`` derives them.
+    func closeLocalAudio(_ key: MediaKey, paths: Set<String>? = nil) async -> LocalAudioSourceGate.Closure {
+        let closure = sourceGate.beginClosing(key, paths: paths)
+        let revoked = paths == nil ? audioSets.closeAdmissions(for: closure) : nil
+        let stopped = await sourceGate.stopPlayback(for: closure)
+        revoked?.authorizeUnlink(after: stopped)
+        if paths == nil, let error = await audioSets.unlinkRevoked() {
+            logError("Couldn't remove a revoked audio set", error)
+        }
+        return closure
+    }
+
+    /// The collision keys of those `candidates` that no local item or other record of the item uses
+    /// now, read before the item is held: the files a cleanup may remove. When the read fails, all
+    /// of them count. A cleanup removes nothing else (see ``cleanUp(after:removing:folder:cover:fenced:)``).
+    func removablePaths(
+        of key: MediaKey, among candidates: [String], excludingRecord record: UUID? = nil
+    ) async -> Set<String> {
+        let all = Set(candidates.map(DownloadLayout.collisionKey))
+        guard !all.isEmpty else { return [] }
+        do throws(DownloadManagerError) {
+            let used = try await usedPaths(of: key, excludingRecord: record, observed: false)
+            return all.subtracting(used.map(DownloadLayout.collisionKey))
+        } catch {
+            return all
         }
     }
 
@@ -152,7 +207,14 @@ extension DownloadManager {
     /// volume does: after a case-only rename on the server, a replacement's `chapter.mp3` is the
     /// stored `Chapter.mp3` there, so a reference to either keeps the file. On a case-sensitive
     /// volume, such a file is kept too, for the `DownloadJanitor`'s sweep (#192).
-    func cleanUp(after key: MediaKey, removing paths: [String], folder: String?, cover: CoverSource?) async {
+    ///
+    /// With `fenced`, only those files (collision keys) are removed: they were closed to playback
+    /// before the item was held, so anything else that became removable since is left for the
+    /// janitor's next sweep rather than unlinked unfenced.
+    func cleanUp(
+        after key: MediaKey, removing paths: [String], folder: String?, cover: CoverSource?,
+        fenced: Set<String>? = nil
+    ) async {
         let used: Set<String>
         do throws(DownloadManagerError) {
             if let cover { try await handOffCover(cover, of: key) }
@@ -161,7 +223,10 @@ extension DownloadManager {
             logError("Couldn't clean up after a deletion", error)
             return
         }
-        var removed = paths.filter { !used.contains(DownloadLayout.collisionKey($0)) }
+        var removed = paths.filter {
+            !used.contains(DownloadLayout.collisionKey($0))
+                && fenced?.contains(DownloadLayout.collisionKey($0)) != false
+        }
         if let folder {
             // Scalars, not Characters: a name starting with a combining mark still lies inside.
             let inside = DownloadLayout.collisionKey(folder + "/").unicodeScalars
@@ -262,9 +327,12 @@ extension DownloadManager {
     /// The paths the connection's records and the item's local item still use. The records are
     /// read first: the engine finalises a download into the local item before it deletes the
     /// record, so one finalised between the two reads is in at least one of them.
-    func usedPaths(of key: MediaKey) async throws(DownloadManagerError) -> Set<String> {
+    func usedPaths(of key: MediaKey, excludingRecord excluded: UUID? = nil, observed: Bool = true)
+        async throws(DownloadManagerError) -> Set<String>
+    {
         let records = try await read { try await self.store.records(serverConnectionID: key.serverConnectionID) }
-        await usedPathsReading?()
+            .filter { $0.id != excluded }
+        if observed { await usedPathsReading?() }
         let localItem = try await read {
             try await self.localItems.item(serverConnectionID: key.serverConnectionID, libraryItemId: key.libraryItemId)
         }

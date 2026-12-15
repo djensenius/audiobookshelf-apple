@@ -11,6 +11,15 @@ public protocol PlaybackSessionService: Sendable {
     /// `POST /api/items/:id/play[/:episodeId]`. `forceTranscode` asks for an HLS transcode, as
     /// the direct-play to HLS fallback after a decode or format error does (ADR 0007).
     func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws -> PlaybackSession
+    /// ``startSession(itemID:episodeID:forceTranscode:)`` that plays the audio set `audioSet` names
+    /// for downloaded media (#897). A service without downloads ignores it, as the default does.
+    func startSession(itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent)
+        async throws -> PlaybackSession
+    /// A selected local route must not become a stream if its download disappears during a wait.
+    func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+        allowStreamingFallback: Bool
+    ) async throws -> PlaybackSession
     /// The user's server progress for the media, or `nil` when there is none. The coordinator uses
     /// its `currentTime`, `lastUpdate` and `isFinished` together, since the session's own position
     /// comes from a separate request and can differ (its `updatedAt` is just its creation time).
@@ -38,6 +47,24 @@ public protocol PlaybackSessionService: Sendable {
 }
 
 extension PlaybackSessionService {
+    public func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+        allowStreamingFallback: Bool
+    ) async throws -> PlaybackSession {
+        guard allowStreamingFallback else {
+            throw LocalPlaybackError.downloadFilesMissing(
+                MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID))
+        }
+        return try await startSession(
+            itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet)
+    }
+
+    public func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
+    ) async throws -> PlaybackSession {
+        try await startSession(itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode)
+    }
+
     /// A session without a forced transcode.
     public func startSession(itemID: String, episodeID: String?) async throws -> PlaybackSession {
         try await startSession(itemID: itemID, episodeID: episodeID, forceTranscode: false)
@@ -54,10 +81,14 @@ public struct ResolvedStream: Sendable, Hashable {
     public let transport: HeaderStreamingTransport?
     /// The access token in token-fallback URLs (``TrackAuthentication/accessTokenQuery``), if any.
     public let accessToken: String?
+    /// The audio set `urls` belong to, which the engine retains for as long as it plays them (#897).
+    public let audioSet: LocalAudioSetBinding?
 
     public init(
-        plan: StreamPlan, urls: [URL], transport: HeaderStreamingTransport? = nil, accessToken: String? = nil
+        plan: StreamPlan, urls: [URL], transport: HeaderStreamingTransport? = nil, accessToken: String? = nil,
+        audioSet: LocalAudioSetBinding? = nil
     ) {
+        self.audioSet = audioSet
         self.plan = plan
         self.urls = urls
         self.transport = transport

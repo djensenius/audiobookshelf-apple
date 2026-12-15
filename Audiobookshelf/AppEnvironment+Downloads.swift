@@ -67,10 +67,13 @@ struct AppDownloads {
             downloadsAwaitDecision: { try dataStack.downloadsAwaitDecision() }, locations: locations,
             networkAccess: networkAccess.provider, makeSession: makeSession,
             makeForegroundSession: makeForegroundSession, preflight: preflight)
+        // The one gate: the manager closes it before deleting downloaded audio, and every playback
+        // scope stops and refuses matching starts through it (#897).
+        let sourceGate = LocalAudioSourceGate()
         let manager = DownloadManager(
             store: store, localItems: localItems, engine: engine, locations: locations,
             capacity: VolumeStorageCapacity(locations: locations),
-            progressLinking: LocalProgressStoreLinker(store: progress))
+            progressLinking: LocalProgressStoreLinker(store: progress), sourceGate: sourceGate)
         // Takes the stack, so only the App Group store is swept (ADR 0003).
         let janitor = DownloadJanitor(
             manager: manager, connections: ServerConnectionStore(modelContainer: dataStack.container),
@@ -101,6 +104,7 @@ struct AppDownloads {
                 onlyWhileOpen: { await credentials.usesForegroundSession(for: $0) }),
             covers: LocalDownloadedCovers(store: localItems, locations: locations),
             playbackFiles: LocalDownloadFiles(
-                items: localItems, fileURL: { try locations.fileURL(forRelativePath: $0) }))
+                items: localItems, fileURL: { try locations.fileURL(forRelativePath: $0) }, gate: sourceGate,
+                audioSets: manager.audioSetProvider))
     }
 }

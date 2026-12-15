@@ -512,7 +512,11 @@ extension DownloadManager {
         _ key: MediaKey, files paths: [String], folders: [DownloadJanitor.Entry], protecting protected: Set<String>,
         changedBefore cutoff: Date
     ) async throws(DownloadManagerError) -> ItemSweep {
-        try await holdingItem(key) { () async throws(DownloadManagerError) -> ItemSweep in
+        // Only the candidates nothing uses can leave the disk; playback of those is closed first.
+        let removable = await removablePaths(of: key, among: paths)
+        let closure = removable.isEmpty ? nil : await closeLocalAudio(key, paths: removable)
+        defer { closure?.finish() }
+        return try await holdingItem(key) { () async throws(DownloadManagerError) -> ItemSweep in
             let used = Set(try await usedPaths(of: key).map(DownloadLayout.collisionKey))
             // Only the item's own paths: the read covers its whole connection. Compared as
             // scalars, so a name starting with a combining mark still matches.
@@ -523,7 +527,10 @@ extension DownloadManager {
             var itemProtected: Set<String> = []
             DownloadJanitor.addFolders(holding: usedHere, to: &itemProtected)
             var removed: [String] = []
-            for path in paths where !used.contains(DownloadLayout.collisionKey(path)) {
+            for path in paths
+            where !used.contains(DownloadLayout.collisionKey(path))
+                && removable.contains(DownloadLayout.collisionKey(path))
+            {
                 guard let url = try? locations.fileURL(forRelativePath: path),
                     DownloadJanitor.isModified(url, before: cutoff)
                 else { continue }
@@ -554,6 +561,10 @@ extension DownloadManager {
     /// - Returns: whether the record was deleted.
     func purgeRecord(id: UUID) async throws(DownloadManagerError) -> Bool {
         guard let first = try await read({ try await self.store.record(id: id) }) else { return false }
+        let removable = await removablePaths(
+            of: first.key, among: first.parts.map(\.destinationRelativePath), excludingRecord: id)
+        let closure = removable.isEmpty ? nil : await closeLocalAudio(first.key, paths: removable)
+        defer { closure?.finish() }
         return try await holdingItem(first.key) { () async throws(DownloadManagerError) -> Bool in
             guard let record = try await read({ try await self.store.record(id: id) }),
                 try await read({ try await self.store.setState(.paused, forRecord: id) })
@@ -563,7 +574,8 @@ extension DownloadManager {
             reportRemoved(id)
             for part in deleted.parts { locations.clearTransferMarker(partID: part.id) }
             await cleanUp(
-                after: deleted.key, removing: deleted.parts.map(\.destinationRelativePath), folder: nil, cover: nil)
+                after: deleted.key, removing: deleted.parts.map(\.destinationRelativePath), folder: nil, cover: nil,
+                fenced: removable)
             return true
         }
     }

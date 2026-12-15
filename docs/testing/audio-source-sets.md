@@ -3,7 +3,8 @@
 This is the **non-enabling storage prerequisite** in the approved #895 split.
 #897 must bind the real local session/player and deletion/start exclusion; #898
 must supply original account/reader admission, mapping and installation receipts.
-Nothing in app composition invokes this producer. Ordinary playback, downloads,
+Nothing in app composition captures or admits a set (layer B, #897, below only wires the
+player and deletion fence). Ordinary playback, downloads,
 reader behavior and completed transcripts are unchanged. This is not full #895,
 #826/#831, Speech, alignment, or a user-visible synchronized-playback feature.
 
@@ -83,8 +84,10 @@ slot, then promote the candidate. A retained revoked old owner deliberately retu
   Unknown entries are NOT automatically deleted. Owner recovery requires authorized
   inspection/preservation of the unexpected entry and explicit repair/removal of
   only that entry, then reopening; there is no automatic eviction/recovery UI in A.
-- Set revocation rejects fresh use then attempts unlink immediately. Caller MUST
-  first stop matching real playback (B). Retained revoked owners occupy a bounded
+- Set revocation rejects fresh use. Unissued captures can unlink immediately. B protects
+  a slot before exposing its binding; every reaper then requires its exact closure's opaque
+  matching-engine stop acknowledgment, or actual final owner release, before unlinking it.
+  An unrelated closure cannot authorize that slot. Retained revoked owners occupy a bounded
   slot until final release; failed removal blocks admission and `retryCleanup`
   retries it. Destruction marks release without unlink/user callbacks; final
   namespace FD closure is outside its mutex. Filesystem work and hooks are NEVER
@@ -169,3 +172,71 @@ new suite. An appropriate targeted CI/platform route and independent exact-head
 A-only review remain required; B/C cannot infer production enablement from these
 local checks. Exact commands, failures and log locations are in the continuation
 report/PR evidence.
+
+## Layer B (#897): real player binding and deletion/start exclusion
+
+**Still not enabled.** No production code captures or admits a set (#898 supplies the origin-bound
+admission), so the manager-owned provider answers "none admitted" and ordinary downloaded files
+play unchanged, on every platform. iOS keeps refusing the snapshot namespace.
+
+- **One owner.** `DownloadManager` owns the one `AudioSourceSets` (its locations, shared
+  `LocalItemStore`, one lazily installed namespace; no second origin per root).
+  `AudioSnapshotStorage.capture(using:)` is internal. `LocalAudioSetBinding`'s `package init`,
+  the public `LocalAudioSourceGate` and `LocalDownloadFiles.audioSets` are a convention, NOT byte proof of
+  origin: #898 must compose only the real issuer and must not treat a binding as proof of an
+  account or reader origin.
+- **Internal admission limit while C is off.** A captured set is issued at most once; reinserting a
+  withdrawn set returns `busy` without revoking it or changing adopted playback. #898 must design
+  reader reopen/readmission before enabling C; this is not an accepted user-visible readmission policy.
+- **One adopted binding, never re-queried.** A fresh local selection (`LocalAudioSetIntent.current`) asks the provider,
+  which answers none, admitted, or admitted-but-revoked. The latter fails the start
+  (`audioSetUnavailable`, shown as `downloadFilesMissing`); it never plays the originals or a stream. The
+  session is built from the set's frozen item (podcast offset normalized once by the builder),
+  `resolveStream` maps session track *i* to entry *i*, and `ResolvedStream.audioSet` →
+  `AudioEngineSource.audioSet` makes the engine retain the owner. The coordinator keeps the stream's set
+  and passes it as `.required` (or `.ordinary` for ordinary files) to same-media user play/resume,
+  recovery and session replacement, without querying the provider again. A withdrawn set stays the source,
+  a newly admitted set does not swap in, and a revoked set fails closed. Only the user's "Stream instead"
+  choice intentionally changes the local route; a blocked choice can be consumed by a later plain play.
+  That routing hint is not byte evidence and never replaces a required binding. Revocation is checked
+  again right before `engine.load`.
+- **Deferred to #898 before enabling admission.** A first start that fails before adopting its binding
+  can query the provider again on resume. A key-wide deletion while unloaded and not recovering can
+  retain a revoked adopted binding, so later same-media play fails closed until another selection or
+  "Stream instead". These admission/readmission semantics remain unresolved; production admits no sets.
+- **Gate (`ABSData/LocalAudioSourceGate`).** A start captures its admission and source origin before
+  the route probe's first `await`. Selecting local pins a no-stream-fallback request through progress
+  capture and session creation: missing metadata fails with its typed key, even without a gate closure.
+  It checks key-wide closures before session creation; file-scoped checks run after resolution and
+  just before `engine.load` (no intervening suspension). An admission taken during a covering closure
+  stays invalid after it finishes. A closure covers an
+  item (or an episode) and either all of its local audio (a deletion) or only some files (a cancel, purge or
+  sweep). Closing is synchronous, then matching real coordinators stop on the main actor (engine source,
+  queue and assets cleared; no wait for progress, network or readers), then revoked clones are unlinked,
+  and only then does the item hold start. One leaf `Mutex` per gate and namespace.
+- **What stops.** Only the media playing local files that a closure covers: its stop is judged apart from a
+  local-capable play still waiting on its pre-check, which a deletion of that media cancels alone.
+  Explicit and deferred remote choices survive deletion while awaiting their required policy decision
+  (the other media keeps playing; a stop of loaded media keeps another waiting play going). Streams, other media and non-matching
+  files are untouched.
+- **Which unlinks are fenced.** Item and episode deletion (key-wide, revoking sets) and, with only the files
+  actually removable (read before the hold: no local item or other record uses them), `cancel(recordID:)`,
+  `purgeRecord` and `sweepItem`. Those remove under their hold ONLY the files they fenced; anything newly
+  removable waits for the next sweep. An installed set is not revoked by them (its clones are not those
+  files), and a book redownload's cancel, a cover orphan or another episode's orphan stops nothing.
+  Cover-only records and engine staging files are not audio.
+- **Not fenced (existing limitation).** Redownload publication replaces ordinary originals in place under
+  a running ordinary engine (`replaceItemAt`); bound clones are not affected. B does not claim every
+  file publication is fenced.
+- **Retained readers.** A reader that never lets go of a revoked binding keeps only its bounded
+  namespace slot; unlink is attempted immediately and OS handles may drain later. Nothing waits for it
+  and no instant erasure or storage reclamation is claimed. Failed removal blocks new admission until
+  `retryCleanup`.
+
+Generated evidence (`AudioSourcePlaybackBindingTests`, `LocalAudioSourceGateTests`) uses generated WAV
+tracks, the real manager, shared stores, namespace, `LocalPlaybackSessionService`, `PlaybackCoordinator`
+and `AVQueuePlayer`-backed `AudioEngine` on macOS. Readiness, seeks and the engine's state prove it
+opened the retained files, not waveform or recognition content. Not validated: cross-process/crash
+behavior, iOS (no snapshots, no simulator run), device data protection, the unbounded `.codable` decode,
+production Application Support canonicality, and any real user media or Speech.
+`ABSDownloadsTests` depends on `ABSPlayback` for these tests only; no production dependency edge was added.

@@ -373,7 +373,9 @@ final class ManagerFixture: Sendable {
 
     var locations: DownloadLocations { DownloadLocations(root: root) }
 
-    func makeManager(progressLinking: (any LocalProgressLinking)? = nil) -> DownloadManager {
+    func makeManager(
+        progressLinking: (any LocalProgressLinking)? = nil, sourceGate: LocalAudioSourceGate = LocalAudioSourceGate()
+    ) -> DownloadManager {
         DownloadManager(
             store: store, localItems: localItems, engine: engine, locations: locations, capacity: capacity,
             clock: clock, progressLinking: progressLinking,
@@ -404,7 +406,8 @@ final class ManagerFixture: Sendable {
                 else { return }
                 checkpoint.yield(.coverHandOffReading)
                 await withCheckedContinuation { continuation in gate.run { continuation.resume() } }
-            })
+            },
+            sourceGate: sourceGate)
     }
 
     /// Holds the next cover hand-off between its reads of the local item and the records, until

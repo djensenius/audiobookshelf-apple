@@ -1,4 +1,5 @@
 import ABSCore
+import ABSData
 import Foundation
 import Observation
 
@@ -26,12 +27,17 @@ public struct AudioEngineSource: Sendable, Hashable {
     /// `AVURLAsset` (ADR 0007 §6); local `file:` tracks load directly. The source keeps it alive
     /// while its assets play.
     public let headerTransport: HeaderStreamingTransport?
+    /// The audio set whose files ``trackURLs`` are, retained for as long as the engine keeps this
+    /// source: through every lazy asset, seek, queue rebuild, pause, end and recovery, until
+    /// `load` replaces it or `stop`/`unload` clears it (#897). `nil` for ordinary downloads and streams.
+    public let audioSet: LocalAudioSetBinding?
 
     public init(
         timeline: PlaybackTimeline, trackURLs: [URL], trackMIMETypes: [String?] = [],
         networkAccess: NetworkAccess? = nil, headerTransport: HeaderStreamingTransport? = nil,
-        prefersPreciseTiming: Bool = false, seekTolerance: Double = 0
+        prefersPreciseTiming: Bool = false, seekTolerance: Double = 0, audioSet: LocalAudioSetBinding? = nil
     ) {
+        self.audioSet = audioSet
         self.timeline = timeline
         self.trackURLs = trackURLs
         self.trackMIMETypes = trackMIMETypes

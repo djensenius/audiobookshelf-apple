@@ -31,9 +31,11 @@ package final class OwnedAudioSnapshotSet: Sendable {
     }
 
     package var isRevoked: Bool { namespace.isRevoked(id) }
+    func protectPlayback() throws { try namespace.protectPlayback(id) }
+    func abandonUnissuedProtection() { namespace.abandonUnissuedProtection(id) }
 
-    /// Caller must first stop matching real playback. Revocation denies new use, then unlink
-    /// is attempted immediately. Retained readers keep the bounded slot, NOT the path, alive.
+    /// Revocation denies new use. Unissued captures unlink immediately; an exposed source requires
+    /// its matching gate stop acknowledgment (or final owner release) before any reaper can unlink.
     package func revokeAndUnlink() throws { try namespace.revoke(id) }
 
     // No unlink/user callback here. Final namespace FD closure happens outside its mutex.
@@ -69,13 +71,18 @@ package actor AudioSnapshotStorage {
         self.capacity = capacity
     }
 
-    package func capture(
+    /// Captures through `manager`, whose gate decides whether a deletion closed the media meanwhile.
+    /// Internal: the production binding is the manager's own ``AudioSourceSets`` (#898 adds the
+    /// admission route), so no caller can pass an unrelated manager.
+    func capture(
         using manager: DownloadManager, key: MediaKey, serverAddress: String, serverUserID: String
     ) async throws -> OwnedAudioSnapshotSet {
         guard !capturing else { throw AudioSnapshotError.busy }
         capturing = true
         defer { capturing = false }
-        let directory = try namespace.reserve()
+        // Before any suspension, like a playback start: a deletion after this invalidates the capture.
+        let admission = manager.sourceGate.admit(key)
+        let directory = try namespace.reserve(key: key)
         do {
             // Capacity and namespace preparation occur OUTSIDE manager/store capture exclusion.
             let available: Int64
@@ -91,7 +98,13 @@ package actor AudioSnapshotStorage {
                     item: item, key: key, namespace: namespace, directory: directory, capacity: available)
             }
             try Task.checkCancellation()
-            return OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
+            let set = OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
+            guard manager.sourceGate.validate(admission, files: Set(set.entries.map(\.file.relativePath))) else {
+                // A deletion closed the media after the hold: nothing was admitted, unlink at once.
+                try? set.revokeAndUnlink()
+                throw AudioSnapshotError.busy
+            }
+            return set
         } catch {
             namespace.released(directory.id)
             // A cleanup failure remains in its slot and blocks new admission; it is NOT lost
@@ -107,6 +120,13 @@ package actor AudioSnapshotStorage {
         try namespace.promoteCandidate(set.id)
     }
     package func retryCleanup() throws { try namespace.reap() }
+
+    /// Whether `set` was captured into this storage's namespace.
+    nonisolated package func owns(_ set: OwnedAudioSnapshotSet) -> Bool { set.namespace === namespace }
+
+    nonisolated func revokeSlots(for closure: LocalAudioSourceGate.Closure) -> AudioSnapshotNamespace.Revocation {
+        namespace.revoke(for: closure)
+    }
 }
 
 /// Immutable descriptors are held until every set releases this owner. Mutable slot state is
@@ -124,11 +144,26 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         var verifyClone: @Sendable (Int) throws -> Void = { _ in }
         var beforeRemove: @Sendable () throws -> Void = {}
     }
+    /// Exact generations revoked by one closure; only its matching stop may authorize unlink.
+    struct Revocation: Sendable {
+        fileprivate let namespace: AudioSnapshotNamespace
+        fileprivate let closure: LocalAudioSourceGate.Closure
+        fileprivate let slots: Set<UUID>
+
+        func authorizeUnlink(after stopped: LocalAudioSourceGate.StoppedClosure) {
+            guard stopped.matches(closure) else { return }
+            namespace.state.withLock { state in
+                for id in slots { state.slots[id]?.unlinkAuthorized = true }
+            }
+        }
+    }
     private struct Slot {
+        var key: MediaKey?
         var directory: Directory
         var released = false
         var revoked = false
         var unlinked = false
+        var unlinkAuthorized = true  // Unissued captures have no engine consumer.
     }
     private struct State {
         var slots: [UUID: Slot] = [:]
@@ -203,7 +238,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         close(lockFD)
     }
 
-    func reserve() throws -> Directory {
+    func reserve(key: MediaKey) throws -> Directory {
         try reap()
         let token = UUID()
         let id = UUID()
@@ -213,7 +248,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                 !state.slots.values.contains(where: { $0.revoked || $0.directory.id != state.active })
             else { throw AudioSnapshotError.busy }
             state.operation = token
-            state.slots[id] = Slot(directory: placeholder, released: true)
+            state.slots[id] = Slot(key: key, directory: placeholder, released: true)
         }
         var created = false
         var fd: Int32 = -1
@@ -263,7 +298,39 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         state.withLock { $0.slots[id].map { $0.revoked || $0.released } ?? true }
     }
 
-    func released(_ id: UUID) { state.withLock { $0.slots[id]?.released = true } }
+    func released(_ id: UUID) {
+        // Every engine/source/binding retains the set: final destruction proves no consumer remains.
+        state.withLock {
+            $0.slots[id]?.released = true
+            $0.slots[id]?.unlinkAuthorized = true
+        }
+    }
+
+    func protectPlayback(_ id: UUID) throws {
+        try state.withLock { state in
+            guard let slot = state.slots[id], !slot.revoked, !slot.released, !slot.unlinked,
+                slot.unlinkAuthorized
+            else {
+                throw AudioSnapshotError.busy
+            }
+            state.slots[id]?.unlinkAuthorized = false
+        }
+    }
+
+    /// Only the unique protector whose provider insertion failed may abandon an unissued slot.
+    func abandonUnissuedProtection(_ id: UUID) { state.withLock { $0.slots[id]?.unlinkAuthorized = true } }
+
+    /// Revocation denies fresh use; it never authorizes unlink of an exposed playback source.
+    func revoke(for closure: LocalAudioSourceGate.Closure) -> Revocation {
+        state.withLock { state in
+            let ids = Set(
+                state.slots.filter {
+                    $0.value.key.map { LocalAudioSourceGate.covers(closure.scope.key, $0) } == true
+                }.keys)
+            for id in ids { state.slots[id]?.revoked = true }
+            return Revocation(namespace: self, closure: closure, slots: ids)
+        }
+    }
 
     func revoke(_ id: UUID) throws {
         state.withLock { $0.slots[id]?.revoked = true }
@@ -278,7 +345,9 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         }
         do {
             while let slot = state.withLock({ state in
-                state.slots.values.first { ($0.released || $0.revoked) && (!$0.unlinked || $0.released) }
+                state.slots.values.first {
+                    $0.unlinkAuthorized && ($0.released || $0.revoked) && (!$0.unlinked || $0.released)
+                }
             }) {
                 // No hooks, filesystem calls, FD closes or consumer destruction under state.
                 if !slot.unlinked { try Self.remove(directory: slot.directory, rootFD: rootFD, hooks: hooks) }

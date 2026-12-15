@@ -38,7 +38,7 @@ import Testing
     /// These assertions also accept explicitly composed services/coordinators through the fixture;
     /// they characterize ordinary routes, not a manager's ability to fence a playing local engine.
     extension DownloadedAudioPlaybackFixture {
-        func ordinaryDownloadPlaysItsOwnFiles() async throws {
+        func ordinaryDownloadPlaysItsOwnFiles(whileLoaded: ((PlaybackCoordinator) -> Void)? = nil) async throws {
             let item = try await download(Self.wavBook())
             let (coordinator, engine, _) = self.coordinator()
             defer { coordinator.stop() }
@@ -46,6 +46,7 @@ import Testing
             #expect(await untilLoaded(coordinator))
             #expect(coordinator.timeline?.tracks.map(\.sourceIndex) == [0, 1, 2])
             #expect(engine.state != .idle)
+            whileLoaded?(coordinator)
             coordinator.stop()
         }
 

@@ -244,6 +244,11 @@ extension DownloadManager {
     @discardableResult
     public func cancel(recordID: UUID) async throws(DownloadManagerError) -> Bool {
         guard let first = try await read({ try await self.store.record(id: recordID) }) else { return false }
+        // Only the files nothing else uses can leave the disk; playback of those is closed first.
+        let removable = await removablePaths(
+            of: first.key, among: first.parts.map(\.destinationRelativePath), excludingRecord: recordID)
+        let closure = removable.isEmpty ? nil : await closeLocalAudio(first.key, paths: removable)
+        defer { closure?.finish() }
         return try await holdingItem(first.key) { () async throws(DownloadManagerError) -> Bool in
             // The user's: a system pause of it no longer resumes it, even if the deletion fails.
             systemPauses[recordID] = nil
@@ -280,7 +285,8 @@ extension DownloadManager {
                     restoresLocalItem: !deleted.isCoverOnly)
             }
             await cleanUp(
-                after: deleted.key, removing: deleted.parts.map(\.destinationRelativePath), folder: nil, cover: cover)
+                after: deleted.key, removing: deleted.parts.map(\.destinationRelativePath), folder: nil, cover: cover,
+                fenced: removable)
             return true
         }
     }
