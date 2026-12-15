@@ -543,7 +543,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         return fd
     }
 
-    static func openDirectory(_ url: URL) throws -> Int32 {
+    static func openDirectory(_ url: URL, searchOnly: Bool = false) throws -> Int32 {
         guard url.isFileURL, url.query == nil, url.fragment == nil, url.host == nil || url.host == "",
             !url.path.utf8.contains(0), url.path.hasPrefix("/")
         else { throw AudioSnapshotError.system("directory URL policy", EINVAL) }
@@ -553,8 +553,10 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             })
         else { throw AudioSnapshotError.unsafeNamespace }
         // One kernel traversal rejects symlinks anywhere, without opening ancestor contents.
-        // O_NOFOLLOW_ANY is public in both supported macOS and iOS SDKs.
-        let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        // Both flags are public in supported macOS/iOS SDKs. Search-only ancestors
+        // permit relative descent and metadata checks without reading their contents.
+        let access = searchOnly ? O_SEARCH : O_RDONLY
+        let fd = open(url.path, access | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw AudioSnapshotError.system("open directory", errno) }
         do {
             _ = try checkDirectory(fd)

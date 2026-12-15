@@ -12,23 +12,38 @@ reader behavior and completed transcripts are unchanged. This is not full #895,
 
 This prerequisite splits root/ownership qualification out of connected #898. It adds no reader
 UI, pairing, capture action, direct issuer, player dispatch/receipt or derived input. Provider
-admission remains OFF. It does not complete #898 or #895. A focused macOS package run
-compiled the package and passed 61 declarations / 91 argument-expanded invocations across
-root, storage and playback-binding suites. The actual normal-exit/SIGKILL owner cases passed.
-The app/app-test sources were only formatted, not compiled or executed by SwiftPM; actual
-sandbox-origin eligibility remains unqualified. No device or release evidence follows.
+admission remains OFF. It does not complete #898 or #895. The pre-ancestry-fix focused
+macOS package run passed 61 declarations / 91 argument-expanded cases across root, storage
+and playback-binding suites. A later focused run of the formatted private-ancestor fix
+passed 65 declarations / 99 expanded cases, including its new ancestry cases and the actual
+normal-exit/SIGKILL owner cases, on generated local temporary fixtures. SwiftPM does not
+compile or execute app/app-test sources. Full normal gates and macOS build-for-testing on
+0739940 predate the ancestry fix; updated full gates/build-for-testing and hosted app-test
+execution remain outstanding for this fix. Actual sandbox-origin eligibility remains
+unqualified. No device or release evidence follows.
 
 `AudioSourceRoot.qualify(locations:)` first rejects a non-origin path. Its private mint then
 requires the current process's macOS sandbox entitlement and OS Application Support equal
 to the sandbox-provided home's `Library/Application Support`. These two URLs share the OS
 home source; their equality is not independent sandbox proof. The home must also have suffix
 `Library/Containers/<Bundle.main.bundleIdentifier>/Data`; other/unknown container shapes
-are unsupported, never repaired. A single kernel `open(O_NOFOLLOW_ANY)` rejects symlinks
-anywhere in the absolute path without opening ancestor directory contents. URL locality,
-absolute path, NUL/query/fragment/host and dot-component checks precede the syscall. It never
-resolves a caller's prefix into authority. The pinned origin and Downloads must be effectively
-owned, have no group/other write bits or extended ACL, reside on a local volume, and share a
-device. Application Support may be 0755; only the namespace and test child require 0700.
+are unsupported, never repaired. The private sandbox **Data (home), Library and Application
+Support** chain is checked during minting and every revalidation. Data opens with
+`O_SEARCH | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC`, enforcing no symlink anywhere in its
+absolute path without opening ancestor contents. Existing URL locality, absolute path,
+NUL/query/fragment/host and dot-component checks precede that syscall. Library is opened
+relative to Data with search-only/no-follow flags; Support is opened relative to Library
+read-only/no-follow. All three must be effectively owned, without group/other write bits or
+extended ACL entries, local and on one device. These metadata rules are NOT imposed on `/`,
+`/Users` or OS-managed ancestors above private Data. Library/Support may be 0755; only the
+namespace and test child require 0700. Downloads retains its existing same-device/policy checks.
+The origin retains all three descriptors; revalidation reopens the named chain and compares
+each pinned/named device+inode and policy, not just Support. Moving the same safe Support
+inode under a replacement Data/Library does not preserve admission. Search-FD ACL/statfs
+access worked on generated local fixtures on one macOS host; real sandbox-container
+eligibility remains unqualified. Errors fail closed, with no ancestor-content read or
+mode/ACL repair fallback. The public constructor remains sandbox/exact-OS-path-only; the
+internal structural validator alone cannot mint a public origin capability.
 Immediately before namespace mkdir, the actual parent FD must match the qualified root FD,
 and the source FD must match Downloads opened relative to that pinned root. Namespace
 construction independently checks same device, local volume and backup readback before clones.
@@ -53,6 +68,9 @@ Child cleanup is registered immediately after creation, before UserDefaults acqu
 requires the original pinned/named directory identity and original marker inode/mode before
 path-based removal; renamed/unmarked roots are refused and preserved, with a test issue.
 Production validation against personal Downloads is deliberately unexecuted by these tests.
+Children retain their original origin; validation, child creation and marked-child cleanup
+recheck that origin's private ancestry. Unsafe Data/Library therefore also refuse child
+cleanup rather than repairing a parent or blindly deleting an unverified subtree.
 
 Source-named test coverage and remaining execution:
 
@@ -61,7 +79,20 @@ Source-named test coverage and remaining execution:
   storage constructor must reject a generated temporary root with exact `unsafeNamespace`
   before entitlement lookup or filesystem creation. Existing symlink/write/ACL cases remain;
   atomic root symlink opens expect exact `system("open directory", ELOOP)`. These package
-  fixtures never mint a production Application Support capability.
+  fixtures never mint a production Application Support capability. New mirrored-chain test
+  sources call the SAME internal ancestry validator used by production: a safe 0700/0755/0755
+  chain, exact EACCES for Data/Library write bits, exact existing unsafeSource for parent ACLs,
+  refusal at mint and after retaining the chain, parent replacement with identical Support
+  inode/bytes/mode, and search-only Data symlink rejection. Only generated fixtures are mutated
+  or restored; safe leaf bytes/mode/inode/listing must remain unchanged. These cases passed
+  once in the focused run. A deliberate leaf-only parent-policy control then compiled and
+  failed exactly the four unsafe-parent cases, with two missing-expected-error issues each;
+  other Root methods passed. After exact source restoration, all 9 Root declarations /
+  13 expanded cases passed. This demonstrates shared-validator policy causality, not
+  production wiring or sandbox eligibility. The unsandboxed production negative still
+  precedes any personal-home open. Package tests
+  exercise the shared validator directly, not production sandbox mint/revalidation wiring;
+  that wiring requires source review and real hosted composition evidence.
 - `AudioSnapshotStorageTests`: actual two-set capture, release every set/storage strong
   reference so the namespace closes while artifacts remain, then ONE inline
   `/usr/bin/python3 -c` Foundation Process helper per normal-exit/SIGKILL case. The helper

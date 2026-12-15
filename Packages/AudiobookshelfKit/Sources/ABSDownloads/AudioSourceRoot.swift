@@ -9,19 +9,22 @@ public final class AudioSourceRoot: Sendable {
     let url: URL
     private let fd: Int32
     private let origin: AudioSourceRoot?
+    /// Origin borrows its Support FD from this retained owner; a test child owns its own FD.
+    private let ancestry: AudioSourceRootAncestry?
     private let testMarker: (device: dev_t, inode: ino_t)?
 
     private init(
         url: URL, fd: Int32, origin: AudioSourceRoot? = nil,
-        testMarker: (device: dev_t, inode: ino_t)? = nil
+        ancestry: AudioSourceRootAncestry? = nil, testMarker: (device: dev_t, inode: ino_t)? = nil
     ) {
         self.url = url
         self.fd = fd
         self.origin = origin
+        self.ancestry = ancestry
         self.testMarker = testMarker
     }
 
-    deinit { close(fd) }
+    deinit { if ancestry == nil { close(fd) } }
 
     /// No path resolution, directory creation, chmod, ACL repair or download relocation.
     /// Unsupported origins leave the caller's ordinary download stack usable.
@@ -52,11 +55,8 @@ public final class AudioSourceRoot: Sendable {
             let privateSupport = home.appending(path: "Library/Application Support", directoryHint: .isDirectory)
             guard equalPath(expected, privateSupport), !expected.pathComponents.contains("Group Containers")
             else { throw AudioSnapshotError.unsafeNamespace }
-            let fd = try AudioSnapshotNamespace.openDirectory(expected)
-            do {
-                try checkLocal(fd)
-                return AudioSourceRoot(url: expected, fd: fd)
-            } catch { close(fd); throw error }
+            let ancestry = try AudioSourceRootAncestry(dataDirectory: home)
+            return AudioSourceRoot(url: expected, fd: ancestry.supportFD, ancestry: ancestry)
         #else
             throw AudioSnapshotError.unsupportedPlatform
         #endif
@@ -99,6 +99,7 @@ public final class AudioSourceRoot: Sendable {
     }
 
     private func validateIdentity() throws {
+        try ancestry?.validate()
         let named = try AudioSnapshotNamespace.openDirectory(url)
         defer { close(named) }
         let actual = try AudioSnapshotNamespace.checkDirectory(named, privateAccess: origin != nil)
@@ -194,5 +195,71 @@ public final class AudioSourceRoot: Sendable {
             actual.st_dev == testMarker.device, actual.st_ino == testMarker.inode
         else { throw AudioSnapshotError.unsafeNamespace }
         try FileManager.default.removeItem(at: url)
+    }
+}
+
+/// Structural private Data/Library/Support descriptor owner, NOT production origin authority.
+/// Production invokes this only after the sandbox/exact-OS-path checks. Tests may use their
+/// own mirrored directories, but cannot turn this object into an AudioSourceRoot capability.
+final class AudioSourceRootAncestry: Sendable {
+    private let dataDirectory: URL
+    private let dataFD: Int32
+    private let libraryFD: Int32
+    fileprivate let supportFD: Int32
+
+    init(dataDirectory: URL) throws {
+        let dataFD = try AudioSnapshotNamespace.openDirectory(dataDirectory, searchOnly: true)
+        var transferred = false
+        defer { if !transferred { close(dataFD) } }
+        try AudioSourceRoot.checkLocal(dataFD)
+        let libraryFD = try Self.openChild("Library", parentFD: dataFD, searchOnly: true)
+        defer { if !transferred { close(libraryFD) } }
+        let supportFD = try Self.openChild("Application Support", parentFD: libraryFD, searchOnly: false)
+        defer { if !transferred { close(supportFD) } }
+        let data = try AudioSnapshotNamespace.checkDirectory(dataFD)
+        let library = try AudioSnapshotNamespace.checkDirectory(libraryFD)
+        let support = try AudioSnapshotNamespace.checkDirectory(supportFD)
+        guard data.st_dev == library.st_dev, data.st_dev == support.st_dev else {
+            throw AudioSnapshotError.unsafeNamespace
+        }
+        self.dataDirectory = dataDirectory
+        self.dataFD = dataFD
+        self.libraryFD = libraryFD
+        self.supportFD = supportFD
+        transferred = true
+    }
+
+    // All three FDs close outside namespace/provider/account mutexes, including temporary
+    // chains opened during validate. Constructor failure closes each acquired FD once.
+    deinit {
+        close(supportFD)
+        close(libraryFD)
+        close(dataFD)
+    }
+
+    func validate() throws {
+        // Reopen the named chain, not just the retained descriptors. A safe unchanged Support
+        // inode cannot hide a replaced Data/Library parent. No directory contents are read.
+        let named = try AudioSourceRootAncestry(dataDirectory: dataDirectory)
+        for (pinnedFD, namedFD) in [(dataFD, named.dataFD), (libraryFD, named.libraryFD), (supportFD, named.supportFD)]
+        {
+            let pinned = try AudioSnapshotNamespace.checkDirectory(pinnedFD)
+            let current = try AudioSnapshotNamespace.checkDirectory(namedFD)
+            try AudioSourceRoot.checkLocal(pinnedFD)
+            guard pinned.st_dev == current.st_dev, pinned.st_ino == current.st_ino else {
+                throw AudioSnapshotError.unsafeNamespace
+            }
+        }
+    }
+
+    private static func openChild(_ name: String, parentFD: Int32, searchOnly: Bool) throws -> Int32 {
+        let access = searchOnly ? O_SEARCH : O_RDONLY
+        let fd = openat(parentFD, name, access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw AudioSnapshotError.system("open private sandbox directory", errno) }
+        do {
+            _ = try AudioSnapshotNamespace.checkDirectory(fd)
+            try AudioSourceRoot.checkLocal(fd)
+            return fd
+        } catch { close(fd); throw error }
     }
 }
