@@ -8,6 +8,132 @@ player and deletion fence). Ordinary playback, downloads,
 reader behavior and completed transcripts are unchanged. This is not full #895,
 #826/#831, Speech, alignment, or a user-visible synchronized-playback feature.
 
+## #905 root/process prerequisite — package evidence, admission OFF
+
+This prerequisite splits root/ownership qualification out of connected #898. It adds no reader
+UI, pairing, capture action, direct issuer, player dispatch/receipt or derived input. Provider
+admission remains OFF. It does not complete #898 or #895. The pre-ancestry-fix focused
+macOS package run passed 61 declarations / 91 argument-expanded cases across root, storage
+and playback-binding suites. A later focused run of the formatted private-ancestor fix
+passed 65 declarations / 99 expanded cases, including its new ancestry cases and the actual
+normal-exit/SIGKILL owner cases, on generated local temporary fixtures. SwiftPM does not
+compile or execute app/app-test sources. Full normal gates and macOS build-for-testing on
+0739940 predate the ancestry fix; updated full gates/build-for-testing and hosted app-test
+execution remain outstanding for this fix. Actual sandbox-origin eligibility remains
+unqualified. No device or release evidence follows.
+
+`AudioSourceRoot.qualify(locations:)` first rejects a non-origin path. Its private mint then
+requires the current process's macOS sandbox entitlement and OS Application Support equal
+to the sandbox-provided home's `Library/Application Support`. These two URLs share the OS
+home source; their equality is not independent sandbox proof. The home must also have suffix
+`Library/Containers/<Bundle.main.bundleIdentifier>/Data`; other/unknown container shapes
+are unsupported, never repaired. The private sandbox **Data (home), Library and Application
+Support** chain is checked during minting and every revalidation. Data opens with
+`O_SEARCH | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC`, enforcing no symlink anywhere in its
+absolute path without opening ancestor contents. Existing URL locality, absolute path,
+NUL/query/fragment/host and dot-component checks precede that syscall. Library is opened
+relative to Data with search-only/no-follow flags; Support is opened relative to Library
+read-only/no-follow. All three must be effectively owned, without group/other write bits or
+extended ACL entries, local and on one device. These metadata rules are NOT imposed on `/`,
+`/Users` or OS-managed ancestors above private Data. Library/Support may be 0755; only the
+namespace and test child require 0700. Downloads retains its existing same-device/policy checks.
+The origin retains all three descriptors; revalidation reopens the named chain and compares
+each pinned/named device+inode and policy, not just Support. Moving the same safe Support
+inode under a replacement Data/Library does not preserve admission. Search-FD ACL/statfs
+access worked on generated local fixtures on one macOS host; real sandbox-container
+eligibility remains unqualified. Errors fail closed, with no ancestor-content read or
+mode/ACL repair fallback. The public constructor remains sandbox/exact-OS-path-only; the
+internal structural validator alone cannot mint a public origin capability.
+Immediately before namespace mkdir, the actual parent FD must match the qualified root FD,
+and the source FD must match Downloads opened relative to that pinned root. Namespace
+construction independently checks same device, local volume and backup readback before clones.
+These identity checks assume cooperating owners, not adversarial atomic path-swap immunity.
+Capture rechecks the qualified root/name identities, Downloads identity, namespace attributes,
+backup exclusion and named `.owner` inode. No chmod, ACL removal, directory relocation or
+repair of existing user directories is performed. An unknown/unsupported configuration fails
+closed for snapshots, not for ordinary downloads/playback. iOS remains unsupported.
+
+`AppDownloads.qualifyAudioSourceRoot()` is an explicit read-only probe over that actual
+stack's locations; it neither replaces its manager/shared store nor starts/stops its tasks.
+It does not create a namespace or capture audio. Nothing calls it automatically at launch.
+A hosted test alone can use internal `testOrigin`/`makeTestChild`: the child is fresh, marked,
+0700 and derived with `mkdirat`/`openat` from the qualified origin descriptor, never a supplied
+child URL. Production composition cannot call those internal seams. The hosted source uses
+that child, an in-memory DataStack and ephemeral sessions with the actual app factory; no
+personal downloads or persistent app store are opened. A production probe refuses even that
+child while preserving the same ordinary manager/store/gate. Internal child-backed namespace
+construction separately checks backup exclusion and exclusion of a second owner. An
+unqualified host throws/fails the test rather than silently skipping or claiming support.
+Child cleanup is registered immediately after creation, before UserDefaults acquisition. It
+requires the original pinned/named directory identity and original marker inode/mode before
+path-based removal; renamed/unmarked roots are refused and preserved, with a test issue.
+Production validation against personal Downloads is deliberately unexecuted by these tests.
+Children retain their original origin; validation, child creation and marked-child cleanup
+recheck that origin's private ancestry. Unsafe Data/Library therefore also refuse child
+cleanup rather than repairing a parent or blindly deleting an unverified subtree.
+
+Source-named test coverage and remaining execution:
+
+- `AudioSourceRootTests`: the ordinary unsandboxed package process must get exact
+  `unsupportedPlatform` from the origin mint, with no skip. Both the production qualifier and
+  storage constructor must reject a generated temporary root with exact `unsafeNamespace`
+  before entitlement lookup or filesystem creation. Existing symlink/write/ACL cases remain;
+  atomic root symlink opens expect exact `system("open directory", ELOOP)`. These package
+  fixtures never mint a production Application Support capability. New mirrored-chain test
+  sources call the SAME internal ancestry validator used by production: a safe 0700/0755/0755
+  chain, exact EACCES for Data/Library write bits, exact existing unsafeSource for parent ACLs,
+  refusal at mint and after retaining the chain, parent replacement with identical Support
+  inode/bytes/mode, and search-only Data symlink rejection. Only generated fixtures are mutated
+  or restored; safe leaf bytes/mode/inode/listing must remain unchanged. These cases passed
+  once in the focused run. A deliberate leaf-only parent-policy control then compiled and
+  failed exactly the four unsafe-parent cases, with two missing-expected-error issues each;
+  other Root methods passed. After exact source restoration, all 9 Root declarations /
+  13 expanded cases passed. This demonstrates shared-validator policy causality, not
+  production wiring or sandbox eligibility. The unsandboxed production negative still
+  precedes any personal-home open. Package tests
+  exercise the shared validator directly, not production sandbox mint/revalidation wiring;
+  that wiring requires source review and real hosted composition evidence.
+- `AudioSnapshotStorageTests`: actual two-set capture, release every set/storage strong
+  reference so the namespace closes while artifacts remain, then ONE inline
+  `/usr/bin/python3 -c` Foundation Process helper per normal-exit/SIGKILL case. The helper
+  takes nonblocking BSD flock on the exact `.owner`, reports PID/device/inode, and waits on
+  its owned stdin barrier. While held, the actual storage constructor must return busy with
+  listing/inode/files unchanged. After bounded owned-child exit/reap, the actual namespace
+  constructor reclaims those real captured directories and preserves the owner inode. The
+  unknown inert-ID check only shows default denial, not issuer-index or historical-revision
+  proof; actual file absence proves cleanup. An unknown entry must remain untouched and
+  construction must fail. Earlier
+  partial cleanup before finding an unknown entry is not promised to be preserved. Missing
+  Python, failed barriers or cleanup timeouts fail, not skip. No nested SwiftPM/new target.
+  Separate tests recheck named owner replacement, Downloads aliases and unsafe namespace
+  permissions before fresh capture.
+- `AudioSourceRootCompositionTests`: actual sandbox-origin eligibility and isolated native
+  stack/namespace checks above, descriptor-mismatch rejection and marker-checked cleanup
+  refusal. Zero captured directories is fixture evidence, not production-admission proof.
+  This is not an app UI automation test or a substitute for a working hosted lane. Production
+  origin ACL/symlink/local-volume eligibility and container shape remain UNKNOWN.
+
+`fstatfs` is used for `MNT_LOCAL`, not free-space measurement. DiskSpace/E174.1 is already in
+the privacy manifest; whether this additional use needs different required-reason treatment
+remains a privacy review item before shipping. No manifest, permission or entitlement is added.
+
+The process proof is limited to lock exclusion/release on helper exit or SIGKILL plus real
+constructor cleanup. It does not kill the app mid-clone, test whole-app crash recovery,
+power loss/durability, sandbox deployment, FileVault/device protection, backup-system behavior,
+privacy erasure or immediate block reclamation. Direct-issuer index denial, global derived
+input lifetime, connected reader/coordinator and original-intent tests remain required in
+#898; no unused index/token model is introduced here. Parent must review/admit execution and
+record actual eligibility facts before any supported configuration/UI enablement claim.
+
+The focused run used generated temporary roots and an inline owned Python BSD-flock helper,
+not the production Application Support constructor. Unsandboxed rejection, exact ELOOP,
+permissions/ACL refusal, pinned owner/source rechecks and real captured-directory reclaim
+passed, along with all existing playback-binding positives. Actual canonical build-lock
+ownership used documented numeric-FD lockf mode after a separate generated-lock smoke;
+no failed controller/smoke result was treated as a source test pass. Complete source pins,
+raw logs and cleanup receipts are retained. These are source/process-fixture facts, not
+sandboxed app-host, corrupt-store, whole-app crash, acoustic or forensic-erasure proof.
+
 ## Producer contract
 
 `AudioSnapshotStorage.capture(using:key:serverAddress:serverUserID:)` returns a
@@ -53,8 +179,9 @@ slot, then promote the candidate. A retained revoked old owner deliberately retu
   Unknown/insufficient capacity refuses capture. The existing manager
   200 MB headroom is reused; capacity is advisory/purgeable, not a reservation or
   a promise that COW storage is free. Later source writes can retain blocks.
-- Package construction requires app-private Application Support, never App Group
-  audio. Generated tests have an internal temporary-root constructor. Roots and
+- Package production construction requires an exact descriptor-qualified private sandbox
+  Application Support origin (`AudioSourceRoot`), never a resolved prefix or App Group audio.
+  Generated package tests have an internal temporary-root constructor. Roots and
   source paths are descriptor-opened without symlink components; source and
   destination must be on the same volume. The supplied root must already be
   trusted and canonical: B/C must prepare that origin BEFORE ownership/admission.

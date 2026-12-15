@@ -53,6 +53,7 @@ import Testing
             else {
                 throw AudioSnapshotError.unsafeNamespace
             }
+            try Data("generated-snapshot-test".utf8).write(to: canonical.appending(path: ".audio-source-test-root"))
             let fixture = try await ManagerFixture(root: canonical)
             transferred = true
             return fixture
@@ -662,7 +663,7 @@ import Testing
             let alias = fixture.root.appending(path: "generated-root-alias")
             try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.root)
             defer { try? FileManager.default.removeItem(at: alias) }
-            #expect(throws: AudioSnapshotError.system("open directory component", ENOTDIR)) {
+            #expect(throws: AudioSnapshotError.system("open directory", ELOOP)) {
                 try AudioSnapshotStorage(locations: DownloadLocations(root: alias), capacity: Capacity())
             }
         }
@@ -679,6 +680,182 @@ import Testing
                     serverAddress: "https://abs.example.com", serverUserID: "usr_1")
             }
             #expect(try snapshotDirectories(source).isEmpty)
+        }
+
+        @Test func captureRevalidatesOwnerInodeWithoutReplacingOrUnlinkingEitherName() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let active = try await capture(storage, fixture)
+            try await storage.promoteCandidate(active)
+            let root = fixture.root.appending(path: "AudioSourceSets")
+            let owner = root.appending(path: ".owner")
+            let preserved = root.appending(path: ".owner-preserved-by-test")
+            let before = try ownerIdentity(owner)
+            try FileManager.default.moveItem(at: owner, to: preserved)
+            let fd = open(owner.path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, mode_t(0o600))
+            try #require(fd >= 0)
+            close(fd)
+            await #expect(throws: AudioSnapshotError.unsafeNamespace) { try await capture(storage, fixture) }
+            #expect(try ownerIdentity(preserved) == before)
+            #expect(try ownerIdentity(owner) != before)
+            #expect(active.entries.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) })
+        }
+
+        @Test func captureRevalidatesDownloadsAndNamespaceWithoutRepairingThem() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let moved = fixture.root.appending(path: "preserved-generated-downloads")
+            try FileManager.default.moveItem(at: fixture.locations.downloadsRoot, to: moved)
+            try FileManager.default.createSymbolicLink(at: fixture.locations.downloadsRoot, withDestinationURL: moved)
+            await #expect(throws: (any Error).self) { try await capture(storage, fixture) }
+            #expect(try snapshotDirectories(fixture).isEmpty)
+            // Restore only this generated fixture so the second refusal reaches namespace checks.
+            try FileManager.default.removeItem(at: fixture.locations.downloadsRoot)
+            try FileManager.default.moveItem(at: moved, to: fixture.locations.downloadsRoot)
+            let root = fixture.root.appending(path: "AudioSourceSets")
+            #expect(chmod(root.path, 0o770) == 0)
+            await #expect(throws: (any Error).self) { try await capture(storage, fixture) }
+            var unchanged = stat()
+            #expect(lstat(root.path, &unchanged) == 0)
+            #expect(unchanged.st_mode & 0o777 == 0o770)
+        }
+
+        /// Only lock exclusion/release and actual constructor cleanup, not app-mid-clone crash proof.
+        @Test(arguments: [false, true])
+        func independentOwnerExcludesCleanupThenExitOrKillReleasesExactInode(killHelper: Bool) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            var storage: AudioSnapshotStorage? = try self.storage(fixture)
+            var active: OwnedAudioSnapshotSet? = try await capture(#require(storage), fixture)
+            try await storage?.promoteCandidate(#require(active))
+            var candidate: OwnedAudioSnapshotSet? = try await capture(#require(storage), fixture)
+            let oldIDs = [try #require(active).id, try #require(candidate).id]
+            let oldFiles = try #require(active).entries.map(\.url) + #require(candidate).entries.map(\.url)
+            let root = fixture.root.appending(path: "AudioSourceSets")
+            let owner = root.appending(path: ".owner")
+            let before = try ownerIdentity(owner)
+            let listing = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+            #expect(listing.count == 3)
+            weak var releasedStorage = storage
+            weak var releasedActive = active
+            weak var releasedCandidate = candidate
+            active = nil
+            candidate = nil
+            storage = nil
+            try #require(releasedStorage == nil && releasedActive == nil && releasedCandidate == nil)
+            #expect(oldFiles.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+
+            let helper = Process()
+            let input = Pipe()
+            let output = Pipe()
+            helper.executableURL = URL(filePath: "/usr/bin/python3")
+            helper.arguments = [
+                "-c",
+                """
+                import fcntl, os, sys
+                fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                st = os.fstat(fd)
+                print(os.getpid(), st.st_dev, st.st_ino, flush=True)
+                if os.read(0, 1) != b'x':
+                    raise RuntimeError('missing owned exit barrier')
+                os.close(fd)
+                """,
+                owner.path,
+            ]
+            helper.standardInput = input
+            helper.standardOutput = output
+            helper.standardError = output
+            // Missing Python/run errors are test failures, never skipped qualification.
+            try helper.run()
+            let pid = helper.processIdentifier
+            defer {
+                if helper.isRunning { _ = Darwin.kill(pid, SIGKILL) }
+                do { try helperExit(helper) } catch { Issue.record(error) }
+                try? input.fileHandleForWriting.close()
+                try? input.fileHandleForReading.close()
+                try? output.fileHandleForReading.close()
+                try? output.fileHandleForWriting.close()
+            }
+            do {
+                let barrier = try await helperBarrier(helper, output.fileHandleForReading.fileDescriptor)
+                let fields = barrier.split(separator: " ")
+                try #require(fields.count == 3)
+                try #require(Int32(fields[0]) == pid)
+                try #require(UInt64(fields[1]) == before.device && UInt64(fields[2]) == before.inode)
+                #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == listing)
+                #expect(try ownerIdentity(owner) == before)
+                #expect(oldFiles.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+                if killHelper {
+                    try #require(Darwin.kill(pid, SIGKILL) == 0)
+                } else {
+                    try input.fileHandleForWriting.write(contentsOf: Data([UInt8(ascii: "x")]))
+                }
+                try helperExit(helper)
+                #expect(helper.terminationReason == (killHelper ? .uncaughtSignal : .exit))
+                #expect(helper.terminationStatus == (killHelper ? SIGKILL : 0))
+            } catch {
+                if helper.isRunning { _ = Darwin.kill(pid, SIGKILL) }
+                try helperExit(helper)
+                throw error
+            }
+            var fresh: AudioSnapshotNamespace? = try AudioSnapshotNamespace(locations: fixture.locations)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [".owner"])
+            #expect(try ownerIdentity(owner) == before)
+            #expect(oldFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            // Unknown inert IDs are denied; only the file checks above prove artifact cleanup.
+            for id in oldIDs { #expect(try #require(fresh).isRevoked(id)) }
+            fresh = nil
+            let unknown = root.appending(path: "unknown-generated-entry")
+            try Data("preserve".utf8).write(to: unknown)
+            #expect(throws: (any Error).self) { try self.storage(fixture) }
+            #expect(try Data(contentsOf: unknown) == Data("preserve".utf8))
+            #expect(try ownerIdentity(owner) == before)
+        }
+
+        private struct OwnerIdentity: Equatable {
+            let device: UInt64
+            let inode: UInt64
+        }
+
+        private func ownerIdentity(_ url: URL) throws -> OwnerIdentity {
+            var info = stat()
+            try #require(lstat(url.path, &info) == 0)
+            try #require(info.st_mode & S_IFMT == S_IFREG)
+            return OwnerIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
+        }
+
+        private func helperBarrier(_ helper: Process, _ fd: Int32) async throws -> String {
+            let flags = fcntl(fd, F_GETFL)
+            try #require(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(5))
+            var bytes = [UInt8]()
+            while clock.now < deadline {
+                var buffer = [UInt8](repeating: 0, count: 256)
+                let count = read(fd, &buffer, buffer.count)
+                if count > 0 {
+                    bytes.append(contentsOf: buffer.prefix(count))
+                    try #require(bytes.count <= 1024)
+                    if bytes.last == 10 { return String(decoding: bytes.dropLast(), as: UTF8.self) }
+                } else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
+                    throw AudioSnapshotError.system("helper barrier", errno)
+                }
+                try #require(helper.isRunning)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            throw AudioSnapshotError.system("helper barrier timeout", ETIMEDOUT)
+        }
+
+        /// Bounded owned-child reap even when the surrounding test task has been cancelled.
+        private func helperExit(_ helper: Process) throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(5))
+            while helper.isRunning && clock.now < deadline { usleep(10_000) }
+            try #require(!helper.isRunning)
         }
 
         private func snapshotDirectories(_ fixture: ManagerFixture) throws -> [String] {

@@ -53,12 +53,14 @@ package actor AudioSnapshotStorage {
     /// Only app-private Application Support is accepted by the package-facing constructor.
     /// iOS remains unsupported until creation-time protection has device validation.
     package init(locations: DownloadLocations) throws {
-        let parent = locations.downloadsRoot.deletingLastPathComponent()
-        let support = URL.applicationSupportDirectory.resolvingSymlinksInPath().path(percentEncoded: false) + "/"
-        guard (parent.resolvingSymlinksInPath().path(percentEncoded: false) + "/").hasPrefix(support) else {
-            throw AudioSnapshotError.unsafeNamespace
-        }
-        namespace = try AudioSnapshotNamespace(locations: locations)
+        let root = try AudioSourceRoot.qualify(locations: locations)
+        namespace = try AudioSnapshotNamespace(locations: locations, qualifiedRoot: root)
+        capacity = VolumeStorageCapacity(locations: locations)
+    }
+
+    /// Internal hosted-test seam accepts only a descriptor-minted origin/child capability.
+    init(locations: DownloadLocations, qualifiedRoot: AudioSourceRoot) throws {
+        namespace = try AudioSnapshotNamespace(locations: locations, qualifiedRoot: qualifiedRoot)
         capacity = VolumeStorageCapacity(locations: locations)
     }
 
@@ -176,15 +178,22 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     private let rootFD: Int32
     private let sourceFD: Int32
     private let lockFD: Int32
+    private let qualifiedRoot: AudioSourceRoot?
+    private let locations: DownloadLocations
     let device: dev_t
     let hooks: Hooks
 
-    init(locations: DownloadLocations, hooks: Hooks = .init()) throws {
+    init(
+        locations: DownloadLocations, hooks: Hooks = .init(), qualifiedRoot: AudioSourceRoot? = nil
+    ) throws {
         #if !os(macOS)
             // No post-clone protection repair may be passed off as protected creation.
             throw AudioSnapshotError.unsupportedPlatform
         #else
             self.hooks = hooks
+            self.qualifiedRoot = qualifiedRoot
+            self.locations = locations
+            try qualifiedRoot?.validate(locations: locations)
             let root = locations.downloadsRoot.deletingLastPathComponent().appending(path: "AudioSourceSets")
             self.root = root
             guard !root.pathComponents.contains("Group Containers") else { throw AudioSnapshotError.unsafeNamespace }
@@ -193,6 +202,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             defer { if sourceOwned { close(source) } }
             let parent = try Self.openDirectory(root.deletingLastPathComponent())
             defer { close(parent) }
+            try qualifiedRoot?.validateNamespaceDescriptors(parentFD: parent, sourceFD: source)
             if mkdirat(parent, "AudioSourceSets", 0o700) != 0, errno != EEXIST {
                 throw AudioSnapshotError.system("mkdir namespace", errno)
             }
@@ -201,6 +211,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             var rootOwned = true
             defer { if rootOwned { close(fd) } }
             let info = try Self.checkDirectory(fd, privateAccess: true)
+            try AudioSourceRoot.checkLocal(fd)
+            try AudioSourceRoot.checkLocal(source)
             var sourceInfo = stat()
             guard fstat(source, &sourceInfo) == 0, sourceInfo.st_dev == info.st_dev else {
                 throw AudioSnapshotError.system("snapshot volume identity", EXDEV)
@@ -213,6 +225,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             guard lockInfo.st_mode & 0o777 == 0o600, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
                 throw AudioSnapshotError.busy
             }
+            try Self.verifyOwnerLock(rootFD: fd, lockFD: lock)
             // Lock file is never unlinked/replaced, including while reclaiming abandoned sets.
             try Self.verifyBackupExclusion(root: root, fd: fd, establishing: true)
             // All processes using this namespace must hold the SAME exclusive owner lock.
@@ -239,6 +252,11 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     func reserve(key: MediaKey) throws -> Directory {
+        try qualifiedRoot?.validate(locations: locations)
+        try verifySourceRoot(locations.downloadsRoot)
+        try Self.verifyOwnerLock(rootFD: rootFD, lockFD: lockFD)
+        try AudioSourceRoot.checkLocal(rootFD)
+        try Self.verifyBackupExclusion(root: root, fd: rootFD, establishing: false)
         try reap()
         let token = UUID()
         let id = UUID()
@@ -379,6 +397,15 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         }
     }
 
+    private static func verifyOwnerLock(rootFD: Int32, lockFD: Int32) throws {
+        let pinned = try checkFile(lockFD)
+        var named = stat()
+        guard fstatat(rootFD, ".owner", &named, AT_SYMLINK_NOFOLLOW) == 0,
+            named.st_dev == pinned.st_dev, named.st_ino == pinned.st_ino,
+            named.st_mode & 0o777 == 0o600
+        else { throw AudioSnapshotError.unsafeNamespace }
+    }
+
     private static func reclaimAbandoned(root: URL, rootFD: Int32, hooks: Hooks) throws {
         let scan = openat(rootFD, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard scan >= 0 else { throw AudioSnapshotError.system("open cleanup listing", errno) }
@@ -447,6 +474,11 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     func verifyDestination(_ directory: Directory) throws {
+        // Capture may have suspended for capacity/item exclusion since reserve. Recheck before
+        // the first clone and publication; no root/gate mutex is acquired by these FD checks.
+        try qualifiedRoot?.validate(locations: locations)
+        try verifySourceRoot(locations.downloadsRoot)
+        try Self.verifyOwnerLock(rootFD: rootFD, lockFD: lockFD)
         let expected = try Self.checkDirectory(directory.fd, privateAccess: true)
         var named = stat()
         guard fstatat(rootFD, directory.id.uuidString, &named, AT_SYMLINK_NOFOLLOW) == 0,
@@ -511,29 +543,28 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         return fd
     }
 
-    private static func openDirectory(_ url: URL) throws -> Int32 {
+    static func openDirectory(_ url: URL, searchOnly: Bool = false) throws -> Int32 {
         guard url.isFileURL, url.query == nil, url.fragment == nil, url.host == nil || url.host == "",
             !url.path.utf8.contains(0), url.path.hasPrefix("/")
         else { throw AudioSnapshotError.system("directory URL policy", EINVAL) }
-        var fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard fd >= 0 else { throw AudioSnapshotError.system("open root", errno) }
+        guard
+            url.path.utf8.split(separator: UInt8(ascii: "/")).allSatisfy({
+                !$0.elementsEqual([46]) && !$0.elementsEqual([46, 46])
+            })
+        else { throw AudioSnapshotError.unsafeNamespace }
+        // One kernel traversal rejects symlinks anywhere, without opening ancestor contents.
+        // Both flags are public in supported macOS/iOS SDKs. Search-only ancestors
+        // permit relative descent and metadata checks without reading their contents.
+        let access = searchOnly ? O_SEARCH : O_RDONLY
+        let fd = open(url.path, access | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else { throw AudioSnapshotError.system("open directory", errno) }
         do {
-            for part in url.path.utf8.split(separator: UInt8(ascii: "/")) {
-                guard !part.elementsEqual([46]), !part.elementsEqual([46, 46]) else {
-                    throw AudioSnapshotError.unsafeNamespace
-                }
-                let next = openat(
-                    fd, String(decoding: part, as: UTF8.self), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                guard next >= 0 else { throw AudioSnapshotError.system("open directory component", errno) }
-                close(fd)
-                fd = next
-            }
             _ = try checkDirectory(fd)
             return fd
         } catch { close(fd); throw error }
     }
 
-    @discardableResult private static func checkDirectory(_ fd: Int32, privateAccess: Bool = false) throws -> stat {
+    @discardableResult static func checkDirectory(_ fd: Int32, privateAccess: Bool = false) throws -> stat {
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw AudioSnapshotError.system("fstat directory", errno) }
         guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
