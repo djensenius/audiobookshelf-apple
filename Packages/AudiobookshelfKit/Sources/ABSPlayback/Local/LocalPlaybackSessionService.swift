@@ -190,6 +190,14 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
     }
 
     public func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+        allowStreamingFallback: Bool
+    ) async throws -> PlaybackSession {
+        try await startSession(
+            itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet)
+    }
+
+    public func startSession(
         itemID: String, episodeID: String?, forceTranscode _: Bool, audioSet intent: LocalAudioSetIntent
     ) async throws -> PlaybackSession {
         let key = MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID)

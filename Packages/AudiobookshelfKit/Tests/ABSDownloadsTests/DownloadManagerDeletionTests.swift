@@ -10,12 +10,24 @@ import Testing
 /// engine: their files and folders go, progress is detached, and files or a cover that a
 /// pending download uses stay.
 @Suite(.timeLimit(.minutes(1))) struct DownloadManagerDeletionTests {
-    @Test func deletingABookRemovesItsFolder() async throws {
-        let fixture = try await ManagerFixture()
+    @MainActor @Test func deletingABookRemovesItsFolder() async throws {
+        #if os(macOS)
+            let fixture = try await DownloadedAudioPlaybackFixture.makeManagerFixture()
+        #else
+            let fixture = try await ManagerFixture()
+        #endif
         let linker = FakeProgressLinker()
         let manager = fixture.makeManager(progressLinking: linker)
-        let local = try await fixture.storeDownloaded(LibraryItemFixtures.book())
-        for path in Self.paths(of: local) { try write(path, fixture) }
+        #if os(macOS)
+            let playback = try DownloadedAudioPlaybackFixture(fixture: fixture, manager: manager)
+            let local = try await playback.download(LibraryItemFixtures.book())
+            let audioPaths = Set(local.files.filter { $0.kind == .audio }.map(\.relativePath))
+            for path in Self.paths(of: local) where !audioPaths.contains(path) { try write(path, fixture) }
+            try await playback.loadLocalAndStop(local)
+        #else
+            let local = try await fixture.storeDownloaded(LibraryItemFixtures.book())
+            for path in Self.paths(of: local) { try write(path, fixture) }
+        #endif
         try write("\(local.relativeDirectory)/stray.tmp", fixture)
 
         #expect(try await manager.deleteLocalItem(id: local.id))
@@ -28,14 +40,27 @@ import Testing
         #expect(try await manager.deleteLocalItem(id: local.id) == false)
     }
 
-    @Test func deletingAnEpisodeKeepsTheCoverAndTheOtherEpisodes() async throws {
-        let fixture = try await ManagerFixture()
+    @MainActor @Test func deletingAnEpisodeKeepsTheCoverAndTheOtherEpisodes() async throws {
+        #if os(macOS)
+            let fixture = try await DownloadedAudioPlaybackFixture.makeManagerFixture()
+        #else
+            let fixture = try await ManagerFixture()
+        #endif
         let linker = FakeProgressLinker()
         let manager = fixture.makeManager(progressLinking: linker)
         let item = LibraryItemFixtures.podcast()
-        try await fixture.storeDownloaded(item, episodeID: "ep_1")
-        let local = try await fixture.storeDownloaded(item, episodeID: "ep_2")
-        for path in Self.paths(of: local) { try write(path, fixture) }
+        #if os(macOS)
+            let playback = try DownloadedAudioPlaybackFixture(fixture: fixture, manager: manager)
+            try await playback.download(item, episodeID: "ep_1")
+            let local = try await playback.download(item, episodeID: "ep_2")
+            let audioPaths = Set(local.files.filter { $0.kind == .audio }.map(\.relativePath))
+            for path in Self.paths(of: local) where !audioPaths.contains(path) { try write(path, fixture) }
+            try await playback.loadLocalAndStop(local, episodeID: "ep_1")
+        #else
+            try await fixture.storeDownloaded(item, episodeID: "ep_1")
+            let local = try await fixture.storeDownloaded(item, episodeID: "ep_2")
+            for path in Self.paths(of: local) { try write(path, fixture) }
+        #endif
         let first = try #require(local.files.first { $0.episodeId == "ep_1" }).relativePath
         let second = try #require(local.files.first { $0.episodeId == "ep_2" }).relativePath
         let cover = try #require(local.coverRelativePath)

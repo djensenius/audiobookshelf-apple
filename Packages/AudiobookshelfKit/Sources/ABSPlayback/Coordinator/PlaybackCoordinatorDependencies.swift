@@ -15,6 +15,11 @@ public protocol PlaybackSessionService: Sendable {
     /// for downloaded media (#897). A service without downloads ignores it, as the default does.
     func startSession(itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent)
         async throws -> PlaybackSession
+    /// A selected local route must not become a stream if its download disappears during a wait.
+    func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+        allowStreamingFallback: Bool
+    ) async throws -> PlaybackSession
     /// The user's server progress for the media, or `nil` when there is none. The coordinator uses
     /// its `currentTime`, `lastUpdate` and `isFinished` together, since the session's own position
     /// comes from a separate request and can differ (its `updatedAt` is just its creation time).
@@ -42,6 +47,18 @@ public protocol PlaybackSessionService: Sendable {
 }
 
 extension PlaybackSessionService {
+    public func startSession(
+        itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+        allowStreamingFallback: Bool
+    ) async throws -> PlaybackSession {
+        guard allowStreamingFallback else {
+            throw LocalPlaybackError.downloadFilesMissing(
+                MediaKey(serverConnectionID: serverConnectionID, libraryItemId: itemID, episodeId: episodeID))
+        }
+        return try await startSession(
+            itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode, audioSet: audioSet)
+    }
+
     public func startSession(
         itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent
     ) async throws -> PlaybackSession {

@@ -117,8 +117,9 @@ extension DownloadManager {
     /// removed, and so is any other playback. ``removablePaths(of:among:excludingRecord:)`` derives them.
     func closeLocalAudio(_ key: MediaKey, paths: Set<String>? = nil) async -> LocalAudioSourceGate.Closure {
         let closure = sourceGate.beginClosing(key, paths: paths)
-        if paths == nil { audioSets.closeAdmissions(covering: key) }
-        await sourceGate.stopPlayback(for: closure)
+        let revoked = paths == nil ? audioSets.closeAdmissions(for: closure) : nil
+        let stopped = await sourceGate.stopPlayback(for: closure)
+        revoked?.authorizeUnlink(after: stopped)
         if paths == nil, let error = await audioSets.unlinkRevoked() {
             logError("Couldn't remove a revoked audio set", error)
         }
