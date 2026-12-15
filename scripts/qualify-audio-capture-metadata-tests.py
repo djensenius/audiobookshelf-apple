@@ -104,6 +104,95 @@ class CaptureDriverTests(unittest.TestCase):
         for number, handler in previous.items():
             self.assertEqual(signal.getsignal(number), handler)
 
+    def test_sigterm_during_complete_write_records_stop_not_success(self):
+        self.assert_finalization_interrupted("complete-write", signal.SIGTERM)
+
+    def test_sigint_at_completion_print_records_stop_not_success(self):
+        self.assert_finalization_interrupted("completion-print", signal.SIGINT)
+
+    def assert_finalization_interrupted(self, boundary, number):
+        """Real main/read_receipt; synthetic JSON values, never Swift/store measurements."""
+        original_dump = DRIVER.json.dump
+        previous = {value: signal.getsignal(value) for value in (signal.SIGTERM, signal.SIGINT)}
+        invocations = []
+        messages = []
+        injected = []
+
+        def interrupt():
+            handler = signal.getsignal(number)
+            self.assertIsInstance(handler.__self__, DRIVER.InterruptController)
+            handler(number, None)  # Deliver to the actual installed non-throwing latch.
+            injected.append(number)
+
+        def dump(value, output, **kwargs):
+            original_dump(value, output, **kwargs)
+            if boundary == "complete-write" and Path(output.name).name == "complete.json":
+                interrupt()  # File is still open inside the real write_json's context.
+
+        def print_message(*args, **_kwargs):
+            message = " ".join(str(value) for value in args)
+            messages.append(message)
+            if boundary == "completion-print" and message.startswith("21/21 fresh invocations completed;"):
+                interrupt()
+
+        def invoke(_command, environment, log_path, _seconds, _interrupts):
+            phase = environment["ABS_AUDIO_CAPTURE_PHASE"]
+            size = int(environment["ABS_AUDIO_CAPTURE_BYTES"])
+            tracks = int(environment["ABS_AUDIO_CAPTURE_TRACKS"])
+            invocations.append(phase)
+            outcome = "seeded" if phase == "seed" else "read"
+            calls = 0
+            if phase == "capture":
+                outcome = "limitExceeded" if size > 1_048_576 or tracks > 128 else "accepted"
+                calls = int(outcome == "accepted")
+            receipt = {
+                "phase": phase, "buildConfiguration": "debug", "pid": 100_000 + len(invocations),
+                "requestedEncodedJSONBytes": size, "generatorEncodedJSONBytes": size, "tracks": tracks,
+                "chapters": int(environment["ABS_AUDIO_CAPTURE_CHAPTERS"]),
+                "storeID": environment["ABS_AUDIO_CAPTURE_STORE_ID"],
+                "sourcePin": environment["ABS_AUDIO_CAPTURE_SOURCE_PIN"],
+                "outcome": outcome, "performCalls": calls,
+            }
+            if phase != "seed":
+                receipt.update(elapsedSeconds=0.001, baselinePeakRSSBytes=1,
+                               finalPeakRSSBytes=2, peakRSSIncreaseBytes=1)
+            log_path.write_text("SYNTHETIC unit fake; no Swift process/store or resource measurement.\n")
+            directory = log_path.parent / f"bytes-{size}-tracks-{tracks}-chapters-{receipt['chapters']}"
+            DRIVER.write_json(directory / f"{phase}.json", receipt)
+            return 900_000  # Synthetic SwiftPM parent identity, not a launched PID.
+
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary).resolve()
+            environment = {"DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer",
+                           "ABS_AUDIO_CAPTURE_QUEUE_ADMITTED": "1"}
+            with mock.patch.multiple(DRIVER, REPOSITORY=repository,
+                                     PACKAGE=repository / "Packages/AudiobookshelfKit",
+                                     SCRATCH=repository / ".build/swiftpm"), \
+                    mock.patch.object(DRIVER.sys, "platform", "darwin"), \
+                    mock.patch.object(DRIVER.sys, "argv", [str(SCRIPT), "--execute", "--source-pin", "SYNTHETIC-UNIT"]), \
+                    mock.patch.dict(os.environ, environment, clear=True), \
+                    mock.patch.object(DRIVER, "invoke", side_effect=invoke), \
+                    mock.patch.object(DRIVER.json, "dump", side_effect=dump), \
+                    mock.patch("builtins.print", side_effect=print_message):
+                with self.assertRaises(DRIVER.ExperimentInterrupted):
+                    DRIVER.main()  # An unhandled exception at the CLI entry point is nonzero, not success.
+            roots = list((repository / ".build/audio-capture-metadata").glob("run-*"))
+            self.assertEqual(len(roots), 1)
+            complete = json.loads((roots[0] / "complete.json").read_text())
+            stopped = json.loads((roots[0] / "stopped.json").read_text())
+            self.assertEqual(len(invocations), 21)
+            self.assertEqual(invocations, ["seed", "ordinary", "capture"] * 7)
+            self.assertEqual(injected, [number])
+            self.assertEqual(complete["status"], "observed-not-qualified")
+            self.assertEqual(len(complete["receipts"]), 21)
+            self.assertEqual(stopped["completedInvocations"], 21)
+            self.assertIn(f"signal {number}", stopped["error"])
+            completed_text = any(value.startswith("21/21 fresh invocations completed;") for value in messages)
+            self.assertEqual(completed_text, boundary == "completion-print")
+            self.assertTrue(any(value.startswith("STOP:") for value in messages))
+        for value, handler in previous.items():
+            self.assertEqual(signal.getsignal(value), handler)
+
     def test_sigterm_stops_owned_cli_group_before_controller_exits(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

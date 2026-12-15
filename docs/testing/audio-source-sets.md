@@ -181,7 +181,14 @@ One authorized debug-build experiment completed all 21 fresh-process invocations
 The three focused suites passed: 61 reported tests, including all track-count and
 existing storage-error cases. Executed source frontier: B commit `6282482a` plus
 seven-file WIP manifest `feea46c2a27d8b2ce5f585b8fae59e8a28038643e72cfa2b8c3aa21e77bee404`.
-This documentation records the results afterward; executable/test sources are unchanged.
+The one-time experiment predates the driver's finalization-only interruption fix
+and its two Python regressions. The measured driver SHA-256 was
+`2775538eb304248447dbac462c2b401fb07b5c5069eb3913fe7463c9ba40fe77`;
+the measured Python unit source was
+`349f4054374f3b5142893719c6e68514cb0765aebefaef6b534e859302804966`.
+The Swift sampler, generator and guards are unchanged. The manifest above remains
+the exact historical source identity, NOT evidence of a current-driver rerun.
+The original dataset and the elapsed/peak table below are unchanged.
 
 Each cell pair is **ordinary / capture**. JSON size is the generator's encoding,
 not SwiftData's private representation. Peak RSS is process-lifetime high water,
@@ -349,13 +356,23 @@ scope exits. Parent must keep its lock held until driver cleanup/exit finishes;
 the script never acquires the lock or kills the parent's process group. Uncatchable
 SIGKILL/external forced termination is not covered by this handler path.
 
+Finalization checks the latch after writing `complete.json` and after the final
+completion message, inside the same failure boundary. The final successful
+checkpoint is the logical completion point; signals arriving after that check
+are outside this detection contract. A latched signal during completion I/O or
+printing raises an interruption rather than returning success. Both `complete.json`
+and `stopped.json` may coexist and are preserved: completion text or a complete
+file alone is not terminal success. Accept collection only with process exit0,
+complete valid receipts, and NO stopped marker. No artifact is deleted/overwritten
+to conceal interrupted finalization, and no hard-SIGKILL guarantee is added.
+
 The standalone pure-Python controller regression command is:
 
 ```sh
 python3 scripts/qualify-audio-capture-metadata-tests.py
 ```
 
-Three new unit methods check exact owner-only seed layout with its log open outside
+Three original unit methods check exact owner-only seed layout with its log open outside
 the case; signal latching during mocked spawn/handler restoration and reentrant
 interrupt suppression; and actual SIGTERM of an isolated fake-CLI controller,
 including a second SIGINT during cleanup, TERM/KILL group ownership, descendant
@@ -365,6 +382,15 @@ unit command is intentionally standalone, not added to an existing CI/mise task.
 All three tests passed on the measured driver before the experiment and again in
 the normal local gates (10.356 s and 10.485 s respectively). Those are controller/
 layout checks, not resource measurements or a hard-SIGKILL cleanup guarantee.
+Two later deterministic finalization regressions call real `main`, `write_json`,
+`read_receipt` and the installed interrupt latch, using fake invocation receipts
+and JSON-write/print hooks in a private temporary repository. They inject SIGTERM while
+complete JSON is being written and SIGINT at the final print. The fake timings,
+PIDs and peak values are unit fixtures, NOT measurement evidence; no Swift process
+or SwiftData store is used. The updated five-test suite passed. A pure-Python
+negative control removing only the two post-I/O checkpoints made both new tests
+fail with `ExperimentInterrupted not raised`; restoring the exact driver bytes
+then passed all five tests again (10.394 s). No resource experiment was repeated.
 
 Only a unique canonical `.build/audio-capture-metadata/run-UUID/` namespace is
 used for generated stores, WAL/SHM, logs, marker/manifest and test-process receipts.
@@ -377,7 +403,7 @@ the generated-store case. Thus opening seed.log before spawn leaves the case
 contents exactly `[.owner]`; the strict Swift seed guard is unchanged. All artifacts
 are preserved; the script has NO file cleanup/removal or user-stack opening path.
 Parent reviews command-manifest.json, 21 phase JSON/run-root-log pairs, seed
-manifests and complete.json or stopped.json.
+manifests, complete.json and any stopped.json, together with the actual process exit.
 Completion is labelled `observed-not-qualified`; parent independently assesses
 cost differences and whether any result is materially worse before risk acceptance.
 

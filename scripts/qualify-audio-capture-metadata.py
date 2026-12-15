@@ -250,7 +250,10 @@ def main():
                     receipts.append(receipt)
             interrupts.checkpoint()
             write_json(root / "complete.json", {"status": "observed-not-qualified", "receipts": receipts})
+            interrupts.checkpoint()
             print("21/21 fresh invocations completed; no performance acceptance inferred. Parent review required.")
+            # Logical completion: signals after this successful checkpoint are outside the contract.
+            interrupts.checkpoint()
         except BaseException as error:
             write_json(root / "stopped.json", {"error": str(error), "completedInvocations": len(receipts)})
             print(f"STOP: preserve {root}; no retry/fallback. {error}", file=sys.stderr)
