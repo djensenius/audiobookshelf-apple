@@ -32,7 +32,8 @@ struct BackgroundTasks {
 }
 
 /// Keeps the app running while an auto-advance starts the next item with no audio playing
-/// (#160), backed by `UIApplication.beginBackgroundTask` on iOS (``BackgroundTasks``).
+/// (#160), or while a token refresh finishes (#907), backed by `UIApplication.beginBackgroundTask`
+/// on iOS (``BackgroundTasks``). One instance holds any number of grants, each with its own token.
 ///
 /// Each ``begin(name:)`` holds one grant until its ``end(_:)``, or until the system's time runs
 /// out: the expiration handler ends the grant itself, as iOS requires, and the caller's later
@@ -73,6 +74,17 @@ extension AppPlayback {
             SystemBackgroundActivity(tasks: .application)
         #else
             NoBackgroundActivity()
+        #endif
+    }
+
+    /// The background activity a token refresh holds (#907): the system's background tasks on iOS,
+    /// and `nil` on the Mac, which doesn't suspend the app, so a refresh takes no grant and never
+    /// hops to the main actor there.
+    static func makeRefreshActivity() -> (any BackgroundActivity)? {
+        #if os(iOS)
+            SystemBackgroundActivity(tasks: .application)
+        #else
+            nil
         #endif
     }
 }

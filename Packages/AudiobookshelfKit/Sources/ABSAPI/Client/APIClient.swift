@@ -1,3 +1,4 @@
+import ABSCore
 import Foundation
 
 /// The HTTP client for one Audiobookshelf server connection.
@@ -827,6 +828,9 @@ public actor APIClient {
         case 401:
             // The server only answers 401 for a bad refresh token; a 403 here comes from a proxy
             // or firewall and must not sign the user out.
+            // Only the category of the answer is logged, and it decides nothing (#907).
+            let rejection = RefreshRejection(body: data)
+            Log.auth.notice("Refresh rejected: \(rejection.rawValue, privacy: .public)")
             // A different session replaced this one; requests retry with it via `currentOutcome`.
             guard try await expireSession(rejected: tokens, authority: authority, producer: true) != nil else {
                 throw APIError.sessionExpired
