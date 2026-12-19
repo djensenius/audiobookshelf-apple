@@ -1,4 +1,5 @@
 import ABSCore
+import ABSPlayback
 import Foundation
 import Observation
 import Security
@@ -192,7 +193,8 @@ private struct Harness {
 
     /// - Parameter willReadClock: Runs before each reading of the clock, in the caller's task.
     func makeManager(
-        settings: AppSettings? = nil, willReadClock: @escaping @Sendable () -> Void = {}
+        settings: AppSettings? = nil, refreshActivity: (any BackgroundActivity)? = nil,
+        willReadClock: @escaping @Sendable () -> Void = {}
     ) -> AccountManager {
         let openID = OIDCLoginService { configuration, cookieStorage in
             let client = APIClient(
@@ -210,7 +212,7 @@ private struct Harness {
             now: { [clock] in
                 willReadClock()
                 return clock.now()
-            }, settings: settings)
+            }, refreshActivity: refreshActivity, settings: settings)
     }
 
     func session(_ id: UUID?) throws -> StoredSession? {
@@ -4042,5 +4044,139 @@ private struct CancelledAuthenticator: WebAuthenticator {
         #expect(manager.connections.map(\.id) == (removing ? [] : [id]))
         #expect(try harness.session(id) == nil)
         #expect(server.loggedOutRefreshTokens == ["refresh-1", "refresh-2"])
+    }
+}
+
+/// The grant a connection's refresh holds, through the real factory and `APIClient` (#907).
+extension AccountManagerTests {
+    private func recordingActivity(for id: UUID?, keychain: InMemoryKeychain) -> (HoldLog, RecordingRefreshActivity) {
+        let log = HoldLog()
+        let activity = RecordingRefreshActivity(log: log)
+        if let id {
+            activity.atEnd = { Self.storedRefreshToken(in: keychain, for: id) }
+        }
+        return (log, activity)
+    }
+
+    private nonisolated static func storedRefreshToken(in keychain: InMemoryKeychain, for id: UUID) -> String {
+        (try? CredentialVault(keychain: keychain).session(for: id))?.refreshToken ?? "none"
+    }
+
+    private var begin: String { "begin:\(ConnectionCredentials.refreshActivityName)" }
+
+    @Test func restoringAnExpiredAccessTokenHoldsOneGrantAroundItsRefreshAndAFreshOneHoldsNone() async throws {
+        let harness = try Harness()
+        let server = FakeServer()
+        let id = try await signIn(harness.makeManager(), to: server)
+        server.expireAccessToken()
+        let (log, activity) = recordingActivity(for: id, keychain: harness.keychain)
+        let relaunched = harness.makeManager(refreshActivity: activity)
+        let refresh = server.hold("/auth/refresh")
+
+        let restoring = Task { await relaunched.restoreSession() }
+        await refresh.arrived()
+        // Taken before the refresh request left, and still held while it waits.
+        let whileWaiting = log.events
+        #expect(whileWaiting == [begin])
+        refresh.open()
+        await restoring.value
+
+        #expect(relaunched.state.user?.connectionID == id && relaunched.lastError == nil)
+        #expect(log.events == [begin, "end:refresh-2"])
+        #expect(activity.heldCount == 0)
+        #expect(server.requests("/auth/refresh").count == 1)
+
+        // The token is fresh now: restoring again refreshes nothing, so holds nothing.
+        await harness.makeManager(refreshActivity: activity).restoreSession()
+        #expect(log.events == [begin, "end:refresh-2"])
+        #expect(server.requests("/auth/refresh").count == 1)
+    }
+
+    /// A logout or a switch while A's refresh is held affects only A: B's credentials stay byte for byte.
+    @Test(arguments: [false, true])
+    func aHeldRefreshOfOneAccountNeverChangesAnotherAccount(switching: Bool) async throws {
+        let harness = try Harness()
+        let serverA = FakeServer(userId: "usr-a")
+        let serverB = FakeServer(userId: "usr-b")
+        let (log, activity) = recordingActivity(for: nil, keychain: harness.keychain)
+        let manager = harness.makeManager(refreshActivity: activity)
+        let a = try await signIn(manager, to: serverA)
+        let b = try await signIn(manager, to: serverB)
+        try await manager.switch(to: a)
+        let keychain = harness.keychain
+        activity.atEnd = { Self.storedRefreshToken(in: keychain, for: a) }
+        let clientA = try #require(manager.client)
+        let savedB = try harness.session(b)
+        serverA.expireAccessToken()
+        let refresh = serverA.hold("/auth/refresh", answeringOnArrival: true)
+        let request = Task { try await clientA.send(AuthEndpoints.authorize()) }
+        await refresh.arrived()
+
+        if switching { try await manager.switch(to: b) } else { await manager.logout() }
+        refresh.open()
+        _ = await request.result
+
+        let events = log.events
+        #expect(events.count == 2 && events.first == begin && events.last?.hasPrefix("end:") == true)
+        #expect(activity.heldCount == 0)
+        #expect(try harness.session(b) == savedB)
+        if switching { #expect(manager.state.user?.connectionID == b) }
+    }
+
+    enum HeldRefreshOutcome: CaseIterable, Sendable {
+        case unreachable, rejected, replacedMeanwhile, activationRevoked
+    }
+
+    /// Every way a real refresh can end, the grant ends once, and what the refresh did is as before.
+    @Test(arguments: HeldRefreshOutcome.allCases)
+    func theGrantEndsOnceWhateverTheRealRefreshDoes(_ outcome: HeldRefreshOutcome) async throws {
+        let harness = try Harness()
+        let server = FakeServer()
+        let (log, activity) = recordingActivity(for: nil, keychain: harness.keychain)
+        let manager = harness.makeManager(refreshActivity: activity)
+        let id = try await signIn(manager, to: server)
+        let keychain = harness.keychain
+        activity.atEnd = { Self.storedRefreshToken(in: keychain, for: id) }
+        let client = try #require(manager.client)
+        server.expireAccessToken()
+        let refresh = server.hold("/auth/refresh")
+        let request = Task { try await client.send(AuthEndpoints.authorize()) }
+        await refresh.arrived()
+        let whileWaiting = log.events
+        #expect(whileWaiting == [begin])
+        let otherTokens = AuthTokens(accessToken: "other-a", refreshToken: "other-r")
+        let other = StoredSession(tokens: otherTokens, openIDSession: nil)
+
+        switch outcome {
+        case .unreachable: server.update { $0.isOffline = true }
+        case .rejected: server.revokeSession()
+        case .replacedMeanwhile: _ = try await manager.credentials(for: id).signIn(other, customHeaders: [:])
+        case .activationRevoked:
+            server.revokeSession()
+            manager.endActivation(of: id)
+        }
+        refresh.open()
+        var failure: (any Error)?
+        if case .failure(let error) = await request.result { failure = error }
+
+        let events = log.events
+        #expect(events.count == 2 && events.first == begin && events.last?.hasPrefix("end:") == true)
+        #expect(activity.heldCount == 0)
+        #expect(server.requests("/auth/refresh").count == 1)
+        let stored = try harness.session(id)?.refreshToken
+        switch outcome {
+        case .unreachable:
+            #expect((failure as? APIError) == .network(.notConnectedToInternet))
+            #expect(stored == "refresh-1")
+        case .rejected:
+            #expect((failure as? APIError) == .sessionExpired)
+            #expect(stored == nil && manager.state == .signedOut)
+        case .replacedMeanwhile:
+            #expect(failure is CancellationError)
+            #expect(stored == "other-r")
+        case .activationRevoked:
+            #expect(failure is CancellationError)
+            #expect(stored == "refresh-1")
+        }
     }
 }

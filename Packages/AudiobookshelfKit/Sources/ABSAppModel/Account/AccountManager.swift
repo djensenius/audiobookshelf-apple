@@ -1,6 +1,7 @@
 import ABSAPI
 import ABSCore
 import ABSData
+import ABSPlayback
 import Foundation
 import Observation
 
@@ -111,6 +112,8 @@ public final class AccountManager {
     @ObservationIgnored private let openID: OIDCLoginService
     @ObservationIgnored private let sessionConfiguration: @Sendable () -> URLSessionConfiguration
     @ObservationIgnored private let now: @Sendable () -> Date
+    /// Held by each connection's refresh (#907); `nil` takes no system grant.
+    @ObservationIgnored private let refreshActivity: (any BackgroundActivity)?
     /// Where a removed connection's saved preferences and recent searches are cleared.
     @ObservationIgnored private let settings: AppSettings?
     /// Whether ``restoreSession()`` has swept the settings of accounts that aren't saved.
@@ -173,6 +176,8 @@ public final class AccountManager {
     /// - Parameters:
     ///   - keychain: The app passes `KeychainStore()`; tests pass a fake.
     ///   - sessionConfiguration: Tests return a configuration with stub protocol classes.
+    ///   - refreshActivity: The best-effort system background grant every connection's token
+    ///     refresh holds (the app passes the system's on iOS); `nil` holds nothing.
     ///   - settings: ``remove(_:)`` clears the removed account's entries from it
     ///     (``AppSettings/removeAccountData(serverID:userID:)``), and the first
     ///     ``restoreSession()`` those of any account that isn't saved; ``logout()`` keeps them.
@@ -183,9 +188,11 @@ public final class AccountManager {
         openID: OIDCLoginService = OIDCLoginService(),
         sessionConfiguration: @escaping @Sendable () -> URLSessionConfiguration = { .absConnection() },
         now: @escaping @Sendable () -> Date = { .now },
+        refreshActivity: (any BackgroundActivity)? = nil,
         settings: AppSettings? = nil
     ) {
         self.settings = settings
+        self.refreshActivity = refreshActivity
         self.store = store
         vault = CredentialVault(keychain: keychain)
         self.validator = validator
@@ -944,7 +951,7 @@ public final class AccountManager {
     /// The connection's credentials, which all of its clients share. Internal for tests.
     func credentials(for id: UUID) -> ConnectionCredentials {
         if let existing = credentials[id] { return existing }
-        let created = ConnectionCredentials(connectionID: id, vault: vault) {
+        let created = ConnectionCredentials(connectionID: id, vault: vault, refreshActivity: refreshActivity) {
             [weak self] id, generation, deleteFailed in
             await self?.sessionExpired(id, generation: generation, deleteFailed: deleteFailed)
         }

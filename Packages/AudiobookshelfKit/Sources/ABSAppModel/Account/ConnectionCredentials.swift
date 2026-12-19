@@ -1,5 +1,6 @@
 import ABSAPI
 import ABSCore
+import ABSPlayback
 import Foundation
 import Security
 
@@ -122,7 +123,9 @@ protocol TranscriptAuthorityTestKeychain: KeychainStoring {}
 /// token, its session for the new token stays until it expires there.
 ///
 /// Every client of the connection, including one kept after a restore made another, refreshes
-/// through ``refreshTokens(_:using:)``, so they never refresh the same pair twice.
+/// through ``refreshTokens(_:using:)``, so they never refresh the same pair twice. With a
+/// `refreshActivity`, that one producer holds one best-effort system background grant from before
+/// its request until the response was handled and the Keychain save attempted (#907).
 ///
 /// Keychain calls block their thread on IPC, so each instance runs on its own serial queue
 /// rather than on the shared cooperative pool, where blocked threads would hold up unrelated
@@ -138,6 +141,9 @@ actor ConnectionCredentials: TokenProvider {
     /// `sessionExpired`, with the ``generation`` that ended it, and whether the Keychain delete
     /// failed, which leaves the rejected tokens stored.
     private let onExpire: @MainActor @Sendable (UUID, Int, Bool) async -> Void
+    /// Held around each refresh request on iOS; `nil` takes no grant and never hops to the main
+    /// actor, as on the Mac, which doesn't suspend the app.
+    private let refreshActivity: (any BackgroundActivity)?
     private var session: StoredSession?
     /// The pair that began this process's session, unchanged by refreshes.
     private var sessionInitialTokens: AuthTokens?
@@ -163,26 +169,35 @@ actor ConnectionCredentials: TokenProvider {
     /// Test hook: called whenever a refresh waits for one another client started, and whenever an
     /// expiry waits for a refresh of the rejected pair.
     private var refreshJoinObserver: (@Sendable () -> Void)?
+    /// Test-only hook: runs after the grant began and before the refresh is checked again, so a
+    /// test can change the session or join the flight in that window. Never called without a
+    /// `refreshActivity`.
+    private var refreshHoldDidBegin: (@Sendable () async -> Void)?
+
+    /// The name of the system grant. Fixed: it is logged publicly when the system's time runs out.
+    static let refreshActivityName = "Session refresh"
 
     init(
-        connectionID: UUID, vault: CredentialVault,
+        connectionID: UUID, vault: CredentialVault, refreshActivity: (any BackgroundActivity)? = nil,
         onExpire: @escaping @MainActor @Sendable (UUID, Int, Bool) async -> Void
     ) {
         self.connectionID = connectionID
         self.vault = vault
         self.transcriptWriterAuthority = TranscriptWriterRegistry.shared.register(connectionID)
+        self.refreshActivity = refreshActivity
         self.onExpire = onExpire
     }
 
     /// Only for fake-Keychain tests; actors sharing a fake vault must share this registry.
     init(
         connectionID: UUID, testingKeychain: any TranscriptAuthorityTestKeychain,
-        testingTranscriptRegistry: TranscriptWriterRegistry,
+        testingTranscriptRegistry: TranscriptWriterRegistry, refreshActivity: (any BackgroundActivity)? = nil,
         onExpire: @escaping @MainActor @Sendable (UUID, Int, Bool) async -> Void
     ) {
         self.connectionID = connectionID
         self.vault = CredentialVault(keychain: testingKeychain)
         self.transcriptWriterAuthority = testingTranscriptRegistry.register(connectionID)
+        self.refreshActivity = refreshActivity
         self.onExpire = onExpire
     }
 
@@ -323,6 +338,11 @@ actor ConnectionCredentials: TokenProvider {
         refreshJoinObserver = observer
     }
 
+    /// Lets tests act after a refresh's grant began; see ``refreshHoldDidBegin``.
+    func observeRefreshHoldBegin(_ hook: @escaping @Sendable () async -> Void) {
+        refreshHoldDidBegin = hook
+    }
+
     // MARK: - TokenProvider
 
     func tokens() -> AuthTokens? {
@@ -441,16 +461,46 @@ actor ConnectionCredentials: TokenProvider {
         let id = nextRefreshID
         let task = Task {
             // Unregistered before it finishes, as in `APIClient`, so nothing joins it once done.
+            // Every grant has ended by then, so a caller that joins during the grant's awaits
+            // shares this flight's outcome and never starts a second refresh.
             defer { if refreshes[snapshot]?.id == id { refreshes[snapshot] = nil } }
             // Another sign-in or refresh replaced the pair while this waited for the actor: its
             // refresh token may have rotated, so don't send it. The caller reads the stored pair.
-            guard snapshot.sessionGeneration == generation else { return false }
-            if let stored = try? load().session, stored.tokens != snapshot.tokens { return false }
-            try await refresh()
+            guard isRefreshable(snapshot) else { return false }
+            guard let activity = refreshActivity else {
+                try await refresh()
+                return true
+            }
+            // Best effort: the system may refuse the grant, end it after about 30 seconds, or
+            // end the process. `refresh()` returns once the server answered and the Keychain
+            // save was attempted; a failed save keeps the pair in memory, as before.
+            let grant = await activity.begin(name: Self.refreshActivityName)
+            if let didBegin = refreshHoldDidBegin { await didBegin() }
+            // The hop above let a sign-in, sign-out or removal run: don't send a stale token.
+            guard isRefreshable(snapshot) else {
+                await activity.end(grant)
+                return false
+            }
+            do {
+                try await refresh()
+            } catch {
+                await activity.end(grant)
+                throw error
+            }
+            await activity.end(grant)
             return true
         }
         refreshes[snapshot] = (id, task)
         return try await task.value
+    }
+
+    /// Whether `snapshot`'s pair may still be sent: no sign-in, sign-out or refresh has replaced
+    /// it. Both checks of a flight use this, so they can't differ. An unreadable Keychain doesn't
+    /// block it, as before.
+    private func isRefreshable(_ snapshot: TokenSnapshot) -> Bool {
+        guard snapshot.sessionGeneration == generation else { return false }
+        if let stored = try? load().session, stored.tokens != snapshot.tokens { return false }
+        return true
     }
 
     // MARK: - Private

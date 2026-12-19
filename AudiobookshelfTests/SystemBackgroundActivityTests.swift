@@ -1,3 +1,4 @@
+import ABSAPI
 import ABSAppModel
 import ABSCore
 import ABSData
@@ -8,7 +9,8 @@ import Testing
 @testable import Audiobookshelf
 
 /// ``SystemBackgroundActivity`` over fake system background tasks (#160): every grant is
-/// ended exactly once, by the caller or by the expiration handler.
+/// ended exactly once, by the caller or by the expiration handler. Also the grant a token refresh
+/// holds (#907), through the app's environment.
 @MainActor
 @Suite struct SystemBackgroundActivityTests {
     /// Records grants and ends; hands out increasing identifiers, or refuses when asked to.
@@ -43,7 +45,7 @@ import Testing
 
         let first = activity.begin(name: "Auto-advance")
         let second = activity.begin(name: "Auto-advance")
-        #expect(fake.begun.map(\.name) == ["Auto-advance", "Auto-advance"])
+        #expect(fake.begun.map { $0.name } == ["Auto-advance", "Auto-advance"])
         #expect(activity.heldCount == 2)
 
         activity.end(second)
@@ -123,6 +125,74 @@ import Testing
 
         let library = try #require(environment.library)
         #expect(library.store.progress.onChange != nil)
+    }
+
+    /// A refresh holds the system's background tasks on iOS, and nothing on the Mac, which doesn't
+    /// suspend the app and so takes no grant and no hop to the main actor.
+    @Test func aRefreshHoldsThePlatformsActivity() {
+        let activity = AppPlayback.makeRefreshActivity()
+
+        #if os(iOS)
+            #expect(activity is SystemBackgroundActivity)
+        #else
+            #expect(activity == nil)
+        #endif
+    }
+
+    /// The environment gives its accounts' refresh the activity it was built with: a grant begins
+    /// before the refresh request reaches the network, and ends once the server's rejection ended
+    /// the session (the expiry itself is unchanged).
+    @Test(.timeLimit(.minutes(1)))
+    func anAccountsRefreshHoldsTheEnvironmentsActivityUntilItsRejectionIsHandled() async throws {
+        let suiteName = "SystemBackgroundActivityTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let downloads = TestDownloads()
+        let host = "hold-refresh-\(UUID().uuidString.lowercased()).connect-ui.test"
+        defer {
+            ConnectTestProtocol.release(host)
+            ConnectTestProtocol.forget(host)
+            defaults.removePersistentDomain(forName: suiteName)
+            downloads.cleanUp()
+        }
+        let fake = FakeTasks()
+        let activity = SystemBackgroundActivity(tasks: fake.tasks)
+        let environment = AppEnvironment(
+            settings: AppSettings(defaults: defaults), storeLocation: .inMemory, keychain: ConnectTestKeychain(),
+            sessionConfiguration: ConnectTestProtocol.configuration, downloadsRoot: downloads.root,
+            makeDownloadSession: downloads.makeSession, refreshActivity: activity)
+        let accounts = try #require(environment.accounts)
+        let model = ConnectViewModel(
+            accounts: accounts, validator: ServerValidator(sessionConfiguration: ConnectTestProtocol.configuration),
+            localNetwork: PreviewLocalNetworkAccess())
+        model.addServer()
+        model.address = "https://\(host)"
+        await model.submitAddress()
+        model.username = "reader"
+        await model.signIn()
+        try #require(model.phase == .done)
+        let client = try #require(accounts.client)
+        #expect(activity.heldCount == 0)
+
+        let arrival = ConnectTestProtocol.nextRefresh(host)
+        ConnectTestProtocol.revoke(host)
+        let request = Task { try await client.send(AuthEndpoints.authorize()) }
+        for await _ in arrival { break }
+
+        let heldWhileWaiting = activity.heldCount
+        let begun = fake.begun.map { $0.name }
+        let endedWhileWaiting = fake.ended
+        #expect(heldWhileWaiting == 1)
+        #expect(begun == ["Session refresh"])
+        #expect(endedWhileWaiting.isEmpty)
+
+        ConnectTestProtocol.release(host)
+        await #expect(throws: APIError.sessionExpired) { try await request.value }
+
+        let held = activity.heldCount
+        let ended = fake.ended
+        #expect(held == 0)
+        #expect(ended == [1])
+        #expect(accounts.state == .signedOut)
     }
 
     private struct FixedDevice: DeviceIdentifying {

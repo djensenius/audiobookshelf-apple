@@ -77,6 +77,8 @@ final class AppEnvironment {
     ///   - downloadPreflight: Checks each download's redirects before its task is made.
     ///   - covers: Where the cover pipeline fetches and caches covers.
     ///   - realtime: Whether sessions open the realtime socket; a fixture launch has no server for it.
+    ///   - refreshActivity: The best-effort system background grant each account's token refresh
+    ///     holds (#907); the system's on iOS, `nil` on the Mac. Tests pass a fake.
     init(
         settings: AppSettings = AppSettings(), storeLocation: DataStack.Location = .appGroup,
         keychain: any KeychainStoring = KeychainStore(),
@@ -85,7 +87,8 @@ final class AppEnvironment {
         makeDownloadSession: @escaping DownloadSessionFactory = DownloadEngine.backgroundSession(),
         makeForegroundDownloadSession: DownloadSessionFactory? = DownloadEngine.foregroundSession(),
         downloadPreflight: any DownloadRedirectPreflighting = DownloadRedirectPreflight(),
-        covers: CoverSource = .app, realtime: Bool = true
+        covers: CoverSource = .app, realtime: Bool = true,
+        refreshActivity: (any BackgroundActivity)? = AppPlayback.makeRefreshActivity()
     ) {
         let dataStack: DataStack?
         let accounts: AccountManager?
@@ -99,7 +102,7 @@ final class AppEnvironment {
                 store: ServerConnectionStore(modelContainer: stack.container), keychain: keychain,
                 validator: ServerValidator(sessionConfiguration: sessionConfiguration),
                 openID: OIDCLoginService(sessionConfiguration: sessionConfiguration),
-                sessionConfiguration: sessionConfiguration, settings: settings)
+                sessionConfiguration: sessionConfiguration, refreshActivity: refreshActivity, settings: settings)
             let progress = LocalProgressStore(modelContainer: stack.container)
             downloads = downloadsRoot.map {
                 AppDownloads.make(
