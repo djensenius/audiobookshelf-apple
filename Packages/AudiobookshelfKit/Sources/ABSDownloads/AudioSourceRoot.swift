@@ -556,11 +556,13 @@ struct AudioSnapshotRoots: Sendable {
         }
     }
 
-    func acquireOwner() throws -> AudioSnapshotOwnership {
+    func acquireOwner(
+        observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)? = nil
+    ) throws -> AudioSnapshotOwnership {
         switch selection {
-        case .production(let root): return try .production(root: root)
-        case .paired(let root, _): return try .testFixture(root: root)
-        case .structural(let ancestry, _): return try .structuralFixture(ancestry: ancestry)
+        case .production(let root): return try .production(root: root, observer: observer)
+        case .paired(let root, _): return try .testFixture(root: root, observer: observer)
+        case .structural(let ancestry, _): return try .structuralFixture(ancestry: ancestry, observer: observer)
         }
     }
 

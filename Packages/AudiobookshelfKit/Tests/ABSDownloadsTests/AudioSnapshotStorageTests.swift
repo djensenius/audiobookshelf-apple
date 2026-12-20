@@ -929,7 +929,7 @@ import Testing
             let storage = try storage(
                 fixture,
                 hooks: .init(beforeClone: { _ in
-                    #expect(root.deletingLastPathComponent() == layout.caches)
+                    #expect(root.deletingLastPathComponent().path.utf8.elementsEqual(layout.caches.path.utf8))
                     #expect(
                         try FileManager.default.contentsOfDirectory(atPath: layout.support.path).contains("ownership"))
                     #expect(!FileManager.default.fileExists(atPath: root.appending(path: ".owner").path))
@@ -1514,11 +1514,48 @@ import Testing
         func realConstructorBusyPrecedesEveryCacheErrorAndRetainedSetAloneKeepsOwner(
             poison: CachePoison, dropActor: Bool
         ) async throws {
+            enum Row: Sendable { case owner(AudioSnapshotOwnerEvent), marker(StaticString) }
+            let log = Mutex((rows: [Row](), truncated: false))
+            let append: @Sendable (Row) -> Void = { row in
+                log.withLock { value in
+                    guard value.rows.count < 64 else { value.truncated = true; return }
+                    value.rows.append(row)
+                }
+            }
+            let hooks = AudioSnapshotNamespace.Hooks(ownerEvent: { append(.owner($0)) })
+            var incomplete = true
+            var failedDiagnostic = false
+            defer {
+                let snapshot = log.withLock { $0 }
+                let truncated = snapshot.truncated
+                #expect(!truncated)
+                // Lifecycle/cap/incomplete failures only, not every unrelated pin/byte issue.
+                if incomplete || failedDiagnostic || snapshot.truncated {
+                    let label: String
+                    switch poison {
+                    case .caches: label = "caches"
+                    case .privateNamespace: label = "privateNamespace"
+                    case .strayOwner: label = "strayOwner"
+                    case .unknown: label = "unknown"
+                    }
+                    print("[snapshot-owner] \(label) \(dropActor ? "retained-set" : "actor") truncated=\(snapshot.truncated)")
+                    for row in snapshot.rows {
+                        switch row {
+                        case .marker(let name): print("marker \(name)")
+                        case .owner(.acquired(let id)): print("acquired \(id.uuidString.prefix(8))")
+                        case .owner(.busy(let id)): print("busy \(id.uuidString.prefix(8))")
+                        case .owner(.namespaceDeinit(let id)): print("namespaceDeinit \(id.uuidString.prefix(8))")
+                        case .owner(.closed(let id, let ownerClose, let anchorClose)):
+                            print("closed \(id.uuidString.prefix(8)) \(ownerClose) \(anchorClose)")
+                        }
+                    }
+                }
+            }
             let fixture = try await makeFixture()
             defer { withExtendedLifetime(fixture) {} }
             let item = try await prepare(fixture)
             let layout = try #require(fixture.snapshotLayout)
-            var actor: AudioSnapshotStorage? = try storage(fixture)
+            var actor: AudioSnapshotStorage? = try storage(fixture, hooks: hooks)
             var set: OwnedAudioSnapshotSet? = try await capture(#require(actor), fixture)
             weak var actorReleased = actor
             weak var setReleased = set
@@ -1552,7 +1589,21 @@ import Testing
                 actor = nil
                 #expect(actorReleased == nil)
             }
-            for _ in 0..<3 { #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) } }
+            let acquired = log.withLock { $0.rows }.compactMap { row -> UUID? in
+                if case .owner(.acquired(let id)) = row { return id }
+                return nil
+            }
+            let acquiredCount = acquired.count
+            failedDiagnostic = acquiredCount != 1
+            #expect(acquiredCount == 1)
+            let original = try #require(acquired.first)
+            for _ in 0..<3 { #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture, hooks: hooks) } }
+            let busyCount = log.withLock { $0.rows }.count { row in
+                if case .owner(.busy(_)) = row { return true }
+                return false
+            }
+            failedDiagnostic = failedDiagnostic || busyCount != 3
+            #expect(busyCount == 3)
             #expect(try ownerIdentity(layout.owner) == ownerPin)
             #expect(try FileManager.default.contentsOfDirectory(atPath: currentRoot.path).sorted() == listing)
             let currentURLs = urls.map {
@@ -1567,8 +1618,26 @@ import Testing
             set = nil
             actor = nil
             try #require(actorReleased == nil && setReleased == nil)
+            append(.marker("released"))
+            let releasedRows = log.withLock { $0.rows }
+            let namespaceEnded = releasedRows.contains { row in
+                if case .owner(let event) = row { return event == .namespaceDeinit(owner: original) }
+                return false
+            }
+            let closed = releasedRows.contains { row in
+                if case .owner(let event) = row { return event == .closed(owner: original, ownerClose: 0, anchorClose: 0) }
+                return false
+            }
+            failedDiagnostic = failedDiagnostic || !namespaceEnded || !closed
+            #expect(namespaceEnded)
+            #expect(closed)
             // These distinguishable errors prove what cache work would have observed while busy.
-            #expect(throws: expected) { try self.storage(fixture) }
+            #expect(throws: expected) { try self.storage(fixture, hooks: hooks) }
+            let postReleaseBusy = log.withLock { $0.rows }.dropFirst(releasedRows.count).contains { row in
+                if case .owner(.busy(_)) = row { return true }
+                return false
+            }
+            failedDiagnostic = failedDiagnostic || postReleaseBusy
             #expect(try currentURLs.map(ownerIdentity) == pins)
             #expect(try currentURLs.map { try Data(contentsOf: $0) } == bytes)
             switch poison {
@@ -1577,6 +1646,8 @@ import Testing
             case .strayOwner, .unknown: try FileManager.default.removeItem(at: foreign)
             }
             #expect(try FileManager.default.contentsOfDirectory(atPath: layout.namespace.path).sorted() == rootListing)
+            append(.marker("end"))
+            incomplete = false
         }
 
         @Test func missingStandardCachesLeavesOnlyDurableMetadataAndExplicitFreshConstructionCanRecover() async throws {

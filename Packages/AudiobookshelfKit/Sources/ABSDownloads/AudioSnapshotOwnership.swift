@@ -1,6 +1,14 @@
 import Darwin
 import Foundation
 
+/// Value-only test observations, not ownership authority. Never include paths or descriptors.
+enum AudioSnapshotOwnerEvent: Sendable, Equatable {
+    case acquired(owner: UUID)
+    case busy(attempt: UUID)
+    case namespaceDeinit(owner: UUID)
+    case closed(owner: UUID, ownerClose: Int32, anchorClose: Int32)
+}
+
 /// Durable lock metadata only. No cache argument or audio bytes.
 /// Descriptors and retained capabilities are released outside consumer/namespace mutexes.
 /// Living validation never repairs; storage, not this primitive, must latch terminal loss.
@@ -31,35 +39,53 @@ final class AudioSnapshotOwnership: Sendable {
     private let leaf: Leaf
     private let anchorFD: Int32
     private let ownerFD: Int32
+    let observationID: UUID
+    // Test sink only: append bounded values, never perform I/O or reenter storage.
+    private let observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)?
 
-    private init(parent: Parent, leaf: Leaf, anchorFD: Int32, ownerFD: Int32) {
+    private init(
+        parent: Parent, leaf: Leaf, anchorFD: Int32, ownerFD: Int32, observationID: UUID,
+        observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)?
+    ) {
         self.parent = parent
         self.leaf = leaf
         self.anchorFD = anchorFD
         self.ownerFD = ownerFD
+        self.observationID = observationID
+        self.observer = observer
     }
 
     deinit {
         // Close only: never unlink, rename, repair or unlock another open description.
-        close(ownerFD)
-        close(anchorFD)
+        let ownerClose: Int32 = close(ownerFD) == 0 ? 0 : errno
+        let anchorClose: Int32 = close(anchorFD) == 0 ? 0 : errno
+        observer?(.closed(owner: observationID, ownerClose: ownerClose, anchorClose: anchorClose))
     }
 
-    static func production(root: AudioSourceRoot) throws -> AudioSnapshotOwnership {
-        try acquire(parent: .origin(root), leaf: .production)
+    static func production(
+        root: AudioSourceRoot, observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)? = nil
+    ) throws -> AudioSnapshotOwnership {
+        try acquire(parent: .origin(root), leaf: .production, observer: observer)
     }
 
-    static func testFixture(root: AudioSourceRoot) throws -> AudioSnapshotOwnership {
-        try acquire(parent: .fixture(root), leaf: .fixture)
+    static func testFixture(
+        root: AudioSourceRoot, observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)? = nil
+    ) throws -> AudioSnapshotOwnership {
+        try acquire(parent: .fixture(root), leaf: .fixture, observer: observer)
     }
 
     /// Structural tests cannot mint source/cache authority; storage accepts no caller-supplied owner.
-    static func structuralFixture(ancestry: AudioSourceRootAncestry) throws -> AudioSnapshotOwnership {
-        try acquire(parent: .structural(ancestry), leaf: .fixture)
+    static func structuralFixture(
+        ancestry: AudioSourceRootAncestry, observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)? = nil
+    ) throws -> AudioSnapshotOwnership {
+        try acquire(parent: .structural(ancestry), leaf: .fixture, observer: observer)
     }
 
-    private static func acquire(parent: Parent, leaf: Leaf) throws -> AudioSnapshotOwnership {
-        try parent.borrow { parentFD in
+    private static func acquire(
+        parent: Parent, leaf: Leaf, observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)?
+    ) throws -> AudioSnapshotOwnership {
+        let attemptID = UUID()
+        return try parent.borrow { parentFD in
             if mkdirat(parentFD, leaf.rawValue, 0o700) != 0, errno != EEXIST {
                 throw AudioSnapshotError.system("mkdir ownership", errno)
             }
@@ -75,7 +101,10 @@ final class AudioSnapshotOwnership: Sendable {
             try checkOwner(anchorFD: anchor, ownerFD: owner)
             guard flock(owner, LOCK_EX | LOCK_NB) == 0 else {
                 let failure = errno
-                if failure == EWOULDBLOCK || failure == EAGAIN { throw AudioSnapshotError.busy }
+                if failure == EWOULDBLOCK || failure == EAGAIN {
+                    observer?(.busy(attempt: attemptID))
+                    throw AudioSnapshotError.busy
+                }
                 throw AudioSnapshotError.system("flock durable owner", failure)
             }
             // Revalidate every name/pin after locking, not just the pre-lock descriptor.
@@ -83,11 +112,17 @@ final class AudioSnapshotOwnership: Sendable {
                 try checkAnchor(parentFD: currentParent, anchorFD: anchor, leaf: leaf)
                 try checkOwner(anchorFD: anchor, ownerFD: owner)
             }
-            let result = AudioSnapshotOwnership(parent: parent, leaf: leaf, anchorFD: anchor, ownerFD: owner)
+            let result = AudioSnapshotOwnership(
+                parent: parent, leaf: leaf, anchorFD: anchor, ownerFD: owner,
+                observationID: attemptID, observer: observer)
             transferred = true
+            observer?(.acquired(owner: attemptID))
             return result
         }
     }
+
+    /// Lifecycle observation only; the sink must not reenter storage or perform filesystem work.
+    func observeNamespaceDeinit() { observer?(.namespaceDeinit(owner: observationID)) }
 
     func validate() throws {
         try parent.borrow { parentFD in

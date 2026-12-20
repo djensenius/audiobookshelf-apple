@@ -159,6 +159,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         // Internal deterministic failure seam; production always performs the real checks too.
         var beforeCurrency: @Sendable () throws -> Void = {}
         var identityRecordingError: Int32? = nil
+        var ownerEvent: (@Sendable (AudioSnapshotOwnerEvent) -> Void)? = nil
     }
     /// Exact generations revoked by one closure; only its matching stop may authorize unlink.
     struct Revocation: Sendable {
@@ -234,7 +235,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             var transferred = false
             defer { if !transferred { close(source) } }
             try roots.validateSource(locations, sourceFD: source)
-            let owner = try roots.acquireOwner()
+            let owner = try roots.acquireOwner(observer: hooks.ownerEvent)
             // The first cache qualification/open/marker check occurs only AFTER ownership.
             let destination = try roots.openDestination()
             let root = destination.url.appending(path: roots.namespaceLeaf)
@@ -285,6 +286,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     deinit {
+        owner.observeNamespaceDeinit()
         close(sourceFD)
         close(rootFD)
         // Owner/cache capabilities close only after this body, outside namespace state.
