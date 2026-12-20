@@ -293,7 +293,9 @@ import Testing
                 #expect(try leafState(saved.appending(path: "Library/Application Support")) == original)
                 #expect(try FileManager.default.contentsOfDirectory(atPath: replacement.data.path) == ["Library"])
                 #expect(
-                    try FileManager.default.contentsOfDirectory(atPath: replacement.library.path) == ["Application Support"])
+                    try FileManager.default.contentsOfDirectory(atPath: replacement.library.path) == [
+                        "Application Support"
+                    ])
             }
         }
 
