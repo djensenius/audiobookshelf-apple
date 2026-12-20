@@ -15,7 +15,7 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
     private struct State {
         var storage: AudioSnapshotStorage?
         /// At most the storage's active set and its candidate; strong, so they outlive an engine
-        /// that has not loaded them yet and are dropped when revoked.
+        /// that has not loaded them yet. Currency loss retains a revoked entry, never fallback.
         var admitted: [MediaKey: OwnedAudioSnapshotSet] = [:]
     }
     private let state = Mutex(State())
@@ -26,7 +26,11 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
     var storage: AudioSnapshotStorage? { state.withLock { $0.storage } }
 
     /// Creates this manager's snapshot namespace once; later calls return the same storage, never
-    /// another origin over the same root. Throws on platforms without protected creation (iOS).
+    /// another origin over the same root, even after terminal storage loss. This is NOT recovery;
+    /// explicit retirement/readmission remains #898 work. Throws without protected creation (iOS).
+    /// v1 owner exclusion requires the named namespace/.owner intact. Replacing either permits
+    /// another constructor/lock whose reclaim can delete old live clones. #920 must fix this
+    /// BEFORE any production install caller, admission, cache move or feature enablement.
     @discardableResult
     func installStorage() throws -> AudioSnapshotStorage {
         if let existing = storage { return existing }
@@ -59,17 +63,25 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
             set.abandonUnissuedProtection()
             throw error
         }
-        if set.isRevoked {
+        do {
+            try set.verifyCurrent()
+        } catch AudioSnapshotError.cacheUnavailable {
+            // Only terminal snapshot loss retains stale authority to prevent ordinary fallback.
+            throw AudioSnapshotError.cacheUnavailable
+        } catch {
+            // A deletion closure still drops admission. Do not resurrect its revoked owner if
+            // insertion raced closeAdmissions; release the removed strong reference unlocked.
             let dropped = state.withLock { state in
                 state.admitted[set.key] === set ? state.admitted.removeValue(forKey: set.key) : nil
             }
             withExtendedLifetime(dropped) {}
-            throw AudioSnapshotError.busy
+            throw error
         }
     }
 
     func admittedSet(for key: MediaKey) -> LocalAudioSetAdmission {
         guard let set = state.withLock({ $0.admitted[key] }) else { return .none }
+        // Currency performs filesystem I/O and can latch all slots: never hold the provider lock.
         guard !set.isRevoked else { return .revoked }
         let entries = set.entries.map {
             LocalAudioSetBinding.Entry(sourceIndex: $0.sourceIndex, track: $0.track, file: $0.file, url: $0.url)

@@ -6,7 +6,7 @@ import Synchronization
 
 package enum AudioSnapshotError: Error, Equatable {
     case unsupportedPlatform, unsafeSource, unsafeNamespace, invalidMetadata, limitExceeded
-    case capacityUnavailable, busy
+    case capacityUnavailable, busy, cacheUnavailable
     case system(String, Int32)
 }
 
@@ -30,7 +30,10 @@ package final class OwnedAudioSnapshotSet: Sendable {
         self.namespace = namespace
     }
 
+    /// Performs bounded synchronous filesystem I/O (up to 128 track checks plus ancestry).
+    /// Call outside ALL locks. Failure irreversibly revokes this namespace, including other slots.
     package var isRevoked: Bool { namespace.isRevoked(id) }
+    func verifyCurrent() throws { try namespace.verifyIssued(id) }
     func protectPlayback() throws { try namespace.protectPlayback(id) }
     func abandonUnissuedProtection() { namespace.abandonUnissuedProtection(id) }
 
@@ -52,6 +55,9 @@ package actor AudioSnapshotStorage {
 
     /// Only app-private Application Support is accepted by the package-facing constructor.
     /// iOS remains unsupported until creation-time protection has device validation.
+    /// v1 exclusion holds ONLY while the named namespace/.owner stay intact. Replacement can
+    /// give a fresh constructor a second lock; its abandoned reclaim can delete live old clones.
+    /// #920 must close this residual before ANY production install caller, admission or cache move.
     package init(locations: DownloadLocations) throws {
         let root = try AudioSourceRoot.qualify(locations: locations)
         namespace = try AudioSnapshotNamespace(locations: locations, qualifiedRoot: root)
@@ -106,6 +112,7 @@ package actor AudioSnapshotStorage {
                 try? set.revokeAndUnlink()
                 throw AudioSnapshotError.busy
             }
+            try namespace.verifyIssued(directory.id)
             return set
         } catch {
             namespace.released(directory.id)
@@ -133,18 +140,32 @@ package actor AudioSnapshotStorage {
 
 /// Immutable descriptors are held until every set releases this owner. Mutable slot state is
 /// protected by `state`; a unique operation token serializes filesystem mutation OUTSIDE it.
-/// Source traversal/cloning uses independent owned FDs and never changes namespace state.
+/// Source traversal/cloning retains independent owned FDs; clone facts are appended under state,
+/// then checked outside it. Published captures have immutable nonempty facts and a fixed generation.
 final class AudioSnapshotNamespace: @unchecked Sendable {
-    struct Directory: Sendable {
+    /// Shared immutable FD ownership keeps unlocked validation snapshots alive during reaping.
+    /// Slots are removed only while a local snapshot retains this object outside the mutex.
+    final class Directory: Sendable {
         let id: UUID
         let fd: Int32
         let url: URL
+
+        init(id: UUID, fd: Int32, url: URL) {
+            self.id = id
+            self.fd = fd
+            self.url = url
+        }
+
+        deinit { if fd >= 0 { close(fd) } }
     }
     struct Hooks: Sendable {
         var beforeCapture: (@Sendable () async throws -> Void)? = nil
         var beforeClone: @Sendable (Int) throws -> Void = { _ in }
         var verifyClone: @Sendable (Int) throws -> Void = { _ in }
         var beforeRemove: @Sendable () throws -> Void = {}
+        // Internal deterministic failure seam; production always performs the real checks too.
+        var beforeCurrency: @Sendable () throws -> Void = {}
+        var identityRecordingError: Int32? = nil
     }
     /// Exact generations revoked by one closure; only its matching stop may authorize unlink.
     struct Revocation: Sendable {
@@ -166,12 +187,32 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         var revoked = false
         var unlinked = false
         var unlinkAuthorized = true  // Unissued captures have no engine consumer.
+        var files: [CapturedFileIdentity] = []
+        var committed = false
+        var generation = UUID()
     }
+    enum CurrencyFailure: Sendable, Equatable {
+        case provenLoss, unsafeMetadata, inconclusive(Int32)
+
+        static func classify(_ error: any Error) -> Self {
+            if case AudioSnapshotError.system(_, let code) = error {
+                switch code {
+                case ENOENT, ESTALE: return .provenLoss
+                case EMFILE, ENFILE, ENOMEM, EINTR, EIO: return .inconclusive(code)
+                default: return .unsafeMetadata
+                }
+            }
+            return .unsafeMetadata
+        }
+    }
+
     private struct State {
         var slots: [UUID: Slot] = [:]
         var active: UUID?
         var cleanupFailed = false
         var operation: UUID?
+        var currencyFailure: CurrencyFailure?
+        var cacheUnavailable: Bool { currencyFailure != nil }
     }
     private let state = Mutex(State())
     private let root: URL
@@ -226,7 +267,10 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                 throw AudioSnapshotError.busy
             }
             try Self.verifyOwnerLock(rootFD: fd, lockFD: lock)
-            // Lock file is never unlinked/replaced, including while reclaiming abandoned sets.
+            // Lock file is never unlinked/replaced by us, including during reclamation.
+            // v1 LIMIT: external root/.owner replacement can split ownership. Terminal currency
+            // protects this instance, not a new constructor's lock inode. #920 must move the
+            // stable anchor outside the disposable tree before relocation or feature enablement.
             try Self.verifyBackupExclusion(root: root, fd: fd, establishing: true)
             // All processes using this namespace must hold the SAME exclusive owner lock.
             // A retained set keeps that lock held even when its storage actor is dropped.
@@ -244,24 +288,21 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     deinit {
-        let directories = state.withLock { Array($0.slots.values.map(\.directory)) }
-        for directory in directories where directory.fd >= 0 { close(directory.fd) }
+        // Directory owners are released with state after this body, outside any mutex.
         close(sourceFD)
         close(rootFD)
         close(lockFD)
     }
 
     func reserve(key: MediaKey) throws -> Directory {
-        try qualifiedRoot?.validate(locations: locations)
-        try verifySourceRoot(locations.downloadsRoot)
-        try Self.verifyOwnerLock(rootFD: rootFD, lockFD: lockFD)
-        try AudioSourceRoot.checkLocal(rootFD)
-        try Self.verifyBackupExclusion(root: root, fd: rootFD, establishing: false)
+        try verifyCaptureSource()
+        try verifyCurrency()
         try reap()
         let token = UUID()
         let id = UUID()
         let placeholder = Directory(id: id, fd: -1, url: root.appending(path: id.uuidString))
         try state.withLock { state in
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
             guard state.operation == nil, !state.cleanupFailed, state.slots.count < 2,
                 !state.slots.values.contains(where: { $0.revoked || $0.directory.id != state.active })
             else { throw AudioSnapshotError.busy }
@@ -303,8 +344,10 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     /// A handoff must first stop/release ALL old engine/input owners, then reap, then promote.
     /// A retained revoked old owner deliberately blocks promotion, not just new capture.
     func promoteCandidate(_ id: UUID) throws {
+        try verifyCurrency(id, requireCommitted: true)
         try reap()
         try state.withLock { state in
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
             guard state.operation == nil, let slot = state.slots[id], !slot.revoked, !slot.released,
                 state.active == nil || state.active == id
             else { throw AudioSnapshotError.busy }
@@ -313,7 +356,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     func isRevoked(_ id: UUID) -> Bool {
-        state.withLock { $0.slots[id].map { $0.revoked || $0.released } ?? true }
+        do { try verifyCurrency(id, requireCommitted: true); return false } catch { return true }
     }
 
     func released(_ id: UUID) {
@@ -325,7 +368,9 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     func protectPlayback(_ id: UUID) throws {
+        try verifyCurrency(id, requireCommitted: true)
         try state.withLock { state in
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
             guard let slot = state.slots[id], !slot.revoked, !slot.released, !slot.unlinked,
                 slot.unlinkAuthorized
             else {
@@ -368,19 +413,21 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                 }
             }) {
                 // No hooks, filesystem calls, FD closes or consumer destruction under state.
-                if !slot.unlinked { try Self.remove(directory: slot.directory, rootFD: rootFD, hooks: hooks) }
-                let closeFD = state.withLock { state -> Int32 in
+                if !slot.unlinked {
+                    // Loss never grants unlink authority. This branch still requires the original
+                    // gate ACK/final release; replacement roots are never traversed.
+                    try Self.remove(directory: slot.directory, files: slot.files, rootFD: rootFD, hooks: hooks)
+                }
+                state.withLock { state in
                     precondition(state.operation == token)
                     let id = slot.directory.id
                     state.slots[id]?.unlinked = true
                     if state.slots[id]?.released == true {
                         state.slots[id] = nil
                         if state.active == id { state.active = nil }
-                        return slot.directory.fd
                     }
-                    return -1
                 }
-                if closeFD >= 0 { close(closeFD) }
+                withExtendedLifetime(slot) {}
             }
             state.withLock { state in
                 precondition(state.operation == token)
@@ -431,14 +478,15 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             }
             let fd = openat(rootFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { throw AudioSnapshotError.unsafeNamespace }
-            defer { close(fd) }
+            let directory = Directory(id: id, fd: fd, url: root.appending(path: name))
             _ = try Self.checkDirectory(fd, privateAccess: true)
-            try remove(
-                directory: Directory(id: id, fd: fd, url: root.appending(path: name)), rootFD: rootFD, hooks: hooks)
+            try removeAbandoned(directory: directory, rootFD: rootFD, hooks: hooks)
         }
     }
 
-    private static func remove(directory: Directory, rootFD: Int32, hooks: Hooks) throws {
+    /// Constructor-only legacy cleanup, deliberately unchanged in v1 behavior. Its authority
+    /// depends on the named owner lock remaining genuine: #920 must close split-owner reclaim.
+    private static func removeAbandoned(directory: Directory, rootFD: Int32, hooks: Hooks) throws {
         try hooks.beforeRemove()
         let fd =
             directory.fd >= 0
@@ -463,6 +511,77 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         }
     }
 
+    /// Enumerate before deleting anything, refusing unknown names and oversized namespaces.
+    private static func knownFiles(in fd: Int32) throws -> [String] {
+        let scan = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard scan >= 0 else { throw AudioSnapshotError.system("open set listing", errno) }
+        guard let stream = fdopendir(scan) else {
+            close(scan)
+            throw AudioSnapshotError.system("open set stream", errno)
+        }
+        defer { closedir(stream) }
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else {
+                guard errno == 0 else { throw AudioSnapshotError.system("read set listing", errno) }
+                return names
+            }
+            let name = withUnsafePointer(to: entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+            }
+            if name == "." || name == ".." { continue }
+            guard names.count < AudioSnapshotStorage.maximumTracks, let index = Int(name),
+                (0..<AudioSnapshotStorage.maximumTracks).contains(index), String(index) == name
+            else { throw AudioSnapshotError.unsafeNamespace }
+            names.append(name)
+        }
+    }
+
+    private static func namedSetExists(_ directory: Directory, rootFD: Int32) throws -> Bool {
+        var named = stat()
+        guard fstatat(rootFD, directory.id.uuidString, &named, AT_SYMLINK_NOFOLLOW) == 0 else {
+            if errno == ENOENT { return false }
+            throw AudioSnapshotError.system("stat cleanup set", errno)
+        }
+        // A provisional directory that could not be opened has no proven ownership: preserve it.
+        guard directory.fd >= 0 else { throw AudioSnapshotError.unsafeNamespace }
+        let pinned = try checkDirectory(directory.fd, privateAccess: true)
+        guard named.st_dev == pinned.st_dev, named.st_ino == pinned.st_ino,
+            named.st_mode == pinned.st_mode, named.st_uid == pinned.st_uid
+        else { throw AudioSnapshotError.unsafeNamespace }
+        return true
+    }
+
+    private static func remove(
+        directory: Directory, files: [CapturedFileIdentity], rootFD: Int32, hooks: Hooks
+    ) throws {
+        try hooks.beforeRemove()
+        guard try namedSetExists(directory, rootFD: rootFD) else { return }
+        let names = try knownFiles(in: directory.fd)
+        let expected = Dictionary(uniqueKeysWithValues: files.map { ($0.name, $0) })
+        guard names.allSatisfy({ expected[$0] != nil }) else { throw AudioSnapshotError.unsafeNamespace }
+        for file in files {
+            var info = stat()
+            if fstatat(directory.fd, file.name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { continue }
+                throw AudioSnapshotError.system("stat cleanup clone", errno)
+            }
+            guard file.matches(info), info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+                info.st_nlink == 1
+            else { throw AudioSnapshotError.unsafeNamespace }
+            guard unlinkat(directory.fd, file.name, 0) == 0 else {
+                if errno == ENOENT { continue }
+                throw AudioSnapshotError.system("unlink clone", errno)
+            }
+        }
+        // Recheck immediately before rmdir: never remove an empty same-name foreign replacement.
+        guard try namedSetExists(directory, rootFD: rootFD) else { return }
+        if unlinkat(rootFD, directory.id.uuidString, AT_REMOVEDIR) != 0, errno != ENOENT {
+            throw AudioSnapshotError.system("remove set", errno)
+        }
+    }
+
     func verifySourceRoot(_ url: URL) throws {
         let fd = try Self.openDirectory(url)
         defer { close(fd) }
@@ -473,18 +592,128 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         else { throw AudioSnapshotError.unsafeSource }
     }
 
+    private func verifyCaptureSource() throws {
+        // Source loss rejects this capture only. Issued clones deliberately outlive Downloads.
+        // Keep these original source errors outside the terminal snapshot-currency catch.
+        do {
+            try qualifiedRoot?.validate(locations: locations)
+            try verifySourceRoot(locations.downloadsRoot)
+        } catch {
+            let sourceError = error
+            // validate(locations:) also checks ancestry. Independently establish snapshot
+            // currency once, without feeding the source error into its latch/classifier.
+            // A generation-only busy result does not rewrite the original source error.
+            do { try verifyCurrency() } catch AudioSnapshotError.busy {}
+            throw sourceError
+        }
+    }
+
     func verifyDestination(_ directory: Directory) throws {
-        // Capture may have suspended for capacity/item exclusion since reserve. Recheck before
-        // the first clone and publication; no root/gate mutex is acquired by these FD checks.
-        try qualifiedRoot?.validate(locations: locations)
-        try verifySourceRoot(locations.downloadsRoot)
-        try Self.verifyOwnerLock(rootFD: rootFD, lockFD: lockFD)
-        let expected = try Self.checkDirectory(directory.fd, privateAccess: true)
-        var named = stat()
-        guard fstatat(rootFD, directory.id.uuidString, &named, AT_SYMLINK_NOFOLLOW) == 0,
-            named.st_ino == expected.st_ino, named.st_dev == expected.st_dev
-        else { throw AudioSnapshotError.unsafeNamespace }
-        try Self.verifyBackupExclusion(root: root, fd: rootFD, establishing: false)
+        try verifyCaptureSource()
+        try verifyCurrency(directory.id)
+    }
+
+    /// Record immediately after fstat, including provisional captures that later fail validation.
+    /// Unrecorded/unknown names are preserved by cleanup, never guessed to be ours.
+    func recordClone(_ file: CapturedFileIdentity, in directory: Directory) throws {
+        if let code = hooks.identityRecordingError {
+            throw AudioSnapshotError.system("record clone identity", code)
+        }
+        try state.withLock { state in
+            guard let slot = state.slots[directory.id], !slot.committed,
+                slot.files.count < AudioSnapshotStorage.maximumTracks,
+                file.name == String(slot.files.count)
+            else { throw AudioSnapshotError.busy }
+            state.slots[directory.id]?.files.append(file)
+            state.slots[directory.id]?.generation = UUID()
+            // Even a concurrent latch must retain ownership knowledge for this just-created file.
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
+        }
+    }
+
+    func verifyIssued(_ id: UUID) throws { try verifyCurrency(id, requireCommitted: true) }
+
+    func commitCapture(_ directory: Directory, files: [CapturedFileIdentity]) throws {
+        try verifyDestination(directory)
+        try state.withLock { state in
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
+            guard let slot = state.slots[directory.id], !slot.revoked, !slot.released,
+                !slot.committed, !files.isEmpty, files.count <= AudioSnapshotStorage.maximumTracks,
+                slot.files == files
+            else { throw AudioSnapshotError.busy }
+            state.slots[directory.id]?.committed = true
+            state.slots[directory.id]?.generation = UUID()
+        }
+        try verifyCurrency(directory.id, requireCommitted: true)
+    }
+
+    /// Inconclusive errors are deliberately terminal too. Repaired paths or same-manager
+    /// installation cannot resurrect an observed input authority. Never call under any lock.
+    private func verifyCurrency(_ id: UUID? = nil, requireCommitted: Bool = false) throws {
+        let slots = try state.withLock { state -> [Slot] in
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
+            if let id {
+                guard let slot = state.slots[id], !slot.revoked, !slot.released, !slot.unlinked,
+                    !requireCommitted || (slot.committed && !slot.files.isEmpty)
+                else { throw AudioSnapshotError.busy }
+                return [slot]
+            }
+            return state.slots.values.filter { !$0.revoked && !$0.released && !$0.unlinked }
+        }
+        var checkingSlot: UUID?
+        do {
+            try hooks.beforeCurrency()
+            try qualifiedRoot?.validateSnapshotAncestry()
+            try Self.verifyOwnerLock(rootFD: rootFD, lockFD: lockFD)
+            try AudioSourceRoot.checkLocal(rootFD)
+            try Self.verifyBackupExclusion(root: root, fd: rootFD, establishing: false)
+            for slot in slots {
+                checkingSlot = slot.directory.id
+                guard try Self.namedSetExists(slot.directory, rootFD: rootFD) else {
+                    throw AudioSnapshotError.unsafeNamespace
+                }
+                for file in slot.files {
+                    var named = stat()
+                    guard fstatat(slot.directory.fd, file.name, &named, AT_SYMLINK_NOFOLLOW) == 0 else {
+                        throw AudioSnapshotError.system("stat current clone", errno)
+                    }
+                    guard file.matches(named) else { throw AudioSnapshotError.unsafeNamespace }
+                    let clone = openat(
+                        slot.directory.fd, file.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                    guard clone >= 0 else { throw AudioSnapshotError.system("open current clone", errno) }
+                    defer { close(clone) }
+                    let pinned = try Self.checkFile(clone)  // Includes the current extended ACL.
+                    guard file.matches(pinned) else { throw AudioSnapshotError.unsafeNamespace }
+                    var after = stat()
+                    guard fstatat(slot.directory.fd, file.name, &after, AT_SYMLINK_NOFOLLOW) == 0 else {
+                        throw AudioSnapshotError.system("restat current clone", errno)
+                    }
+                    guard file.matches(after) else { throw AudioSnapshotError.unsafeNamespace }
+                }
+            }
+        } catch {
+            let unavailable = state.withLock { state in
+                // Ignore a track/set observation invalidated by deliberate concurrent cleanup.
+                // Root/owner failure always latches. Appending clone facts cannot invalidate a
+                // failed observation of earlier immutable facts; success needs an exact generation.
+                if let checkingSlot {
+                    guard let slot = state.slots[checkingSlot], !slot.revoked, !slot.released, !slot.unlinked
+                    else { return state.cacheUnavailable }
+                }
+                state.currencyFailure = CurrencyFailure.classify(error)
+                for id in Array(state.slots.keys) { state.slots[id]?.revoked = true }
+                return true
+            }
+            throw unavailable ? AudioSnapshotError.cacheUnavailable : AudioSnapshotError.busy
+        }
+        try state.withLock { state in
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
+            guard slots.allSatisfy({ snapshot in
+                state.slots[snapshot.directory.id].map {
+                    $0.generation == snapshot.generation && !$0.revoked && !$0.released && !$0.unlinked
+                } == true
+            }) else { throw AudioSnapshotError.busy }
+        }
     }
 
     /// Foundation's backup API is PATH-based, not FD-atomic. Bracket it with pinned-identity

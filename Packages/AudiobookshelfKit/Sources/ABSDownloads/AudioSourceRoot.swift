@@ -77,6 +77,13 @@ public final class AudioSourceRoot: Sendable {
         guard source.st_dev == root.st_dev else { throw AudioSnapshotError.unsafeNamespace }
     }
 
+    /// Snapshot use depends on the qualified private ancestry, not the original Downloads name.
+    /// Internal only: this checks existing pins and mints no new source-selection authority.
+    func validateSnapshotAncestry() throws {
+        if let origin { try origin.validateIdentity() }
+        try validateIdentity()
+    }
+
     /// Bind namespace creation's actual descriptors to this capability immediately before mkdirat.
     /// The source is compared to Downloads opened relative to the pinned root, not a caller URL.
     func validateNamespaceDescriptors(parentFD: Int32, sourceFD: Int32) throws {

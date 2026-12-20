@@ -29,6 +29,7 @@ import Testing
         }
         private func makeEnv(
             hooks: AudioSnapshotNamespace.Hooks = .init(), gate: LocalAudioSourceGate = .init(),
+            ordinaryFileAccess: @escaping @Sendable (String) -> Void = { _ in },
             items: @escaping @MainActor (LocalItemStore) -> any LocalItemReading = { $0 }
         ) async throws -> Env {
             let fixture = try await DownloadedAudioPlaybackFixture.makeManagerFixture()
@@ -41,7 +42,10 @@ import Testing
                 serviceFactory: { fixture, progress in
                     LocalPlaybackSessionService(
                         serverConnectionID: fixture.connectionID, items: items(fixture.localItems), progress: progress,
-                        fileURL: { try fixture.locations.fileURL(forRelativePath: $0) },
+                        fileURL: {
+                            ordinaryFileAccess($0)
+                            return try fixture.locations.fileURL(forRelativePath: $0)
+                        },
                         audioSets: manager.audioSetProvider)
                 },
                 coordinatorFactory: { engine, sessions, held, policy, recoveryWait in
@@ -64,6 +68,243 @@ import Testing
                 serverAddress: "https://abs.example.com", serverUserID: "usr_1")
             try env.playback.manager.audioSets.admit(set)
             return set
+        }
+
+        enum CurrencyLoss: CaseIterable, Sendable {
+            case namespace, set, firstClone, lastClone
+        }
+
+        private func lose(_ set: OwnedAudioSnapshotSet, in env: Env, kind: CurrencyLoss, replacement: Bool) throws {
+            let first = try #require(set.entries.first?.url)
+            let target: URL
+            switch kind {
+            case .namespace: target = first.deletingLastPathComponent().deletingLastPathComponent()
+            case .set: target = first.deletingLastPathComponent()
+            case .firstClone: target = first
+            case .lastClone: target = try #require(set.entries.last?.url)
+            }
+            var original = stat()
+            try #require(lstat(target.path, &original) == 0)
+            let displaced = env.playback.fixture.root.appending(path: "displaced-" + UUID().uuidString)
+            try FileManager.default.moveItem(at: target, to: displaced)
+            if replacement {
+                if original.st_mode & S_IFMT == S_IFDIR {
+                    try FileManager.default.createDirectory(
+                        at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                } else {
+                    try Data(contentsOf: displaced).write(to: target)
+                    try #require(chmod(target.path, original.st_mode & 0o777) == 0)
+                }
+                var foreign = stat()
+                try #require(lstat(target.path, &foreign) == 0)
+                #expect(foreign.st_ino != original.st_ino && foreign.st_mode == original.st_mode)
+                if original.st_mode & S_IFMT == S_IFREG { #expect(foreign.st_size == original.st_size) }
+            }
+        }
+
+        @Test(arguments: CurrencyLoss.allCases, [false, true])
+        func preferringServiceCurrentAndRequiredRefuseLostAuthorityWithoutAnyFallback(
+            kind: CurrencyLoss, replacement: Bool
+        ) async throws {
+            let accesses = Mutex<[String]>([])
+            let env = try await makeEnv(ordinaryFileAccess: { path in accesses.withLock { $0.append(path) } })
+            let item = try await env.playback.download(Audio.wavBook())
+            let set = try await admit(env, item)
+            guard case .admitted(let binding) = env.playback.manager.audioSetProvider.admittedSet(for: set.key) else {
+                throw AudioSnapshotError.busy
+            }
+            let (_, _, remote) = env.playback.coordinator(remote: true)
+            let service = PreferringLocalSessionService(local: remote.inner, remote: remote)
+            try lose(set, in: env, kind: kind, replacement: replacement)
+            let intents: [LocalAudioSetIntent] = [.current, .required(binding)]
+            for intent in intents {
+                await #expect(throws: LocalPlaybackError.audioSetUnavailable(set.key)) {
+                    try await service.startSession(
+                        itemID: item.libraryItemId, episodeID: nil, forceTranscode: false, audioSet: intent)
+                }
+            }
+            #expect(binding.isRevoked)
+            guard case .revoked = env.playback.manager.audioSetProvider.admittedSet(for: set.key) else {
+                Issue.record("Lost admission must stay revoked, not disappear into ordinary files")
+                return
+            }
+            #expect(accesses.withLock { $0.isEmpty })
+            #expect(remote.starts.withLock { $0.isEmpty })
+            #expect(remote.resolved.withLock { $0.isEmpty })
+            // Ordinary originals still exist. A different explicit key remains playable.
+            let other = try await env.playback.download(Audio.wavBook(id: "li_other"))
+            let session = try await service.startSession(itemID: other.libraryItemId, episodeID: nil)
+            let stream = try await service.resolveStream(for: session)
+            let ordinary = try other.files.filter { $0.kind == .audio }.map {
+                try env.playback.fixture.locations.fileURL(forRelativePath: $0.relativePath)
+            }
+            #expect(stream.audioSet == nil)
+            #expect(Set(stream.urls) == Set(ordinary))
+            #expect(!accesses.withLock { $0.isEmpty })
+            #expect(remote.starts.withLock { $0.isEmpty })
+            try await service.closeSession(id: session.id, report: nil)
+        }
+
+        @Test func aLossDuringFinalAdmissionVerificationRetainsARevokedProviderEntry() async throws {
+            let armed = Mutex(false)
+            let checks = Mutex(0)
+            let env = try await makeEnv(hooks: .init(beforeCurrency: {
+                guard armed.withLock({ $0 }) else { return }
+                let check = checks.withLock { $0 += 1; return $0 }
+                // Admission first protects, inserts under the provider lock, then verifies.
+                if check == 2 { throw AudioSnapshotError.system("generated final admission I/O", EIO) }
+            }))
+            let item = try await env.playback.download(Audio.wavBook())
+            let key = env.playback.fixture.key(Audio.wavBook())
+            let set = try await env.storage.capture(
+                using: env.playback.manager, key: key,
+                serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+            armed.withLock { $0 = true }
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try env.playback.manager.audioSets.admit(set) }
+            armed.withLock { $0 = false }
+            #expect(checks.withLock { $0 } == 2)
+            guard case .revoked = env.playback.manager.audioSetProvider.admittedSet(for: key) else {
+                Issue.record("Failed final verification must not remove an inserted admission")
+                return
+            }
+            let (coordinator, engine, remote) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId)
+            #expect(coordinator.error == .downloadFilesMissing(key))
+            #expect(engine.state == .idle)
+            #expect(remote.starts.withLock { $0.isEmpty })
+        }
+
+        @Test(arguments: [false, true])
+        func aClosureDuringFinalAdmissionVerificationDropsItsOwnerAndDoesNotBlockRecapture(
+            closeAdmissions: Bool
+        ) async throws {
+            let armed = Mutex(false)
+            let checks = Mutex(0)
+            let action = Mutex<(@Sendable () -> Void)?>(nil)
+            let receipt = Mutex<(LocalAudioSourceGate.Closure, AudioSnapshotNamespace.Revocation)?>(nil)
+            defer {
+                let dropped = action.withLock { value in let old = value; value = nil; return old }
+                withExtendedLifetime(dropped) {}
+            }
+            let env = try await makeEnv(hooks: .init(beforeCurrency: {
+                guard armed.withLock({ $0 }) else { return }
+                let check = checks.withLock { $0 += 1; return $0 }
+                if check == 2 { action.withLock({ $0 })?() }
+            }))
+            _ = try await env.playback.download(Audio.wavBook())
+            let key = env.playback.fixture.key(Audio.wavBook())
+            var set: OwnedAudioSnapshotSet? = try await env.storage.capture(
+                using: env.playback.manager, key: key,
+                serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+            weak var releasedSet = set
+            let sources = env.playback.manager.audioSets
+            let gate = env.gate
+            let storage = env.storage
+            action.withLock { value in
+                value = {
+                    let closure = gate.beginClosing(key)
+                    let revoked: AudioSnapshotNamespace.Revocation?
+                    if closeAdmissions {
+                        revoked = sources.closeAdmissions(for: closure)
+                    } else {
+                        // Model a closure whose provider-drop already preceded insertion: only
+                        // its slot revocation is visible now, so final verification must drop it.
+                        revoked = storage.revokeSlots(for: closure)
+                    }
+                    if let revoked { receipt.withLock { $0 = (closure, revoked) } }
+                }
+            }
+            armed.withLock { $0 = true }
+            #expect(throws: AudioSnapshotError.busy) { try sources.admit(#require(set)) }
+            armed.withLock { $0 = false }
+            #expect(checks.withLock { $0 } == 2)
+            #expect(sources.admittedSet(for: key).isNone)
+            let (closure, revoked) = try #require(receipt.withLock { $0 })
+            defer { closure.finish() }
+            revoked.authorizeUnlink(after: await gate.stopPlayback(for: closure))
+            try await env.storage.retryCleanup()
+            set = nil
+            #expect(releasedSet == nil)
+            try await env.storage.retryCleanup()
+            closure.finish()
+            let fresh = try await env.storage.capture(
+                using: env.playback.manager, key: key,
+                serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+            #expect(!fresh.isRevoked)
+            #expect(sources.admittedSet(for: key).isNone)
+        }
+
+        enum RequiredReuse: CaseIterable, Sendable { case automaticRecovery, resume, sameKeyPlay }
+
+        @Test(arguments: RequiredReuse.allCases, [false, true])
+        func preferringCoordinatorRecoveryAndResumeKeepLostRequiredBinding(
+            reuse: RequiredReuse, replacement: Bool
+        ) async throws {
+            let accesses = Mutex<[String]>([])
+            let env = try await makeEnv(ordinaryFileAccess: { path in accesses.withLock { $0.append(path) } })
+            let item = try await env.playback.download(Audio.wavBook())
+            let set = try await admit(env, item)
+            let (coordinator, engine, remote) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId)
+            try #require(await env.playback.untilLoaded(coordinator))
+            env.playback.manager.audioSets.withdraw(set.key)
+            try lose(set, in: env, kind: .lastClone, replacement: replacement)
+            if reuse == .automaticRecovery {
+                engine.onEvent?(networkFailure())
+                #expect(await env.playback.eventually { coordinator.phase == .unloaded && !coordinator.isRecovering })
+            } else {
+                engine.onEvent?(.failed(.playerFailed(
+                    PlaybackFailure(kind: .tls, domain: "generated-fatal", code: -1, description: "fatal"))))
+                #expect(coordinator.phase == .unloaded)
+                if reuse == .resume { await coordinator.resume() } else {
+                    await coordinator.play(itemID: item.libraryItemId)
+                }
+            }
+            #expect(coordinator.error == .downloadFilesMissing(set.key))  // #898 must fix cache-loss UX.
+            #expect(engine.state == .idle)
+            #expect(accesses.withLock { $0.isEmpty })
+            #expect(remote.starts.withLock { $0.isEmpty })
+            #expect(remote.resolved.withLock { $0.isEmpty })
+        }
+
+        @Test(arguments: [false, true])
+        func lossBetweenResolutionAndEngineLoadIsRejectedByCurrentUse(replacement: Bool) async throws {
+            let env = try await makeEnv()
+            let item = try await env.playback.download(Audio.wavBook())
+            let set = try await admit(env, item)
+            let held = StubGate()
+            defer { held.open() }
+            env.playback.held.sessionGate.withLock { $0 = held }
+            let (coordinator, engine, remote) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            let start = Task { @MainActor in await coordinator.play(itemID: item.libraryItemId) }
+            try #require(await env.playback.eventually { env.playback.held.sessionArrived.withLock { $0 } })
+            try lose(set, in: env, kind: .firstClone, replacement: replacement)
+            held.open()
+            await start.value
+            #expect(coordinator.error == .downloadFilesMissing(set.key))
+            #expect(engine.state == .idle)
+            #expect(coordinator.phase == .unloaded)
+            #expect(remote.starts.withLock { $0.isEmpty })
+        }
+
+        @Test func currencyLossDoesNotStopAnUnrelatedOrdinaryPlayer() async throws {
+            let env = try await makeEnv()
+            let item = try await env.playback.download(Audio.wavBook())
+            let set = try await admit(env, item)
+            let other = try await env.playback.download(Audio.wavBook(id: "li_other"))
+            let (coordinator, engine, remote) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: other.libraryItemId)
+            try #require(await env.playback.untilLoaded(coordinator))
+            try lose(set, in: env, kind: .firstClone, replacement: false)
+            #expect(set.isRevoked)
+            #expect(coordinator.phase == .loaded)
+            #expect(engine.state != .idle)
+            #expect(coordinator.mediaKey?.libraryItemId == other.libraryItemId)
+            #expect(remote.starts.withLock { $0.isEmpty })
         }
 
         @Test func ordinaryDownloadPlaysItsOwnFilesWhenNoSetIsAdmitted() async throws {

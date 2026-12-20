@@ -76,6 +76,600 @@ import Testing
                 serverAddress: "https://abs.example.com", serverUserID: "usr_1")
         }
 
+        enum LostName: String, CaseIterable, Sendable {
+            case namespace, owner, set, firstClone, lastClone
+        }
+
+        private static func target(_ kind: LostName, set: OwnedAudioSnapshotSet) throws -> URL {
+            let first = try #require(set.entries.first?.url)
+            switch kind {
+            case .namespace: return first.deletingLastPathComponent().deletingLastPathComponent()
+            case .owner: return first.deletingLastPathComponent().deletingLastPathComponent().appending(path: ".owner")
+            case .set: return first.deletingLastPathComponent()
+            case .firstClone: return first
+            case .lastClone: return try #require(set.entries.last?.url)
+            }
+        }
+
+        /// Keep the displaced object alive so a same-byte replacement cannot recycle its inode.
+        private static func displace(_ target: URL, replacement: Bool, fixtureRoot: URL) throws -> URL {
+            var original = stat()
+            #expect(lstat(target.path, &original) == 0)
+            let displaced = fixtureRoot.appending(path: "displaced-" + UUID().uuidString)
+            try FileManager.default.moveItem(at: target, to: displaced)
+            if replacement {
+                if original.st_mode & S_IFMT == S_IFDIR {
+                    try FileManager.default.createDirectory(
+                        at: target, withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: NSNumber(value: original.st_mode & 0o777)])
+                } else {
+                    try Data(contentsOf: displaced).write(to: target)
+                    #expect(chmod(target.path, original.st_mode & 0o777) == 0)
+                }
+                var foreign = stat()
+                #expect(lstat(target.path, &foreign) == 0)
+                #expect(original.st_ino != foreign.st_ino)
+                #expect(original.st_mode == foreign.st_mode)
+                if original.st_mode & S_IFMT == S_IFREG {
+                    #expect(original.st_size == foreign.st_size)
+                    #expect(try Data(contentsOf: displaced) == Data(contentsOf: target))
+                }
+            }
+            return displaced
+        }
+
+        @Test(arguments: LostName.allCases, [false, true])
+        func missingOrSameByteReplacementLatchesAllSlotsAndRestorationCannotRecover(
+            kind: LostName, replacement: Bool
+        ) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let active = try await capture(storage, fixture)
+            try await storage.promoteCandidate(active)
+            let candidate = try await capture(storage, fixture)
+            let manager = fixture.makeManager()
+            manager.audioSets.install(storage)
+            let target = try Self.target(kind, set: active)
+            let displaced = try Self.displace(target, replacement: replacement, fixtureRoot: fixture.root)
+            #expect(active.isRevoked)
+            #expect(candidate.isRevoked)
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try candidate.protectPlayback() }
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try manager.audioSets.admit(candidate) }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) {
+                try await storage.promoteCandidate(candidate)
+            }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+            if replacement { try FileManager.default.removeItem(at: target) }
+            try FileManager.default.moveItem(at: displaced, to: target)
+            #expect(active.isRevoked && candidate.isRevoked)
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+            // v1 cannot exclude a DIFFERENT constructor after root/.owner replacement. #920
+            // must provide that guarantee; do not assert nonexistent durable-anchor safety here.
+        }
+
+        @Test(arguments: [ENOENT, ESTALE, EMFILE, ENFILE, ENOMEM, EINTR, EIO])
+        func provenAndInconclusiveCurrencyErrorsAreTerminal(code: Int32) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let failure = Mutex<Int32?>(nil)
+            let storage = try storage(fixture, hooks: .init(beforeCurrency: {
+                if let code = failure.withLock({ $0 }) {
+                    throw AudioSnapshotError.system("generated currency failure", code)
+                }
+            }))
+            let set = try await capture(storage, fixture)
+            failure.withLock { $0 = code }
+            #expect(set.isRevoked)
+            let expected: AudioSnapshotNamespace.CurrencyFailure =
+                (code == ENOENT || code == ESTALE) ? .provenLoss : .inconclusive(code)
+            #expect(AudioSnapshotNamespace.CurrencyFailure.classify(
+                AudioSnapshotError.system("generated currency failure", code)) == expected)
+            failure.withLock { $0 = nil }
+            #expect(set.isRevoked)
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try set.protectPlayback() }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+        }
+
+        private struct ForeignSetFacts: Sendable {
+            let directory: URL
+            let directoryIdentity: CapturedFileIdentity
+            let trackIdentity: CapturedFileIdentity
+            let bytes: Data
+        }
+
+        private static func expectForeignSetPreserved(_ facts: ForeignSetFacts) throws {
+            var directory = stat()
+            #expect(lstat(facts.directory.path, &directory) == 0)
+            #expect(facts.directoryIdentity.matches(directory))
+            let track = facts.directory.appending(path: "0")
+            var file = stat()
+            #expect(lstat(track.path, &file) == 0)
+            #expect(facts.trackIdentity.matches(file))
+            #expect(try Data(contentsOf: track) == facts.bytes)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: facts.directory.path) == ["0"])
+        }
+
+        @Test(arguments: [0, 1, 3], [false, true])
+        func inFlightLossBeforeFirstBetweenAndAfterLastClonePublishesNothing(
+            boundary: Int, replacement: Bool
+        ) async throws {
+            let fixture = try await makeFixture()
+            let item = try await prepare(fixture)
+            let root = fixture.root.appending(path: "AudioSourceSets")
+            let removed = Mutex<URL?>(nil)
+            let foreign = Mutex<ForeignSetFacts?>(nil)
+            let lose: @Sendable () throws -> Void = {
+                let names = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0 != ".owner" }
+                let name = try #require(names.first)
+                let set = root.appending(path: name)
+                let displaced = try Self.displace(set, replacement: replacement, fixtureRoot: fixture.root)
+                removed.withLock { $0 = displaced }
+                if replacement {
+                    let track = set.appending(path: "0")
+                    let bytes = Data("foreign in-flight replacement".utf8)
+                    try bytes.write(to: track)
+                    var directoryInfo = stat()
+                    var trackInfo = stat()
+                    try #require(lstat(set.path, &directoryInfo) == 0 && lstat(track.path, &trackInfo) == 0)
+                    let facts = ForeignSetFacts(
+                        directory: set, directoryIdentity: CapturedFileIdentity(name: name, info: directoryInfo),
+                        trackIdentity: CapturedFileIdentity(name: "0", info: trackInfo), bytes: bytes)
+                    foreign.withLock { $0 = facts }
+                }
+            }
+            let storage = try storage(fixture, hooks: .init(
+                beforeClone: { index in if index == boundary { try lose() } },
+                verifyClone: { index in if boundary == 3 && index == 2 { try lose() } }))
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+            #expect(removed.withLock { $0 } != nil)
+            if replacement {
+                let facts = try #require(foreign.withLock { $0 })
+                try Self.expectForeignSetPreserved(facts)
+                await #expect(throws: AudioSnapshotError.unsafeNamespace) { try await storage.retryCleanup() }
+                await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+                #expect(try snapshotDirectories(fixture) == [facts.directory.lastPathComponent])
+                try Self.expectForeignSetPreserved(facts)
+            }
+            #expect(try await fixture.localItems.item(id: item.id) == item)
+            for (index, file) in item.files.filter({ $0.kind == .audio }).enumerated() {
+                let original = try fixture.locations.fileURL(forRelativePath: file.relativePath)
+                #expect(try Data(contentsOf: original) == Data("generated track \(index)".utf8))
+            }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+        }
+
+        @Test func anOpenDescriptorMayDrainButFreshUseRevokesWithoutDeletingOtherTracks() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let set = try await capture(storage, fixture)
+            try set.protectPlayback()
+            let first = try #require(set.entries.first?.url)
+            let handle = try FileHandle(forReadingFrom: first)
+            defer { try? handle.close() }
+            let bytes = try Data(contentsOf: first)
+            try FileManager.default.removeItem(at: first)
+            #expect(try handle.readToEnd() == bytes)
+            #expect(set.isRevoked)
+            try await storage.retryCleanup()
+            #expect(set.entries.dropFirst().allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) })
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try set.protectPlayback() }
+            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+        }
+
+        @Test(arguments: [LostName.set, .firstClone, .lastClone])
+        func authorizedCleanupPreservesSameNameForeignReplacements(kind: LostName) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let set = try await capture(storage, fixture)
+            let target = try Self.target(kind, set: set)
+            _ = try Self.displace(target, replacement: true, fixtureRoot: fixture.root)
+            var foreign = stat()
+            #expect(lstat(target.path, &foreign) == 0)
+            #expect(set.isRevoked)
+            #expect(throws: AudioSnapshotError.unsafeNamespace) { try set.revokeAndUnlink() }
+            var remaining = stat()
+            #expect(lstat(target.path, &remaining) == 0)
+            #expect(remaining.st_ino == foreign.st_ino && remaining.st_dev == foreign.st_dev)
+            // Directory replacements are empty: rmdir must not delete them either.
+            if kind == .set {
+                #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+            }
+        }
+
+        @Test func cleanupRefusesUnknownNamesBeforeDeletingAnyKnownClone() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let set = try await capture(storage, fixture)
+            let unknown = try #require(set.entries.first?.url).deletingLastPathComponent().appending(path: "foreign")
+            try Data("generated unknown".utf8).write(to: unknown)
+            #expect(throws: AudioSnapshotError.unsafeNamespace) { try set.revokeAndUnlink() }
+            #expect(set.entries.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) })
+            #expect(try Data(contentsOf: unknown) == Data("generated unknown".utf8))
+        }
+
+        @Test func lossDoesNotAuthorizeUnlinkAndOnlyMatchingStopAcknowledgmentDoes() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let set = try await capture(storage, fixture)
+            try set.protectPlayback()
+            let first = try #require(set.entries.first?.url)
+            try FileManager.default.removeItem(at: first)
+            #expect(set.isRevoked)
+            try await storage.retryCleanup()
+            let remaining = set.entries.dropFirst().map(\.url)
+            #expect(remaining.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            let gate = LocalAudioSourceGate()
+            let closure = gate.beginClosing(set.key)
+            defer { closure.finish() }
+            let revocation = storage.revokeSlots(for: closure)
+            let foreign = gate.beginClosing(MediaKey(
+                serverConnectionID: set.key.serverConnectionID, libraryItemId: "unrelated-generated"))
+            defer { foreign.finish() }
+            revocation.authorizeUnlink(after: await gate.stopPlayback(for: foreign))
+            try await storage.retryCleanup()
+            #expect(remaining.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            revocation.authorizeUnlink(after: await gate.stopPlayback(for: closure))
+            try await storage.retryCleanup()
+            #expect(remaining.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+            #expect(set.isRevoked)  // ACK unlinked, but retained invalid owner still holds the slot.
+        }
+
+        @Test func finalOwnerReleaseAllowsMissingCloneCleanupButManagerInstallIsNeverRecovery() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let manager = fixture.makeManager()
+            let storage = try storage(fixture)
+            manager.audioSets.install(storage)
+            var set: OwnedAudioSnapshotSet? = try await capture(storage, fixture, manager: manager)
+            try set?.protectPlayback()
+            let urls = try #require(set).entries.map(\.url)
+            try FileManager.default.removeItem(at: #require(urls.first))
+            #expect(set?.isRevoked == true)
+            #expect(try manager.audioSets.installStorage() === storage)
+            set = nil
+            try await storage.retryCleanup()
+            #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+        }
+
+        @Test func emptyProvisionalIdentityListCannotBecomeAnIssuedSet() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let namespace = try AudioSnapshotNamespace(locations: fixture.locations)
+            let directory = try namespace.reserve(key: fixture.key(LibraryItemFixtures.book()))
+            #expect(throws: AudioSnapshotError.busy) { try namespace.commitCapture(directory, files: []) }
+            #expect(throws: AudioSnapshotError.busy) { try namespace.verifyIssued(directory.id) }
+            namespace.released(directory.id)
+            try namespace.reap()
+            #expect(try snapshotDirectories(fixture).isEmpty)
+        }
+
+        @Test func oldCleanupCannotChangeAReplacementNamespaceWithIdenticalSetAndTrackNames() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            var set: OwnedAudioSnapshotSet? = try await capture(storage, fixture)
+            try set?.protectPlayback()
+            let entries = try #require(set).entries
+            let id = try #require(set).id
+            let root = fixture.root.appending(path: "AudioSourceSets")
+            _ = try Self.displace(root, replacement: true, fixtureRoot: fixture.root)
+            let foreignSet = root.appending(path: id.uuidString)
+            try FileManager.default.createDirectory(
+                at: foreignSet, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let owner = root.appending(path: ".owner")
+            try Data("foreign-owner".utf8).write(to: owner)
+            #expect(chmod(owner.path, 0o600) == 0)
+            let tracks = entries.map { foreignSet.appending(path: $0.url.lastPathComponent) }
+            for track in tracks { try Data("foreign track \(track.lastPathComponent)".utf8).write(to: track) }
+            let paths = [root, owner, foreignSet] + tracks
+            let identities = try paths.map { path -> CapturedFileIdentity in
+                var info = stat()
+                try #require(lstat(path.path, &info) == 0)
+                return CapturedFileIdentity(name: path.path, info: info)
+            }
+            let contents = try ([owner] + tracks).map { try Data(contentsOf: $0) }
+            let rootNames = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+            let setNames = try FileManager.default.contentsOfDirectory(atPath: foreignSet.path).sorted()
+            #expect(set?.isRevoked == true)
+            try await storage.retryCleanup()  // No ACK: even the old pinned tree is not ours to unlink yet.
+            set = nil  // Actual final release authorizes cleanup, still through OLD pins only.
+            try await storage.retryCleanup()
+            for (path, identity) in zip(paths, identities) {
+                var current = stat()
+                #expect(lstat(path.path, &current) == 0)
+                #expect(identity.matches(current))
+            }
+            #expect(try ([owner] + tracks).map { try Data(contentsOf: $0) } == contents)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == rootNames)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: foreignSet.path).sorted() == setNames)
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+            // No second constructor: v1 cannot claim exclusion after namespace replacement (#920).
+        }
+
+        @Test func ownerOnlyReplacementLatchesOldStorageAndCleanupNeverUnlinksTheReplacementOwner() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let set = try await capture(storage, fixture)
+            let owner = try Self.target(.owner, set: set)
+            _ = try Self.displace(owner, replacement: true, fixtureRoot: fixture.root)
+            var foreign = stat()
+            #expect(lstat(owner.path, &foreign) == 0)
+            #expect(set.isRevoked)
+            try set.revokeAndUnlink()
+            var current = stat()
+            #expect(lstat(owner.path, &current) == 0)
+            #expect(current.st_ino == foreign.st_ino && current.st_dev == foreign.st_dev)
+            #expect(set.entries.allSatisfy { !FileManager.default.fileExists(atPath: $0.url.path) })
+            #expect(set.isRevoked)
+        }
+
+        @Test func failedIdentityRecordingPreservesUnknownCloneAndBlocksAdmissionRatherThanUnlinkingIt() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture, hooks: .init(identityRecordingError: ENOMEM))
+            await #expect(throws: AudioSnapshotError.system("record clone identity", ENOMEM)) {
+                try await capture(storage, fixture)
+            }
+            let name = try #require(try snapshotDirectories(fixture).first)
+            let clone = fixture.root.appending(path: "AudioSourceSets").appending(path: name).appending(path: "0")
+            let bytes = try Data(contentsOf: clone)
+            var owned = stat()
+            #expect(lstat(clone.path, &owned) == 0)
+            await #expect(throws: AudioSnapshotError.unsafeNamespace) { try await storage.retryCleanup() }
+            await #expect(throws: AudioSnapshotError.unsafeNamespace) { try await capture(storage, fixture) }
+            var remaining = stat()
+            #expect(lstat(clone.path, &remaining) == 0)
+            #expect(remaining.st_ino == owned.st_ino)
+            #expect(try Data(contentsOf: clone) == bytes)
+            #expect(try snapshotDirectories(fixture).count == 1)
+        }
+
+        @Test(arguments: 0..<8)
+        func sameInodeUnsafeMetadataAlsoLatchesInsteadOfOnlyCheckingNames(change: Int) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let set = try await capture(storage, fixture)
+            let first = try #require(set.entries.first?.url)
+            let directory = first.deletingLastPathComponent()
+            let root = directory.deletingLastPathComponent()
+            switch change {
+            case 0:
+                var info = stat()
+                try #require(lstat(first.path, &info) == 0)
+                #expect(chmod(first.path, (info.st_mode & 0o777) ^ 0o200) == 0)
+            case 1:
+                let handle = try FileHandle(forWritingTo: first)
+                try handle.truncate(atOffset: 1)
+                try handle.close()
+            case 2:
+                try FileManager.default.linkItem(at: first, to: fixture.root.appending(path: "generated-link"))
+            case 3: #expect(chmod(directory.path, 0o755) == 0)
+            case 4: #expect(chmod(root.path, 0o755) == 0)
+            default:
+                let target = change == 5 ? first : (change == 6 ? directory : root)
+                let text = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"
+                let acl = try #require(acl_from_text(text))
+                defer { acl_free(UnsafeMutableRawPointer(acl)) }
+                try #require(acl_set_file(target.path, ACL_TYPE_EXTENDED, acl) == 0)
+            }
+            #expect(set.isRevoked)
+            if change >= 5 {
+                let target = change == 5 ? first : (change == 6 ? directory : root)
+                let retained = try #require(acl_get_file(target.path, ACL_TYPE_EXTENDED))
+                defer { acl_free(UnsafeMutableRawPointer(retained)) }
+                var entry: acl_entry_t?
+                #expect(acl_get_entry(retained, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == 0)
+            }
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try set.protectPlayback() }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+        }
+
+        enum DownloadsLoss: CaseIterable, Sendable { case renamed, removed, replaced, unsafeMode }
+
+        @Test(arguments: DownloadsLoss.allCases)
+        func issuedSnapshotsSurviveOriginalDownloadsLossAndSourceRejectionsDoNotLatch(loss: DownloadsLoss) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let active = try await capture(storage, fixture)
+            try await storage.promoteCandidate(active)
+            let bytes = try active.entries.map { try Data(contentsOf: $0.url) }
+            let downloads = fixture.locations.downloadsRoot
+            let preserved = fixture.root.appending(path: "preserved-original-downloads")
+            var original = stat()
+            try #require(lstat(downloads.path, &original) == 0)
+            if loss == .removed {
+                try FileManager.default.removeItem(at: downloads)
+            } else if loss == .unsafeMode {
+                try #require(chmod(downloads.path, 0o775) == 0)
+            } else {
+                try FileManager.default.moveItem(at: downloads, to: preserved)
+                if loss == .replaced {
+                    try FileManager.default.createDirectory(
+                        at: downloads, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                }
+            }
+            let expected: AudioSnapshotError
+            switch loss {
+            case .replaced: expected = .unsafeSource
+            case .unsafeMode: expected = .system("directory owner or write policy", EACCES)
+            default: expected = .system("open directory", ENOENT)
+            }
+            await #expect(throws: expected) { try await capture(storage, fixture) }
+            #expect(!active.isRevoked)
+            try active.verifyCurrent()
+            try await storage.promoteCandidate(active)
+            #expect(try active.entries.map { try Data(contentsOf: $0.url) } == bytes)
+            if loss == .removed {
+                // The original source inode is gone: a new directory is not its restoration.
+                try FileManager.default.createDirectory(
+                    at: downloads, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                await #expect(throws: AudioSnapshotError.unsafeSource) { try await capture(storage, fixture) }
+                #expect(!active.isRevoked)
+            } else {
+                if loss == .unsafeMode {
+                    try #require(chmod(downloads.path, original.st_mode & 0o777) == 0)
+                } else {
+                    if loss == .replaced { try FileManager.default.removeItem(at: downloads) }
+                    try FileManager.default.moveItem(at: preserved, to: downloads)
+                }
+                let candidate = try await capture(storage, fixture)
+                #expect(candidate.id != active.id && !candidate.isRevoked && !active.isRevoked)
+            }
+        }
+
+        @Test(arguments: [false, true])
+        func captureSourceFailureIndependentlyLatchesUnsafePrivateAncestry(library: Bool) async throws {
+            let outer = try await makeFixture()
+            defer { withExtendedLifetime(outer) {} }
+            let data = outer.root.appending(path: "Data")
+            let libraryURL = data.appending(path: "Library")
+            let support = libraryURL.appending(path: "Application Support")
+            for (directory, mode) in [(data, 0o700), (libraryURL, 0o755), (support, 0o755)] {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: mode])
+            }
+            let fixture = try await ManagerFixture(root: support)
+            _ = try await prepare(fixture)
+            let ancestry = try AudioSourceRootAncestry(dataDirectory: data)
+            let checks = Mutex(0)
+            // Use the real mirrored ancestry validator through the existing internal hook;
+            // this does not mint production AudioSourceRoot authority for a generated URL.
+            let storage = try storage(fixture, hooks: .init(beforeCurrency: {
+                checks.withLock { $0 += 1 }
+                try ancestry.validate()
+            }))
+            let active = try await capture(storage, fixture)
+            try await storage.promoteCandidate(active)
+            let unsafeAncestor = library ? libraryURL : support
+            let downloads = fixture.locations.downloadsRoot
+            let preserved = support.appending(path: "preserved-original-downloads")
+            try FileManager.default.moveItem(at: downloads, to: preserved)
+            try #require(chmod(unsafeAncestor.path, 0o775) == 0)
+            defer { #expect(chmod(unsafeAncestor.path, 0o755) == 0) }
+            checks.withLock { $0 = 0 }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+            #expect(checks.withLock { $0 } == 1)
+            #expect(active.isRevoked)
+            try #require(chmod(unsafeAncestor.path, 0o755) == 0)
+            try FileManager.default.moveItem(at: preserved, to: downloads)
+            #expect(active.isRevoked)
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+        }
+
+        @Test(arguments: [0, 1, 3], [false, true])
+        func sourceLossDuringCaptureRejectsOnlyThatCaptureAndRestorationAllowsCandidate(
+            boundary: Int, replacement: Bool
+        ) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let armed = Mutex(false)
+            let downloads = fixture.locations.downloadsRoot
+            let preserved = fixture.root.appending(path: "preserved-original-downloads")
+            let lose: @Sendable () throws -> Void = {
+                guard armed.withLock({ $0 }) else { return }
+                try FileManager.default.moveItem(at: downloads, to: preserved)
+                if replacement {
+                    try FileManager.default.createDirectory(
+                        at: downloads, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                }
+            }
+            let storage = try storage(fixture, hooks: .init(
+                beforeClone: { index in if index == boundary { try lose() } },
+                verifyClone: { index in if boundary == 3 && index == 2 { try lose() } }))
+            let active = try await capture(storage, fixture)
+            try await storage.promoteCandidate(active)
+            armed.withLock { $0 = true }
+            let expected: AudioSnapshotError = replacement ? .unsafeSource : .system("open directory", ENOENT)
+            await #expect(throws: expected) { try await capture(storage, fixture) }
+            armed.withLock { $0 = false }
+            #expect(!active.isRevoked)
+            #expect(try snapshotDirectories(fixture) == [active.id.uuidString])
+            if replacement { try FileManager.default.removeItem(at: downloads) }
+            try FileManager.default.moveItem(at: preserved, to: downloads)
+            let candidate = try await capture(storage, fixture)
+            #expect(!active.isRevoked && !candidate.isRevoked)
+        }
+
+        @Test(arguments: [false, true], [false, true])
+        func concurrentCandidateCleanupRejectsStaleValidationWithoutPoisoningActive(
+            reapInHook: Bool, sourceMissing: Bool
+        ) async throws {
+            let fixture = try await makeFixture()
+            let item = try await prepare(fixture)
+            let armed = Mutex(false)
+            let checks = Mutex(0)
+            let action = Mutex<(@Sendable () throws -> Void)?>(nil)
+            defer {
+                let dropped = action.withLock { value in let old = value; value = nil; return old }
+                withExtendedLifetime(dropped) {}
+            }
+            let namespace = try AudioSnapshotNamespace(locations: fixture.locations, hooks: .init(beforeCurrency: {
+                guard armed.withLock({ $0 }) else { return }
+                checks.withLock { $0 += 1 }
+                // Consume once before calling: reentrant operations cannot recursively run it.
+                let run = action.withLock { value in let old = value; value = nil; return old }
+                try run?()
+            }))
+            let key = fixture.key(LibraryItemFixtures.book())
+            let active = try namespace.reserve(key: key)
+            _ = try AudioSnapshotCapture.capture(
+                item: item, key: key, namespace: namespace, directory: active, capacity: Int64.max)
+            try namespace.promoteCandidate(active.id)
+            let candidate = try namespace.reserve(key: key)
+            _ = try AudioSnapshotCapture.capture(
+                item: item, key: key, namespace: namespace, directory: candidate, capacity: Int64.max)
+            action.withLock { value in
+                value = {
+                    namespace.released(candidate.id)
+                    if reapInHook { try namespace.reap() }
+                }
+            }
+            let downloads = fixture.locations.downloadsRoot
+            let preserved = fixture.root.appending(path: "preserved-original-downloads")
+            if sourceMissing { try FileManager.default.moveItem(at: downloads, to: preserved) }
+            armed.withLock { $0 = true }
+            let expected: AudioSnapshotError = sourceMissing ? .system("open directory", ENOENT) : .busy
+            #expect(throws: expected) { try namespace.reserve(key: key) }
+            armed.withLock { $0 = false }
+            #expect(checks.withLock { $0 } == 1)  // One independent recheck, never a source retry loop.
+            if sourceMissing { try FileManager.default.moveItem(at: preserved, to: downloads) }
+            var retained = stat()
+            #expect(fstat(candidate.fd, &retained) == 0)  // The outside Directory still owns its FD.
+            #expect(!namespace.isRevoked(active.id))
+            try namespace.verifyIssued(active.id)
+            let root = fixture.root.appending(path: "AudioSourceSets")
+            _ = try Self.displace(root, replacement: false, fixtureRoot: fixture.root)
+            #expect(namespace.isRevoked(active.id))
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try namespace.reserve(key: key) }
+        }
+
+        @Test(arguments: [LostName.set, .lastClone], [false, true])
+        func lossOriginatingInCandidateAlsoRevokesTheActiveSlot(kind: LostName, replacement: Bool) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let active = try await capture(storage, fixture)
+            try await storage.promoteCandidate(active)
+            let candidate = try await capture(storage, fixture)
+            _ = try Self.displace(
+                try Self.target(kind, set: candidate), replacement: replacement, fixtureRoot: fixture.root)
+            #expect(candidate.isRevoked)
+            #expect(active.isRevoked)
+            #expect(throws: AudioSnapshotError.cacheUnavailable) { try active.protectPlayback() }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await storage.promoteCandidate(active) }
+        }
+
         @Test func capturesAllOriginalSourceIndicesAndPrivateBytesSurviveReplacementAndDeletion() async throws {
             let fixture = try await makeFixture()
             let item = try await prepare(fixture)
@@ -696,7 +1290,8 @@ import Testing
             let fd = open(owner.path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, mode_t(0o600))
             try #require(fd >= 0)
             close(fd)
-            await #expect(throws: AudioSnapshotError.unsafeNamespace) { try await capture(storage, fixture) }
+            await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
+            #expect(active.isRevoked)
             #expect(try ownerIdentity(preserved) == before)
             #expect(try ownerIdentity(owner) != before)
             #expect(active.entries.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) })

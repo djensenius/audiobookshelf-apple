@@ -218,6 +218,7 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
         }
         let item: LocalLibraryItemDTO
         if let bound {
+            // Bounded filesystem currency work runs on this service actor, outside all locks.
             guard !bound.isRevoked, bound.key == key else { throw LocalPlaybackError.audioSetUnavailable(key) }
             item = bound.item
         } else {
@@ -286,6 +287,7 @@ public final class LocalPlaybackSessionService: PlaybackSessionService {
     /// The URLs of the set's own entries, by the session's original track positions. A revoked set,
     /// or a session that no longer matches its entries, never falls back to the original files.
     private func resolveBound(_ session: PlaybackSession, _ bound: LocalAudioSetBinding) throws -> ResolvedStream {
+        // Do not move this filesystem/latching check under a session/provider/account mutex.
         guard !bound.isRevoked, Self.matches(session.audioTracks, bound.entries),
             bound.entries.allSatisfy({ fileExists($0.url) })
         else { throw LocalPlaybackError.audioSetUnavailable(bound.key) }

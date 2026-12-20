@@ -116,28 +116,39 @@ struct AudioSnapshotCapture: Sendable {
         guard capacity >= total + DownloadManager.storageHeadroom else { throw AudioSnapshotError.capacityUnavailable }
         try namespace.verifyDestination(directory)
         var entries: [AudioSnapshotEntry] = []
+        var capturedFiles: [CapturedFileIdentity] = []
         for index in tracks.indices {
             try Task.checkCancellation()
             let name = String(index)
             try namespace.hooks.beforeClone(index)
+            try namespace.verifyDestination(directory)
             guard fclonefileat(descriptors[index], directory.fd, name, 0) == 0 else {
                 throw AudioSnapshotError.system("fclonefileat", errno)
             }
+            // Identity is the very first operation after clone creation. If stat/record fails,
+            // cleanup preserves the unknown name and its bounded slot instead of guessing.
+            var created = stat()
+            guard fstatat(directory.fd, name, &created, AT_SYMLINK_NOFOLLOW) == 0 else {
+                throw AudioSnapshotError.system("stat created clone", errno)
+            }
+            let identity = CapturedFileIdentity(name: name, info: created)
+            try namespace.recordClone(identity, in: directory)
             let clone = openat(directory.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard clone >= 0 else { throw AudioSnapshotError.system("open clone", errno) }
             defer { close(clone) }
             let info = try AudioSnapshotNamespace.checkFile(clone)
             let original = try AudioSnapshotNamespace.checkFile(descriptors[index])
-            guard info.st_dev == namespace.device, info.st_size == lengths[index],
+            guard identity.matches(info), info.st_dev == namespace.device, info.st_size == lengths[index],
                 info.st_ino != original.st_ino, info.st_mode == original.st_mode
             else { throw AudioSnapshotError.unsafeSource }
             try namespace.hooks.verifyClone(index)
+            capturedFiles.append(identity)
             entries.append(
                 AudioSnapshotEntry(
                     sourceIndex: index, track: tracks[index], file: files[index],
                     url: directory.url.appending(path: name), byteLength: lengths[index]))
         }
-        try namespace.verifyDestination(directory)
+        try namespace.commitCapture(directory, files: capturedFiles)
         try Task.checkCancellation()
         return Self(item: item, entries: entries, logicalBytes: total)
     }
