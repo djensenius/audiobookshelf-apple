@@ -4,12 +4,13 @@ import Darwin
 import Foundation
 import Testing
 
-import func CoreServices.CSBackupIsItemExcluded
-
 @testable import ABSDownloads
 @testable import Audiobookshelf
 
 #if os(macOS)
+    import func CoreServices.CSBackupIsItemExcluded
+    import func CoreServices.CSBackupSetItemExcluded
+
     @MainActor
     @Suite(.serialized, .timeLimit(.minutes(1)))
     struct AudioSourceRootCompositionTests {
@@ -65,9 +66,7 @@ import func CoreServices.CSBackupIsItemExcluded
                 storage = try AudioSnapshotStorage(locations: locations, qualifiedRoot: child)
             } catch let error as AudioSnapshotError where error == readbackFailure {
                 // Diagnostic only: record evidence for the unresolved gate, then rethrow the same failure.
-                let failedNamespace = root.appending(path: "AudioSourceSets")
-                let report = await BackupReadbackDiagnostic.report(
-                    namespace: failedNamespace, child: root, childFD: parentFD)
+                let report = BackupReadbackDiagnostic.report(child: root, childFD: parentFD)
                 Issue.record(Comment(rawValue: report))
                 throw error
             }
@@ -100,140 +99,205 @@ import func CoreServices.CSBackupIsItemExcluded
         }
     }
 
-    /// Diagnostic only: not proof, not a fallback and not production policy. It touches only the generated
-    /// namespace and fresh probe directories it creates in the marked test child (through a dup of the test's
-    /// pinned FD) and in the OS-provided temporary directory of this already sandbox-qualified process. The
-    /// temporary directory is a diagnostic control only, never a root candidate. It reports fixed labels,
-    /// Bool?/NSError domain+code, counts and lengths: no paths or values. Flag lines come first; the optional
-    /// xattr section is last and size-bounded so a CI comment cut cannot drop the set, flag or cleanup lines.
-    @MainActor
+    /// Generated empty controls only. Neither effective ancestor state nor private metadata is acceptance.
     private enum BackupReadbackDiagnostic {
         private struct Control {
-            let label: String
             let parent: Int32
+            let fd: Int32
             let name: String
             let identity: stat
             let url: URL
         }
 
-        static func report(namespace: URL, child: URL, childFD: Int32) async -> String {
-            var lines = ["backup-readback-diagnostic v2: diagnostic only, not proof, not a fallback"]
-            var controls: [Control] = []
-            let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-            let childParent = dup(childFD)
-            if let control = makeControl("childProbe", parentFD: childParent, parent: child, lines: &lines) {
-                controls.append(control)
+        static func report(child: URL, childFD: Int32) -> String {
+            var lines = ["backup-setter-comparison: diagnostic only; original failure retained"]
+            for label in ["F", "C"] {
+                guard let control = makeControl(parent: child, parentFD: dup(childFD), label: label, lines: &lines)
+                else { continue }
+                defer { lines.append("\(label) cleanup=\(remove(control))") }
+                guard matches(control) else {
+                    lines.append("\(label) category=changed")
+                    continue
+                }
+                lines.append("\(label) before \(snapshot(control.url))")
+                guard matches(control) else {
+                    lines.append("\(label) category=changed")
+                    continue
+                }
+                let status: String
+                if label == "F" {
+                    do {
+                        var url = URL(filePath: control.url.path)
+                        var values = URLResourceValues()
+                        values.isExcludedFromBackup = true
+                        try url.setResourceValues(values)
+                        status = "ok"
+                    } catch { status = "error(\((error as NSError).code))" }
+                } else {
+                    status = "osStatus(\(CSBackupSetItemExcluded(control.url as CFURL, true, false)))"
+                }
+                lines.append("\(label) set=\(status)")
+                guard matches(control) else {
+                    lines.append("\(label) category=changed")
+                    continue
+                }
+                lines.append("\(label) after \(snapshot(control.url))")
+                lines.append("\(label) attribute \(attribute(control))")
             }
-            let temporaryParent = open(temporary.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            if let control = makeControl("tempProbe", parentFD: temporaryParent, parent: temporary, lines: &lines) {
-                controls.append(control)
-            }
-            let subjects = [(label: "namespace", url: namespace)] + controls.map { (label: $0.label, url: $0.url) }
-            for control in controls { lines.append("\(control.label) set=\(setFlag(control.url))") }
-            lines += snapshot("t0", subjects)
-            try? await Task.sleep(for: .seconds(1))
-            lines += snapshot("t+1s", subjects)
-            lines.append("namespace repeatedSet=\(setFlag(namespace))")
-            lines += snapshot("afterRepeatedSet", subjects)
-            let attributes = subjects.map { "xattr \($0.label): \(xattrSummary($0.url.path))" }
-            for control in controls { lines.append("\(control.label) cleanup=\(remove(control))") }
-            var text = lines.joined(separator: "\n")
-            var omitted = 0
-            for line in attributes {
-                if text.utf8.count + line.utf8.count < 3600 { text += "\n" + line } else { omitted += 1 }
-            }
-            return text + "\nxattrLinesOmitted=\(omitted) (reportBytesBeforeFooter=\(text.utf8.count))"
+            // Only fixed vocabulary and bounded integers are emitted; both controls fit below this cap.
+            return String(lines.joined(separator: "\n").prefix(3500))
         }
 
-        /// `parentFD` is owned by this call: it is stored in the control or closed on every failure path.
+        /// Owns the duplicate parent descriptor on every path; no existing name is reused.
         private static func makeControl(
-            _ label: String, parentFD: Int32, parent: URL, lines: inout [String]
+            parent: URL, parentFD: Int32, label: String, lines: inout [String]
         ) -> Control? {
             guard parentFD >= 0 else {
-                lines.append("\(label) create=failed(open parent errno \(errno))")
+                lines.append("\(label) create=error(\(errno)) cleanup=notCreated")
                 return nil
             }
+            var retained = false
+            defer { if !retained { close(parentFD) } }
             let name = "AudioSourceBackupProbe-" + UUID().uuidString
             guard mkdirat(parentFD, name, 0o700) == 0 else {
-                lines.append("\(label) create=failed(mkdir errno \(errno))")
-                close(parentFD)
+                lines.append("\(label) create=error(\(errno)) cleanup=notCreated")
                 return nil
             }
             var identity = stat()
             guard fstatat(parentFD, name, &identity, AT_SYMLINK_NOFOLLOW) == 0,
-                identity.st_mode & S_IFMT == S_IFDIR
+                identity.st_mode & S_IFMT == S_IFDIR, identity.st_uid == geteuid(),
+                identity.st_mode & 0o7777 == 0o700
             else {
-                _ = unlinkat(parentFD, name, AT_REMOVEDIR)  // The fresh UUID name was created exclusively above.
-                lines.append("\(label) create=failed(identity)")
-                close(parentFD)
+                lines.append("\(label) create=changed cleanup=refusedIdentity")
                 return nil
             }
-            return Control(
-                label: label, parent: parentFD, name: name, identity: identity, url: parent.appending(path: name))
+            let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let control = Control(
+                parent: parentFD, fd: fd, name: name, identity: identity, url: parent.appending(path: name))
+            guard fd >= 0, matches(control) else {
+                lines.append("\(label) create=error cleanup=\(remove(control))")
+                retained = true  // remove consumed both descriptors, including the parent.
+                return nil
+            }
+            retained = true
+            lines.append("\(label) create=ok")
+            return control
+        }
+
+        private static func matches(_ control: Control) -> Bool {
+            var pinned = stat()
+            return fstat(control.fd, &pinned) == 0
+                && pinned.st_dev == control.identity.st_dev && pinned.st_ino == control.identity.st_ino
+                && namedIdentityMatches(control)
+        }
+
+        private static func namedIdentityMatches(_ control: Control) -> Bool {
+            var named = stat()
+            return fstatat(control.parent, control.name, &named, AT_SYMLINK_NOFOLLOW) == 0
+                && named.st_dev == control.identity.st_dev && named.st_ino == control.identity.st_ino
         }
 
         private static func remove(_ control: Control) -> String {
-            defer { close(control.parent) }
-            var current = stat()
-            guard fstatat(control.parent, control.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
-                current.st_dev == control.identity.st_dev, current.st_ino == control.identity.st_ino
-            else { return "not-removed(identity mismatch or missing)" }
-            return unlinkat(control.parent, control.name, AT_REMOVEDIR) == 0 ? "ok" : "failed(errno \(errno))"
+            defer {
+                if control.fd >= 0 { close(control.fd) }
+                close(control.parent)
+            }
+            guard namedIdentityMatches(control) else { return "refusedIdentity" }
+            return unlinkat(control.parent, control.name, AT_REMOVEDIR) == 0 ? "ok" : "error(\(errno))"
         }
 
-        private static func failure(_ error: Error) -> String {
-            let nsError = error as NSError  // Domain and code only: Foundation messages can carry paths.
-            return "err(\(nsError.domain):\(nsError.code))"
-        }
-
-        private static func setFlag(_ url: URL) -> String {
-            var target = URL(filePath: url.path)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
+        private static func snapshot(_ url: URL) -> String {
+            let foundation: String
             do {
-                try target.setResourceValues(values)
-                return "ok"
-            } catch { return failure(error) }
+                let value = try URL(filePath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+                foundation = value.isExcludedFromBackup.map { $0 ? "true" : "false" } ?? "nil"
+            } catch { foundation = "error(\((error as NSError).code))" }
+            var byPath: DarwinBoolean = false
+            let effective = CSBackupIsItemExcluded(URL(filePath: url.path) as CFURL, &byPath)
+            return "foundation=\(foundation) csEffectiveWithAncestors=\(effective) csByPath=\(byPath.boolValue)"
         }
 
-        private static func value(_ url: URL) -> String {
-            do {
-                let flag = try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
-                return flag.map { $0 ? "true" : "false" } ?? "nil"
-            } catch { return failure(error) }
+        private static func attribute(_ control: Control) -> String {
+            guard matches(control) else { return "length=unknown format=unknown category=changed" }
+            let name = "com.apple.metadata:com_apple_backup_excludeItem"
+            let size = fgetxattr(control.fd, name, nil, 0, 0, 0)
+            guard size >= 0 else {
+                return "length=unknown format=unknown category=\(errno == ENOATTR ? "missing" : "error(\(errno))")"
+            }
+            guard size <= 256 else { return "length=\(size) format=unknown category=overLimit" }
+            var data = Data(count: size)
+            let count = data.withUnsafeMutableBytes { fgetxattr(control.fd, name, $0.baseAddress, size, 0, 0) }
+            guard count >= 0 else { return "length=\(size) format=unknown category=error(\(errno))" }
+            guard count == size, fgetxattr(control.fd, name, nil, 0, 0, 0) == size, matches(control) else {
+                return "length=\(size) format=unknown category=changed"
+            }
+            return classify(data)
         }
 
-        private static func snapshot(_ stage: String, _ subjects: [(label: String, url: URL)]) -> [String] {
-            subjects.map { subject in
-                let path = subject.url.path
-                let plain = URL(filePath: path)
-                var byPath: DarwinBoolean = false
-                // Public CoreServices query: effective state including ancestors, comparison data only.
-                let effective = CSBackupIsItemExcluded(plain as CFURL, &byPath)
-                return "\(stage) \(subject.label): plain=\(value(plain))"
-                    + " dirHint=\(value(URL(filePath: path, directoryHint: .isDirectory)))"
-                    + " resolved=\(value(plain.resolvingSymlinksInPath()))"
-                    + " csEffectiveWithAncestors=\(effective) csByPath=\(byPath.boolValue)"
+        /// Historical representation classification is diagnostic only, never an exclusion predicate.
+        static func classify(_ data: Data) -> String {
+            let length = "length=\(data.count)"
+            guard data.count <= 256 else { return "\(length) format=unknown category=overLimit" }
+            var format: PropertyListSerialization.PropertyListFormat = .binary
+            guard let value = try? PropertyListSerialization.propertyList(from: data, options: [], format: &format)
+            else {
+                return "\(length) format=unknown category=invalidPlist"
             }
+            let encoding = format == .binary ? "binary" : (format == .xml ? "xml" : "openStep")
+            let category: String
+            if let string = value as? String {
+                category = string == "com.apple.backupd" ? "scalarStringEqualsAppleBackupd" : "otherScalarString"
+            } else {
+                category = "otherPlistType"
+            }
+            return "\(length) format=\(encoding) category=\(category)"
+        }
+    }
+
+    @Suite struct BackupExclusionAttributeClassifierTests {
+        @Test func canonicalScalar() throws {
+            let data = try plist("com.apple.backupd")
+            #expect(data.count == 61)
+            #expect(
+                BackupReadbackDiagnostic.classify(data)
+                    == "length=61 format=binary category=scalarStringEqualsAppleBackupd")
         }
 
-        /// Names and value lengths only, capped at 4 KiB of names, 32 names and 128 bytes per name.
-        private static func xattrSummary(_ path: String) -> String {
-            let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard fd >= 0 else { return "open-failed(errno \(errno))" }
-            defer { close(fd) }
-            let size = flistxattr(fd, nil, 0, 0)
-            guard size >= 0 else { return "list-failed(errno \(errno))" }
-            guard size <= 4096 else { return "list-over-4KiB" }
-            var buffer = [CChar](repeating: 0, count: size)
-            guard size == 0 || flistxattr(fd, &buffer, size, 0) == size else { return "list-changed-or-failed" }
-            let names = buffer.split(separator: 0).map { slice in
-                String(decoding: slice.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            }
-            let shown = names.prefix(32).map { name in
-                name.utf8.count <= 128 ? "\(name):\(fgetxattr(fd, name, nil, 0, 0, 0))" : "name-over-128"
-            }
-            return "count=\(names.count) listBytes=\(size) [\(shown.joined(separator: ","))]"
+        @Test func otherScalar() throws {
+            let data = try PropertyListSerialization.data(fromPropertyList: "other", format: .xml, options: 0)
+            #expect(
+                BackupReadbackDiagnostic.classify(data)
+                    == "length=\(data.count) format=xml category=otherScalarString")
+        }
+
+        @Test func dictionary() throws {
+            let data = try plist(["key": true])
+            #expect(
+                BackupReadbackDiagnostic.classify(data)
+                    == "length=\(data.count) format=binary category=otherPlistType")
+        }
+
+        @Test func malformed() {
+            #expect(
+                BackupReadbackDiagnostic.classify(Data([0, 1, 2]))
+                    == "length=3 format=unknown category=invalidPlist")
+        }
+
+        @Test func truncated() throws {
+            let data = Data(try plist("com.apple.backupd").dropLast())
+            #expect(
+                BackupReadbackDiagnostic.classify(data)
+                    == "length=\(data.count) format=unknown category=invalidPlist")
+        }
+
+        @Test func over256() {
+            #expect(
+                BackupReadbackDiagnostic.classify(Data(repeating: 0, count: 257))
+                    == "length=257 format=unknown category=overLimit")
+        }
+
+        private func plist(_ value: Any) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
         }
     }
 #endif
