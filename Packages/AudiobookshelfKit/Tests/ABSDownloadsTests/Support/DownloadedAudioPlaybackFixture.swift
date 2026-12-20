@@ -193,7 +193,7 @@ import Testing
 
         /// Canonicalize only a fresh, empty, owned temporary directory, pinning its inode before
         /// transferring cleanup to ManagerFixture. Do not relax DownloadLocations' path checks.
-        static func makeManagerFixture() async throws -> ManagerFixture {
+        static func makeManagerFixture(snapshotLayout: Bool = false) async throws -> ManagerFixture {
             let original = FileManager.default.temporaryDirectory.appending(
                 path: "downloaded-audio-" + UUID().uuidString)
             try FileManager.default.createDirectory(
@@ -217,7 +217,10 @@ import Testing
             guard lstat(canonical.path, &pinned) == 0, pinned.st_dev == owned.st_dev, pinned.st_ino == owned.st_ino,
                 try FileManager.default.contentsOfDirectory(atPath: canonical.path).isEmpty
             else { throw CocoaError(.fileReadNoPermission) }
-            let fixture = try await ManagerFixture(root: canonical)
+            let layout: AudioSnapshotFixtureLayout?
+            if snapshotLayout { layout = try AudioSnapshotFixtureLayout(container: canonical) }
+            else { layout = nil }
+            let fixture = try await ManagerFixture(root: layout?.support ?? canonical, snapshotLayout: layout)
             transferred = true
             return fixture
         }

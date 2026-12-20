@@ -8,6 +8,63 @@ player and deletion fence). Ordinary playback, downloads,
 reader behavior and completed transcripts are unchanged. This is not full #895,
 #826/#831, Speech, alignment, or a user-visible synchronized-playback feature.
 
+## Current #926 proposal: v2 placement, still non-enabling
+
+The current source moves disposable inputs to **`Library/Caches/AudioSourceSets-v2/<UUID>/<0...127>`**.
+`Application Support/AudioSourceSetOwnership-v2/.owner` is empty durable metadata only:
+0700 anchor, empty regular 0600 single-link owner, one independent nonblocking BSD flock.
+No audio, tokens or account records go in that anchor. The cache namespace is 0700 with
+**no `.owner`**, and admits at most two UUID set directories. It refuses unknown names,
+including `.owner` and `.DS_Store`, unchanged; there is no startup sweep of unknown content.
+
+The production, structural-mirror and actual-origin paired selectors supply only parent
+capabilities and fixed leaves to one source-bind → acquire owner → qualify/open cache →
+namespace → bounded reclaim algorithm. Production acquires the owner internally from the
+actual source origin, before ANY cache qualification/open/creation/traversal/reclaim. The
+package-facing initializer and read-only source qualifier keep their signatures. No caller
+can supply an owner, trusted FD or Boolean. Paired children must retain the SAME origin object;
+only immutable pairing facts precede locking, while actual cache-marker/path I/O follows it.
+
+**Missing standard Caches refuses; it is never created or repaired.** After acquiring the
+owner, a missing Caches throws the exact open error, releases the lock on constructor failure,
+and leaves only the empty durable anchor metadata. Nothing is created below Library. Only a
+later explicit constructor may succeed after the OS/frameworks restore that standard directory.
+A living storage never recreates or repairs a cache, clears its terminal latch or reinstalls.
+The private v2 namespace may be created only under existing qualified Caches after ownership.
+
+A8-prime: cache-only purge cannot split ownership while any actor/set/binding/input retains
+the durable owner. External durable-anchor/owner replacement invalidates a living instance,
+but a new inode cannot promise global busy. The app never unlinks/replaces that durable anchor.
+All-slot terminal currency, original Downloads-only non-latching failure and exact StopACK or
+final-release unlink authority remain. Open FDs can drain after loss; revocation is not erasure.
+Each creating slot excludes reaping until its producer closes temporary FDs and finishes
+identity recording, on success or failure. Other slots may still reap; no global token spans
+payload capture. Unknown/unrecorded leaves retain their bounded charge and block admission.
+
+Constructor reclaim preflights ALL <=2 UUID sets and <=128 numeric regular/euid/single-link/
+ACL-safe files before any deletion, then uses current captured identities and pin-checked
+removal. Layout/noncanonical-name/bounds refusals map to `system("abandoned namespace policy",
+EINVAL)`; internal preflight file-policy/ACL/hardlink refusals remain `unsafeSource`. BOTH refuse
+and preserve all known/unknown entries before deletion. This error split is not user-visible UX
+authority; C1 still owns future error mapping. Empty sets and 0400 clones are valid. Unknown entries or empty same-name replacements
+are preserved/refused. Under cooperative stable ownership, well-formed unknown UUID/numeric
+content is treated as abandoned, not authenticated historical input. Legacy Support `AudioSourceSets` is never opened, enumerated, moved or
+deleted by v2; no migration/adoption, token restoration or artifact sweep is introduced.
+
+The snapshot-only backup setter/readback is retired WITH Caches placement and the pre-clone
+Caches/private-mode/common-device assertion; stronger source0400/clone0400 remains. Standard
+Caches policy does not promise every-copy backup exclusion, confidentiality or physical erasure.
+Ordinary `DownloadLocations` backup/protection setters, downloads, completed transcripts and
+capacity/headroom policy are unchanged. macOS remains clone-only; iOS refuses before path
+access, with protected-copy policy still OWNER-PENDING. No Speech consumer-drain registry exists.
+
+**Evidence boundary:** this #926 source proposal is unformatted, uncompiled and unexecuted.
+Earlier exact-head origin/paired-primitive passes do not prove this constructor's ordering or
+capture. **#927 final actual signed-host constructor/generated capture/real binding lease/
+all-object-release/pinned teardown remains PENDING**. #905/#920 remain OPEN until both parts
+are accepted. C1 current-use/retirement/readmission/UX gates also precede enablement. This does
+not deliver transcription, a validated TestFlight milestone or EPUB alignment.
+
 ## #905 root/process prerequisite — partial, admission OFF
 
 PR #906 is a **partial** source-origin/process prerequisite, not storage qualification or a
@@ -31,8 +88,8 @@ See [PR #906's failure record](https://github.com/djensenius/audiobookshelf-appl
 and [#905's partial-acceptance record](https://github.com/djensenius/audiobookshelf-apple/issues/905#issuecomment-7887946136).
 
 V1 storage is unsupported in that signed host and remains non-enabling. This is not a universal
-claim that every macOS host rejects it. The strict production v1 backup guard, its capture
-rechecks and the existing main package backup-before-first-clone assertion remain unchanged.
+claim that every macOS host rejects it. That historical v1 guard and its failure remain evidence of the old contract, not a pass
+for v2. Current snapshot placement/backup policy is described above.
 The hosted test now covers **source-origin and isolated stack qualification only**, NOT snapshot
 storage construction, ownership exclusion or production storage qualification; it never
 constructs v1 storage. No expected-ENOTSUP assertion, skip, known-issue waiver or conditional
@@ -74,12 +131,16 @@ results alone do not qualify Foundation locality-property readability in a real 
 container; that requires the actual hosted methods below. Errors fail closed, with no
 ancestor-content read or mode/ACL repair fallback. The public constructor remains sandbox/exact-OS-path-only; the
 internal structural validator alone cannot mint a public origin capability.
-Immediately before namespace mkdir, the actual parent FD must match the qualified root FD,
-and the source FD must match Downloads opened relative to that pinned root. Namespace
-construction independently checks same device, local volume and backup readback before clones.
+Before ownership acquisition, source binding compares the absolute-opened Downloads FD with
+Downloads opened relative to validated Support. All three selectors use the SAME pin-only helper
+inside one freshly validated scope, without a production-only ancestry call or locality query.
+Descriptor mismatch is unsafeSource; the old standalone descriptor API retains its own contract.
+AFTER ownership, namespace construction validates the distinct cache-root/parent identity,
+common device and private policy before namespace creation. The opened namespace FD is then
+pinned and checked before any clones. Caches is never treated as the qualified Support FD.
 These identity checks assume cooperating owners, not adversarial atomic path-swap immunity.
-Capture rechecks the qualified root/name identities, Downloads identity, namespace attributes,
-backup exclusion and named `.owner` inode. No chmod, ACL removal, directory relocation or
+Capture rechecks qualified ancestry, Downloads identity, namespace attributes and the
+named durable ownership inode, independently of the disposable cache tree. No chmod, ACL removal, directory relocation or
 repair of existing user directories is performed. An unknown/unsupported configuration fails
 closed for snapshots, not for ordinary downloads/playback. iOS remains unsupported.
 
@@ -106,14 +167,13 @@ recheck that origin's private ancestry. Unsafe Data/Library therefore also refus
 cleanup rather than repairing a parent or blindly deleting an unverified subtree. Refused
 cleanup can leave a marked fixture child; production never sweeps these test artifacts.
 
-### #922: unwired Caches/ownership prerequisite for #920
+### Historical #922: initially unwired Caches/ownership prerequisite
 
 The internal cache-origin capability derives only from the actual source origin's retained
 Data/Library ancestry and the exact OS Caches URL. Missing/unsafe Caches refuses without
 creation or repair. Structural mirrors cannot mint source/cache authority. Source ancestry
-remains Caches-independent; ordinary Downloads and every v1 storage/backup guard are unchanged.
-The new durable-owner primitive is **not wired to storage**, has no cache argument or production
-factory, and only locks empty metadata under generated fixtures. Qualification requires
+remains Caches-independent; ordinary Downloads are unchanged. This section describes the
+early primitive prerequisite; #926 now wires its production factory into the common constructor. Qualification requires
 source review, compilation, package tests and the exact-head actual-host gate described below.
 
 The paired hosted test uses fresh marked Support/Caches children, independent BSD lock opens
@@ -148,7 +208,7 @@ Apple's [File System Programming Guide](https://developer.apple.com/library/arch
 and [Optimizing your app's data for iCloud backup](https://developer.apple.com/documentation/foundation/optimizing-your-app-s-data-for-icloud-backup)
 explain disposable Caches storage, not actual host eligibility or guaranteed macOS backup behavior.
 
-### Required dependent work before enablement
+### Dependency roadmap (current #926 proposal and pending #927)
 
 1. [#919](https://github.com/djensenius/audiobookshelf-apple/issues/919) first: location-independent
    storage-loss currency, clone identity commit before publication, terminal all-slot revocation,
@@ -157,7 +217,8 @@ explain disposable Caches storage, not actual host eligibility or guaranteed mac
    same-key `.current`, `.required` and recovery through `PreferringLocalSessionService`, plus
    unrelated ordinary play. Inconclusive filesystem errors deliberately fail closed and latch
    terminal unavailability too; bounded synchronous currency I/O must stay outside every lock.
-2. [#920](https://github.com/djensenius/audiobookshelf-apple/issues/920) only after #919: relocate
+2. [#920](https://github.com/djensenius/audiobookshelf-apple/issues/920), implemented in #926 source
+   and pending #927 actual-host qualification after #919: relocate
    disposable audio to qualified OS `Caches/AudioSourceSets-v2`, with the stable lock-only
    `Application Support/AudioSourceSetOwnership-v2/.owner` acquired before any cache namespace
    creation. A lock inside the evictable tree could be deleted and recreated, letting a second
@@ -230,8 +291,8 @@ Source-named test coverage and remaining execution:
   constructor reclaims those real captured directories and preserves the owner inode. The
   unknown inert-ID check only shows default denial, not issuer-index or historical-revision
   proof; actual file absence proves cleanup. An unknown entry must remain untouched and
-  construction must fail. Earlier
-  partial cleanup before finding an unknown entry is not promised to be preserved. Missing
+  construction must fail. Current v2 preflights all sets before deleting any known file;
+  the earlier permissive v1 cleanup is not retained. Missing
   Python, failed barriers or cleanup timeouts fail, not skip. No nested SwiftPM/new target.
   The helper writes stage markers to a separate stderr pipe and the test prints one
   `[helper-receipt]` line per case (timings, PID, bounded redacted stderr, drain-only late
@@ -260,11 +321,13 @@ retry or `fstatfs` fallback. A second no-follow open must match the SAME origina
 Each actual ancestry validation queries retained Data once; explicit same-`st_dev` checks
 propagate locality to Library/Support and validated source/cache/child/ownership descriptors.
 Qualified namespace currency also compares its root's current device to its stored device and
-the retained qualified Support/root pin. Generated namespaces without a qualified origin query
-their retained namespace root at construction and currency instead. Source ancestry remains
-Caches-independent, and issued snapshots remain independent of original Downloads loss.
-Nested validated borrows can repeat full ancestry validation and therefore root queries;
-there is no trusted Boolean, persistent locality result or skipped check between calls.
+the retained qualified Support/root pin. Structural generated mirrors now use that same Data
+chain, not the namespace as a locality substitute. Source ancestry remains Caches-independent,
+and issued snapshots remain independent of original Downloads loss. A namespace currency pass
+composes one Data query in a synchronous Root-private constructed scope, then pin/device/ACL/
+marker/owner checks. The scope is invalidated on exit and rejects reuse or another parent object;
+it is never retained by namespace/cache/owner. Standalone borrowers still independently validate.
+There is no trusted Boolean or persistent locality result; no check is waived.
 
 The invariant is cooperative path bracketing, **not FD-atomic locality**. A hostile same-UID
 swap-and-restore or mount race during the Foundation query is not excluded. A new uncached URL
@@ -273,7 +336,8 @@ under the assumption that locality is stable while a device is mounted and ident
 checks bracket the query. Equivalence to `MNT_LOCAL` on macFUSE, File Provider or network-backed
 disk images is unknown. Device-mismatch/remote-volume cases are source-audited, not privileged
 mount tests. Each root query adds two synchronous opens and a Foundation getter, including on
-MainActor currency paths; nested borrows add bounded repeated work, with no latency guarantee.
+MainActor currency paths; pin-only scope operations still reopen/check named nodes. There is
+no latency guarantee. Source selection and standalone borrows may perform additional validations.
 
 The actual signed-host origin method and all four paired cache/owner cases must pass again
 on the locality-change head after every preceding CI step succeeds. Package positives cannot
@@ -353,7 +417,7 @@ slot, then promote the candidate. A retained revoked old owner deliberately retu
   a promise that COW storage is free. Later source writes can retain blocks.
 - Package production construction requires an exact descriptor-qualified private sandbox
   Application Support origin (`AudioSourceRoot`), never a resolved prefix or App Group audio.
-  Generated package tests have an internal temporary-root constructor. Roots and
+  Generated package tests select an internal mirrored Data layout, not a trusted-root bypass. Roots and
   source paths are descriptor-opened without symlink components; source and
   destination must be on the same volume. The supplied root must already be
   trusted and canonical: B/C must prepare that origin BEFORE ownership/admission.
@@ -365,18 +429,17 @@ slot, then promote the candidate. A retained revoked old owner deliberately retu
   mode 0700 and have no extended ACL. Sources/clones must be owned regular files,
   singly linked, without unsafe write/access bits or extended ACLs. Clone mode
   must equal source mode; stronger source metadata is never downgraded.
-- macOS only: excluded private ancestry is established and verified BEFORE audio
+- macOS only: qualified Caches placement/private ancestry is established BEFORE audio
   creation and checked against the owned set directory around cloning. Every
   clone is opened and checked before publication. No post-clone repair is called
   protected creation. **iOS is explicitly unsupported/fail-closed**, pending
   validated creation-time protection. Mac/generated tests cannot validate signed
   device data protection, FileVault, locked playback, kill/power-loss behavior,
-  physical erasure, or backup-system behavior. Foundation backup exclusion uses
-  a path, NOT an FD-atomic API. Pinned inode identity is checked on both sides of
-  that call; cooperating owners must never rename/replace the private ancestry.
-  An adversarial same-UID swap-and-restore inside that bracket is not prevented.
-- One nonblocking exclusive flock on the never-unlinked `.owner` file owns the
-  namespace. Retained sets retain that lock even if their actor is dropped.
+  physical erasure, or backup-system behavior. Foundation locality uses a path, NOT an
+  FD-atomic API. Pinned identity brackets its query; cooperating owners must not rename/
+  replace private ancestry. Hostile same-UID swap-and-restore is not prevented.
+- One nonblocking exclusive flock on the never-unlinked durable Support `.owner` owns
+  the namespace, not a lock inside disposable Caches. Retained sets retain that lock even if their actor is dropped.
   Startup only reclaims the bounded known namespace AFTER obtaining the lock;
   it never guesses process death from PID or age. Unknown entries fail closed.
   This coordinates cooperating owners, not hostile same-UID/out-of-process writes.
@@ -699,7 +762,7 @@ checked; no arbitrary external database path is accepted. Generator bounds are
 not predicted from JSON size. Logs are shape-prefixed siblings in the run root
 (`<shape>-seed.log`, `<shape>-ordinary.log`, `<shape>-capture.log`), never inside
 the generated-store case. Thus opening seed.log before spawn leaves the case
-contents exactly `[.owner]`; the strict Swift seed guard is unchanged. All artifacts
+contents exactly `[.owner]` for that HISTORICAL v1 run; current v2 expects an empty cache namespace. All artifacts
 are preserved; the script has NO file cleanup/removal or user-stack opening path.
 Parent reviews command-manifest.json, 21 phase JSON/run-root-log pairs, seed
 manifests, complete.json and any stopped.json, together with the actual process exit.
@@ -759,7 +822,7 @@ constructors correctly rejected `/var` symlink ancestors (22 declarations,
 waited for manager reentry from a blocked store and hit its 10-second watchdog.
 The latter was replaced by the genuine before-store wait receipt, not a larger
 timeout. Standalone owned `.build` probes confirmed NULL/ENOENT for absent ACLs,
-private modes and backup readback; they do not validate production App Support.
+private modes and the historical v1 backup readback; they do not qualify current v2 storage.
 
 These are generated package-process results, not real-player/mapping or sandboxed
 app/device acceptance. No simulator or hosted `test:app` ran. The iOS guard was

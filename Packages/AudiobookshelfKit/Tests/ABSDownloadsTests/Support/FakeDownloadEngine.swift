@@ -329,6 +329,7 @@ final class ManagerFixture: Sendable {
     }
 
     let root: URL
+    let snapshotLayout: AudioSnapshotFixtureLayout?
     let store: DownloadStore
     let localItems: LocalItemStore
     let connections: ServerConnectionStore
@@ -348,10 +349,14 @@ final class ManagerFixture: Sendable {
     let checkpoints: AsyncStream<Checkpoint>
     private let checkpoint: AsyncStream<Checkpoint>.Continuation
 
-    init(root: URL = FileManager.default.temporaryDirectory.appending(path: "manager-\(UUID().uuidString)"))
+    init(
+        root: URL = FileManager.default.temporaryDirectory.appending(path: "manager-\(UUID().uuidString)"),
+        snapshotLayout: AudioSnapshotFixtureLayout? = nil
+    )
         async throws
     {
         self.root = root
+        self.snapshotLayout = snapshotLayout
         let (stream, continuation) = AsyncStream.makeStream(of: Checkpoint.self)
         checkpoints = stream
         checkpoint = continuation
@@ -368,7 +373,7 @@ final class ManagerFixture: Sendable {
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: snapshotLayout?.container ?? root)
     }
 
     var locations: DownloadLocations { DownloadLocations(root: root) }

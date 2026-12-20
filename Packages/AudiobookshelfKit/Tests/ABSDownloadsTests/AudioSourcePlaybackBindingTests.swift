@@ -30,12 +30,15 @@ import Testing
         private func makeEnv(
             hooks: AudioSnapshotNamespace.Hooks = .init(), gate: LocalAudioSourceGate = .init(),
             ordinaryFileAccess: @escaping @Sendable (String) -> Void = { _ in },
-            items: @escaping @MainActor (LocalItemStore) -> any LocalItemReading = { $0 }
+            items: @escaping @MainActor (LocalItemStore) -> any LocalItemReading = { $0 },
+            capacity: any StorageCapacityProviding = Capacity()
         ) async throws -> Env {
-            let fixture = try await DownloadedAudioPlaybackFixture.makeManagerFixture()
+            let fixture = try await DownloadedAudioPlaybackFixture.makeManagerFixture(snapshotLayout: true)
             try fixture.locations.prepare()
             let manager = fixture.makeManager(sourceGate: gate)
-            let storage = try AudioSnapshotStorage(locations: fixture.locations, capacity: Capacity(), hooks: hooks)
+            let storage = try AudioSnapshotStorage(
+                locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots,
+                capacity: capacity, hooks: hooks)
             manager.audioSets.install(storage)
             let playback = try DownloadedAudioPlaybackFixture(
                 fixture: fixture, manager: manager,
@@ -71,21 +74,22 @@ import Testing
         }
 
         enum CurrencyLoss: CaseIterable, Sendable {
-            case namespace, set, firstClone, lastClone
+            case caches, namespace, set, firstClone, lastClone
         }
 
         private func lose(_ set: OwnedAudioSnapshotSet, in env: Env, kind: CurrencyLoss, replacement: Bool) throws {
             let first = try #require(set.entries.first?.url)
             let target: URL
             switch kind {
-            case .namespace: target = first.deletingLastPathComponent().deletingLastPathComponent()
+            case .caches: target = try #require(env.playback.fixture.snapshotLayout).caches
+            case .namespace: target = try #require(env.playback.fixture.snapshotLayout).namespace
             case .set: target = first.deletingLastPathComponent()
             case .firstClone: target = first
             case .lastClone: target = try #require(set.entries.last?.url)
             }
             var original = stat()
             try #require(lstat(target.path, &original) == 0)
-            let displaced = env.playback.fixture.root.appending(path: "displaced-" + UUID().uuidString)
+            let displaced = try #require(env.playback.fixture.snapshotLayout).scratch.appending(path: "displaced-" + UUID().uuidString)
             try FileManager.default.moveItem(at: target, to: displaced)
             if replacement {
                 if original.st_mode & S_IFMT == S_IFDIR {
@@ -378,6 +382,24 @@ import Testing
             #expect(engine.state != .idle)
             #expect(coordinator.mediaKey?.libraryItemId == other.libraryItemId)
             #expect(remote.starts.withLock { $0.isEmpty })
+        }
+
+        private struct UnavailableSnapshotCapacity: StorageCapacityProviding {
+            func availableCapacity() throws -> Int64 { throw AudioSnapshotError.capacityUnavailable }
+        }
+
+        @Test func unknownSnapshotCapacityDeclinesCaptureButOrdinaryRealPlaybackIsUnaffected() async throws {
+            let env = try await makeEnv(capacity: UnavailableSnapshotCapacity())
+            let item = try await env.playback.download(Audio.wavBook())
+            let urls = try item.files.filter { $0.kind == .audio }.map {
+                try env.playback.fixture.locations.fileURL(forRelativePath: $0.relativePath)
+            }
+            let bytes = try urls.map { try Data(contentsOf: $0) }
+            await #expect(throws: AudioSnapshotError.capacityUnavailable) { try await admit(env, item) }
+            #expect(env.playback.manager.audioSetProvider.admittedSet(for: MediaKey(
+                serverConnectionID: env.playback.fixture.connectionID, libraryItemId: item.libraryItemId)).isNone)
+            #expect(try urls.map { try Data(contentsOf: $0) } == bytes)
+            try await env.playback.loadLocalAndStop(item)
         }
 
         @Test func ordinaryDownloadPlaysItsOwnFilesWhenNoSetIsAdmitted() async throws {
@@ -701,10 +723,9 @@ import Testing
             #expect(try await deletion.value)
             #expect(env.playback.manager.audioSets.admittedSet(for: key).isNone)
             try await env.storage.retryCleanup()
-            let namespace = env.playback.fixture.locations.downloadsRoot.deletingLastPathComponent().appending(
-                path: "AudioSourceSets")
+            let namespace = try #require(env.playback.fixture.snapshotLayout).namespace
             let remaining = try FileManager.default.contentsOfDirectory(atPath: namespace.path)
-            #expect(remaining.filter { $0 != ".owner" }.isEmpty)
+            #expect(remaining.isEmpty)
         }
 
         // MARK: Deletion and plays waiting on their pre-check

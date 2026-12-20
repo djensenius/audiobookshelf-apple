@@ -1,17 +1,23 @@
 import Darwin
 import Foundation
 
-/// Durable lock metadata only. No cache argument, audio bytes or production factory.
+/// Durable lock metadata only. No cache argument or audio bytes.
 /// Descriptors and retained capabilities are released outside consumer/namespace mutexes.
 /// Living validation never repairs; storage, not this primitive, must latch terminal loss.
 final class AudioSnapshotOwnership: Sendable {
-    private enum Leaf: String { case fixture = "ownership" }
+    private enum Leaf: String {
+        case fixture = "ownership"
+        case production = "AudioSourceSetOwnership-v2"
+    }
     private enum Parent: Sendable {
+        case origin(AudioSourceRoot)
         case fixture(AudioSourceRoot)
         case structural(AudioSourceRootAncestry)
 
         func borrow<T>(_ body: (Int32) throws -> T) throws -> T {
             switch self {
+            case .origin(let root):
+                return try root.withSnapshotOriginDescriptor(body)
             case .fixture(let root):
                 try root.validateTestChild()
                 return try root.withSnapshotSupportDescriptor(body)
@@ -39,11 +45,15 @@ final class AudioSnapshotOwnership: Sendable {
         close(anchorFD)
     }
 
+    static func production(root: AudioSourceRoot) throws -> AudioSnapshotOwnership {
+        try acquire(parent: .origin(root), leaf: .production)
+    }
+
     static func testFixture(root: AudioSourceRoot) throws -> AudioSnapshotOwnership {
         try acquire(parent: .fixture(root), leaf: .fixture)
     }
 
-    /// Structural tests cannot mint source/cache authority; storage never accepts this owner.
+    /// Structural tests cannot mint source/cache authority; storage accepts no caller-supplied owner.
     static func structuralFixture(ancestry: AudioSourceRootAncestry) throws -> AudioSnapshotOwnership {
         try acquire(parent: .structural(ancestry), leaf: .fixture)
     }
@@ -83,6 +93,18 @@ final class AudioSnapshotOwnership: Sendable {
         try parent.borrow { parentFD in
             try Self.checkAnchor(parentFD: parentFD, anchorFD: anchorFD, leaf: leaf)
             try Self.checkOwner(anchorFD: anchorFD, ownerFD: ownerFD)
+        }
+    }
+
+    /// The scope must belong to this exact retained parent, not just the same volume.
+    func validate(in scope: AudioSnapshotValidationScope) throws {
+        let check: (Int32) throws -> Void = { parentFD in
+            try Self.checkAnchor(parentFD: parentFD, anchorFD: self.anchorFD, leaf: self.leaf)
+            try Self.checkOwner(anchorFD: self.anchorFD, ownerFD: self.ownerFD)
+        }
+        switch parent {
+        case .origin(let root), .fixture(let root): try scope.withSupportDescriptor(root: root, check)
+        case .structural(let ancestry): try scope.withSupportDescriptor(ancestry: ancestry, check)
         }
     }
 
