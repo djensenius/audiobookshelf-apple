@@ -69,10 +69,10 @@ extended ACL entries, local and on one device. These metadata rules are NOT impo
 namespace and test child require 0700. Downloads retains its existing same-device/policy checks.
 The origin retains all three descriptors; revalidation reopens the named chain and compares
 each pinned/named device+inode and policy, not just Support. Moving the same safe Support
-inode under a replacement Data/Library does not preserve admission. Search-FD ACL/statfs
-access worked on generated local fixtures on one macOS host; those results alone do not
-qualify a real sandbox container. Errors fail closed, with no ancestor-content read or
-mode/ACL repair fallback. The public constructor remains sandbox/exact-OS-path-only; the
+inode under a replacement Data/Library does not preserve admission. Generated local-fixture
+results alone do not qualify Foundation locality-property readability in a real sandbox
+container; that requires the actual hosted methods below. Errors fail closed, with no
+ancestor-content read or mode/ACL repair fallback. The public constructor remains sandbox/exact-OS-path-only; the
 internal structural validator alone cannot mint a public origin capability.
 Immediately before namespace mkdir, the actual parent FD must match the qualified root FD,
 and the source FD must match Downloads opened relative to that pinned root. Namespace
@@ -142,8 +142,8 @@ no missing OS directory creation, metadata repair, skip or expected-unsupported 
 A runner pass qualifies only that runner/container. Final #920 must still test the real storage
 constructor, helper-held and retained-set locks, namespace/set/clone purge and unchanged surviving
 clones before any relocation/backup-guard retirement. Admission remains OFF; #905/#920 stay open.
-Migration: none; old artifacts and all ordinary paths are untouched. Existing locality-only
-`fstatfs` required-reason coverage is separately tracked in #921; no APFS/type probe is added.
+Migration: none; old artifacts and all ordinary paths are untouched. Locality uses the
+bracketed Foundation check described below; no APFS/type probe is added.
 Apple's [File System Programming Guide](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemOverview/FileSystemOverview.html)
 and [Optimizing your app's data for iCloud backup](https://developer.apple.com/documentation/foundation/optimizing-your-app-s-data-for-icloud-backup)
 explain disposable Caches storage, not actual host eligibility or guaranteed macOS backup behavior.
@@ -246,9 +246,48 @@ Source-named test coverage and remaining execution:
   on the narrowed head; they are not ownership or production-admission proof. This is not app
   UI automation or a substitute for #920's actual hosted paired storage/ownership gate.
 
-`fstatfs` is used for `MNT_LOCAL`, not free-space measurement. DiskSpace/E174.1 is already in
-the privacy manifest; whether this additional use needs different required-reason treatment
-remains a privacy review item before shipping. No manifest, permission or entitlement is added.
+### Local-volume eligibility (#921)
+
+Locality is a local-versus-network eligibility decision, not a free-space measurement.
+The internal `requireLocalVolume(pinnedFD:at:)` uses Foundation's documented
+[`volumeIsLocalKey`](https://developer.apple.com/documentation/foundation/urlresourcekey/volumeislocalkey).
+It opens the capability-retained named directory with search-only/no-follow traversal and
+existing owner/mode/ACL policy, compares directory type/device/inode to the pinned descriptor,
+then queries only that key on a newly constructed file URL with all cached resource values
+removed. Only `true` passes; nil, false or any getter error is `unsafeNamespace`, without
+retry or `fstatfs` fallback. A second no-follow open must match the SAME original pin.
+
+Each actual ancestry validation queries retained Data once; explicit same-`st_dev` checks
+propagate locality to Library/Support and validated source/cache/child/ownership descriptors.
+Qualified namespace currency also compares its root's current device to its stored device and
+the retained qualified Support/root pin. Generated namespaces without a qualified origin query
+their retained namespace root at construction and currency instead. Source ancestry remains
+Caches-independent, and issued snapshots remain independent of original Downloads loss.
+Nested validated borrows can repeat full ancestry validation and therefore root queries;
+there is no trusted Boolean, persistent locality result or skipped check between calls.
+
+The invariant is cooperative path bracketing, **not FD-atomic locality**. A hostile same-UID
+swap-and-restore or mount race during the Foundation query is not excluded. A new uncached URL
+addresses the documented per-URL cache; framework-internal volume caching is acceptable only
+under the assumption that locality is stable while a device is mounted and identity/device
+checks bracket the query. Equivalence to `MNT_LOCAL` on macFUSE, File Provider or network-backed
+disk images is unknown. Device-mismatch/remote-volume cases are source-audited, not privileged
+mount tests. Each root query adds two synchronous opens and a Foundation getter, including on
+MainActor currency paths; nested borrows add bounded repeated work, with no latency guarantee.
+
+The actual signed-host origin method and all four paired cache/owner cases must pass again
+on the locality-change head after every preceding CI step succeeds. Package positives cannot
+prove sandbox property readability. Getter refusal stops qualification, with no fallback,
+skip, attribute repair or old-head pass substitution. Standard Caches/owner primitive evidence
+alone does not qualify this getter. Storage placement and final #920 acceptance remain separate.
+
+`StorageCapacity` still performs the genuine capacity query; DiskSpace/E174.1 remains unchanged
+in the privacy manifest. The removed direct `fstatfs(MNT_LOCAL)` use was locality-only; its
+reason fit and platform scope were uncertain, not an established violation. This replacement
+uses the documented locality purpose transparently, not to disguise capacity access or declare
+a new reason. It implies no Apple approval, certification, permanent exemption or macOS
+required-reason enforcement conclusion. No volume identifier, metadata logging/storage or
+off-device transmission, new permission or entitlement is introduced.
 
 The process proof is limited to lock exclusion/release on helper exit or SIGKILL plus real
 constructor cleanup. It does not kill the app mid-clone, test whole-app crash recovery,
