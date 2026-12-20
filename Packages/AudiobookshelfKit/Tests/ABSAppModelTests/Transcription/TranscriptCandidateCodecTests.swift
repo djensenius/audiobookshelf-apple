@@ -412,7 +412,7 @@ import Testing
             #expect(throws: CodecError.failed) { try decoder.finish() }
             #expect(throws: CodecError.failed) { try decoder.consume(Data()) { _ in } }
         }
-        let limits = try Self.limits(text: 2048)
+        let limits = try Self.limits(text: 2048, trackText: 2048)
         var encoder = try TranscriptCandidateEncoder(header: Self.header(), limits: limits)
         let chunks = [
             try encoder.begin(), try encoder.beginTrack(Self.track()),
