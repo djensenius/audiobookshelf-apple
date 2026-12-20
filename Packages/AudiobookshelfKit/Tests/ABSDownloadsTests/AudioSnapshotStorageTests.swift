@@ -750,15 +750,22 @@ import Testing
             let helper = Process()
             let input = Pipe()
             let output = Pipe()
+            let diagnostics = Pipe()
             helper.executableURL = URL(filePath: "/usr/bin/python3")
             helper.arguments = [
                 "-c",
                 """
-                import fcntl, os, sys
+                import fcntl, os, sys, time
+                def mark(stage):
+                    print('helper-stage', stage, time.monotonic_ns(), file=sys.stderr, flush=True)
+                mark('body')
                 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mark('locked')
                 st = os.fstat(fd)
+                mark('ready-before-flush')
                 print(os.getpid(), st.st_dev, st.st_ino, flush=True)
+                mark('ready-after-flush')
                 if os.read(0, 1) != b'x':
                     raise RuntimeError('missing owned exit barrier')
                 os.close(fd)
@@ -767,10 +774,15 @@ import Testing
             ]
             helper.standardInput = input
             helper.standardOutput = output
-            helper.standardError = output
+            helper.standardError = diagnostics
+            var receipt = HelperReceipt(
+                caseName: killHelper ? "sigkill" : "exit",
+                diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
+                redactions: [fixture.root.resolvingSymlinksInPath().path, fixture.root.path, NSHomeDirectory()])
             // Missing Python/run errors are test failures, never skipped qualification.
             try helper.run()
             let pid = helper.processIdentifier
+            receipt.runReturned(pid: pid)
             defer {
                 if helper.isRunning { _ = Darwin.kill(pid, SIGKILL) }
                 do { try helperExit(helper) } catch { Issue.record(error) }
@@ -778,9 +790,12 @@ import Testing
                 try? input.fileHandleForReading.close()
                 try? output.fileHandleForReading.close()
                 try? output.fileHandleForWriting.close()
+                try? diagnostics.fileHandleForReading.close()
+                try? diagnostics.fileHandleForWriting.close()
             }
             do {
-                let barrier = try await helperBarrier(helper, output.fileHandleForReading.fileDescriptor)
+                let barrier = try await helperBarrier(
+                    helper, output.fileHandleForReading.fileDescriptor, receipt: &receipt)
                 let fields = barrier.split(separator: " ")
                 try #require(fields.count == 3)
                 try #require(Int32(fields[0]) == pid)
@@ -797,7 +812,11 @@ import Testing
                 try helperExit(helper)
                 #expect(helper.terminationReason == (killHelper ? .uncaughtSignal : .exit))
                 #expect(helper.terminationStatus == (killHelper ? SIGKILL : 0))
+                receipt.recordHelperState(helper)
+                receipt.emit("returned")
             } catch {
+                receipt.recordHelperState(helper)
+                receipt.emit("failure")
                 if helper.isRunning { _ = Darwin.kill(pid, SIGKILL) }
                 try helperExit(helper)
                 throw error
@@ -828,26 +847,180 @@ import Testing
             return OwnerIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
         }
 
-        private func helperBarrier(_ helper: Process, _ fd: Int32) async throws -> String {
+        private func helperBarrier(
+            _ helper: Process, _ fd: Int32, receipt: inout HelperReceipt
+        ) async throws -> String {
             let flags = fcntl(fd, F_GETFL)
             try #require(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: .seconds(5))
+            receipt.beginBarrier()
+            defer { receipt.endBarrier() }
             var bytes = [UInt8]()
             while clock.now < deadline {
+                receipt.readIterations += 1
                 var buffer = [UInt8](repeating: 0, count: 256)
                 let count = read(fd, &buffer, buffer.count)
                 if count > 0 {
                     bytes.append(contentsOf: buffer.prefix(count))
                     try #require(bytes.count <= 1024)
-                    if bytes.last == 10 { return String(decoding: bytes.dropLast(), as: UTF8.self) }
+                    if bytes.last == 10 {
+                        receipt.barrier = .ready
+                        return String(decoding: bytes.dropLast(), as: UTF8.self)
+                    }
                 } else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
                     throw AudioSnapshotError.system("helper barrier", errno)
                 }
+                receipt.drainDiagnostics()
                 try #require(helper.isRunning)
+                let sleepStarted = clock.now
                 try await Task.sleep(for: .milliseconds(10))
+                receipt.recordResume(lateness: clock.now - sleepStarted - .milliseconds(10))
             }
+            // Diagnostic drain only: bytes seen after the deadline never turn a timeout into success.
+            receipt.recordTimeout(helper, stdoutFD: fd, partialStdout: bytes, afterDeadline: clock.now - deadline)
             throw AudioSnapshotError.system("helper barrier timeout", ETIMEDOUT)
+        }
+
+        /// Diagnostic evidence for hosted helper-barrier failures; it never decides pass or fail.
+        /// Python marker times are its `time.monotonic_ns()`; their equality with `uptimeRawNs` is unverified.
+        private struct HelperReceipt {
+            enum Barrier: String { case pending, ready, timeout }
+            var barrier = Barrier.pending
+            var readIterations = 0
+            private let clock: ContinuousClock
+            private let origin: ContinuousClock.Instant
+            private let originUptimeNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            private let caseName: String
+            private let diagnosticFD: Int32?
+            private let redactions: [String]
+            private var pid: Int32?
+            private var runReturnedMs: Int?
+            private var barrierStartMs: Int?
+            private var barrierEndMs: Int?
+            private var maxResumeLatenessMs = 0
+            private var lastResumeLatenessMs = 0
+            private var timeoutLatenessMs: Int?
+            private var stderrFirstSeenMs: Int?
+            private var running: Bool?
+            private var termination: String?
+            private var helperStderr = [UInt8]()
+            private var lateStdout = [UInt8]()
+
+            init(caseName: String, diagnosticFD: Int32, redactions: [String]) {
+                let clock = ContinuousClock()
+                self.clock = clock
+                origin = clock.now
+                self.caseName = caseName
+                self.redactions = redactions.sorted { $0.count > $1.count }
+                let flags = fcntl(diagnosticFD, F_GETFL)
+                // A failed nonblocking setup disables diagnostics reads instead of risking a blocking read.
+                self.diagnosticFD =
+                    flags >= 0 && fcntl(diagnosticFD, F_SETFL, flags | O_NONBLOCK) == 0 ? diagnosticFD : nil
+            }
+
+            private var elapsedMs: Int { Self.milliseconds(clock.now - origin) }
+            private static func milliseconds(_ duration: Duration) -> Int {
+                let parts = duration.components
+                return max(0, Int(parts.seconds) * 1000 + Int(parts.attoseconds / 1_000_000_000_000_000))
+            }
+
+            mutating func runReturned(pid: Int32) {
+                self.pid = pid
+                runReturnedMs = elapsedMs
+            }
+            mutating func beginBarrier() { barrierStartMs = elapsedMs }
+            mutating func endBarrier() { barrierEndMs = elapsedMs }
+            mutating func recordResume(lateness: Duration) {
+                lastResumeLatenessMs = Self.milliseconds(lateness)
+                maxResumeLatenessMs = max(maxResumeLatenessMs, lastResumeLatenessMs)
+            }
+            mutating func drainDiagnostics() {
+                let before = helperStderr.count
+                if let diagnosticFD { Self.drain(diagnosticFD, into: &helperStderr) }
+                if stderrFirstSeenMs == nil && helperStderr.count > before { stderrFirstSeenMs = elapsedMs }
+            }
+            mutating func recordTimeout(
+                _ helper: Process, stdoutFD: Int32, partialStdout: [UInt8], afterDeadline: Duration
+            ) {
+                barrier = .timeout
+                timeoutLatenessMs = Self.milliseconds(afterDeadline)
+                lateStdout = partialStdout
+                Self.drain(stdoutFD, into: &lateStdout)
+                recordHelperState(helper)
+            }
+            /// `terminationStatus` raises while the child still runs, so read it only after exit.
+            mutating func recordHelperState(_ helper: Process) {
+                running = helper.isRunning
+                if helper.isRunning == false {
+                    termination = "\(helper.terminationReason == .exit ? "exit" : "signal"):\(helper.terminationStatus)"
+                }
+                drainDiagnostics()
+            }
+
+            func emit(_ label: String) {
+                func field(_ value: Int?) -> String { value.map(String.init) ?? "n/a" }
+                func flag(_ value: Bool?) -> String { value.map(String.init) ?? "n/a" }
+                let fields: [String] = [
+                    "[helper-receipt] \(label)",
+                    "case=\(caseName)",
+                    "barrier=\(barrier.rawValue)",
+                    "pid=\(pid.map(String.init) ?? "n/a")",
+                    "running=\(flag(running))",
+                    "termination=\(termination ?? "n/a")",
+                    "runReturnedMs=\(field(runReturnedMs))",
+                    "barrierStartMs=\(field(barrierStartMs))",
+                    "barrierEndMs=\(field(barrierEndMs))",
+                    "readIterations=\(readIterations)",
+                    "maxResumeLatenessMs=\(maxResumeLatenessMs)",
+                    "lastResumeLatenessMs=\(lastResumeLatenessMs)",
+                    "timeoutLatenessMs=\(field(timeoutLatenessMs))",
+                    "stderrReads=\(diagnosticFD == nil ? "disabled" : "enabled")",
+                    "stderrFirstSeenMs=\(field(stderrFirstSeenMs))",
+                    "stderrBytes=\(helperStderr.count)",
+                    "stderrAtCap=\(helperStderr.count >= Self.captureLimit)",
+                    "lateStdoutBytes=\(lateStdout.count)",
+                    "lateStdoutAtCap=\(lateStdout.count >= Self.captureLimit)",
+                    "uptimeRawNs=\(originUptimeNs)",
+                    "cpus=\(ProcessInfo.processInfo.activeProcessorCount)",
+                    "stderr=\"\(escaped(helperStderr))\"",
+                    "lateStdout=\"\(escaped(lateStdout))\"",
+                ]
+                print(fields.joined(separator: " "))
+            }
+
+            /// Raw capture cap per stream; reaching it means output may have been clipped, not that it was.
+            private static let captureLimit = 1024
+
+            private static func drain(_ fd: Int32, into bytes: inout [UInt8]) {
+                var buffer = [UInt8](repeating: 0, count: 256)
+                while bytes.count < captureLimit {
+                    let count = read(fd, &buffer, min(buffer.count, captureLimit - bytes.count))
+                    if count <= 0 { return }
+                    bytes.append(contentsOf: buffer.prefix(count))
+                }
+            }
+
+            /// Redacts generated and home paths, escapes non-printable text and caps the result at 512 bytes.
+            private func escaped(_ bytes: [UInt8]) -> String {
+                var text = String(decoding: bytes, as: UTF8.self)
+                for path in redactions where !path.isEmpty {
+                    text = text.replacingOccurrences(of: path, with: "<redacted>")
+                }
+                var output = ""
+                for scalar in text.unicodeScalars {
+                    let piece: String
+                    switch scalar.value {
+                    case 0x22, 0x5C: piece = "\\" + String(scalar)
+                    case 0x20...0x7E: piece = String(scalar)
+                    case 10: piece = "\\n"
+                    default: piece = "\\u{" + String(scalar.value, radix: 16) + "}"
+                    }
+                    if output.utf8.count + piece.utf8.count > 512 { return output + "[truncated]" }
+                    output += piece
+                }
+                return output
+            }
         }
 
         /// Bounded owned-child reap even when the surrounding test task has been cancelled.

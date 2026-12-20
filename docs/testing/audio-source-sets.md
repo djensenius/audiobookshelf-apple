@@ -105,6 +105,9 @@ Source-named test coverage and remaining execution:
   construction must fail. Earlier
   partial cleanup before finding an unknown entry is not promised to be preserved. Missing
   Python, failed barriers or cleanup timeouts fail, not skip. No nested SwiftPM/new target.
+  The helper writes stage markers to a separate stderr pipe and the test prints one
+  `[helper-receipt]` line per case (timings, PID, bounded redacted stderr, drain-only late
+  stdout); the receipt is diagnostic only and the five-second barrier is unchanged.
   Separate tests recheck named owner replacement, Downloads aliases and unsafe namespace
   permissions before fresh capture.
 - `AudioSourceRootCompositionTests`: actual sandbox-origin eligibility and isolated native
