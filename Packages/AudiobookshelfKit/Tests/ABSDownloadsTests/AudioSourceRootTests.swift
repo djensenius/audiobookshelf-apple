@@ -143,6 +143,96 @@ import Testing
             }
         }
 
+        @Test(arguments: 0..<6)
+        func cachesDescentRefusesUnsafeOrMissingLeafWithoutRepair(kind: Int) throws {
+            try withRoot { root in
+                let paths = try mirror(root)
+                let ancestry = try AudioSourceRootAncestry(dataDirectory: paths.data)
+                let caches = paths.library.appending(path: "Caches")
+                if kind == 1 {
+                    try FileManager.default.createSymbolicLink(at: caches, withDestinationURL: paths.support)
+                } else if kind == 2 {
+                    try Data().write(to: caches)
+                } else if kind >= 3 {
+                    try FileManager.default.createDirectory(
+                        at: caches, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                    if kind == 3 { try #require(chmod(caches.path, 0o720) == 0) }
+                    if kind == 4 {
+                        let acl = try #require(acl_from_text(
+                            "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
+                        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+                        try #require(acl_set_file(caches.path, ACL_TYPE_EXTENDED, acl) == 0)
+                    }
+                }
+                let before = try FileManager.default.contentsOfDirectory(atPath: paths.library.path).sorted()
+                var cacheBefore = stat()
+                let existed = lstat(caches.path, &cacheBefore) == 0
+                let support = try leafState(paths.support)
+                try ancestry.validate() // Source ancestry never depends on Caches.
+                if kind == 5 {
+                    let fd = try ancestry.openCaches()
+                    defer { close(fd) }
+                    try ancestry.validateCaches(fd)
+                } else {
+                    let expected: [AudioSnapshotError] = [
+                        .system("open private sandbox directory", ENOENT),
+                        .system("open private sandbox directory", ELOOP),
+                        .system("open private sandbox directory", ENOTDIR),
+                        .system("directory owner or write policy", EACCES), .unsafeSource,
+                    ]
+                    #expect(throws: expected[kind]) { try ancestry.openCaches() }
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: paths.library.path).sorted() == before)
+                #expect(try leafState(paths.support) == support)
+                var cacheAfter = stat()
+                #expect((lstat(caches.path, &cacheAfter) == 0) == existed)
+                if existed {
+                    #expect(cacheBefore.st_dev == cacheAfter.st_dev && cacheBefore.st_ino == cacheAfter.st_ino)
+                    #expect(cacheBefore.st_mode == cacheAfter.st_mode && cacheBefore.st_uid == cacheAfter.st_uid)
+                    #expect(cacheBefore.st_nlink == cacheAfter.st_nlink && cacheBefore.st_size == cacheAfter.st_size)
+                }
+                if kind == 3 {
+                    var unchanged = stat()
+                    try #require(lstat(caches.path, &unchanged) == 0)
+                    #expect(unchanged.st_mode & 0o777 == 0o720)
+                }
+                if kind == 4 {
+                    let retained = try #require(acl_get_file(caches.path, ACL_TYPE_EXTENDED))
+                    defer { acl_free(UnsafeMutableRawPointer(retained)) }
+                    var entry: acl_entry_t?
+                    #expect(acl_get_entry(retained, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == 0)
+                }
+            }
+        }
+
+        @Test(arguments: [false, true])
+        func cachesPinRejectsReplacedLibraryOrCachesWithSupportIntact(library: Bool) throws {
+            try withRoot { root in
+                let paths = try mirror(root)
+                let caches = paths.library.appending(path: "Caches")
+                try FileManager.default.createDirectory(
+                    at: caches, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let ancestry = try AudioSourceRootAncestry(dataDirectory: paths.data)
+                let fd = try ancestry.openCaches()
+                defer { close(fd) }
+                let support = try leafState(paths.support)
+                let replaced = library ? paths.library : caches
+                let saved = replaced.appendingPathExtension("saved")
+                try FileManager.default.moveItem(at: replaced, to: saved)
+                try FileManager.default.createDirectory(
+                    at: replaced, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                if library {
+                    for name in ["Caches", "Application Support"] {
+                        try FileManager.default.moveItem(
+                            at: saved.appending(path: name), to: paths.library.appending(path: name))
+                    }
+                }
+                #expect(try leafState(paths.support) == support)
+                #expect(throws: AudioSnapshotError.unsafeNamespace) { try ancestry.validateCaches(fd) }
+                #expect(try leafState(paths.support) == support)
+            }
+        }
+
         @Test func unsandboxedPackageProcessCannotMintProductionOrigin() throws {
             #expect(throws: AudioSnapshotError.unsupportedPlatform) { try AudioSourceRoot.testOrigin() }
         }
