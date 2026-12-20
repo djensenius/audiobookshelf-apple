@@ -34,7 +34,8 @@ import Testing
         #expect(try Fixtures.words(["alpha", "beta"], paragraphs: [0, 0]) == ["alphabeta"])
         #expect(try Fixtures.words(["word", "12"], paragraphs: [0, 0]) == ["word12"])
         #expect(try Fixtures.words(["word", " 12"], paragraphs: [0, 0]) == ["word", "12"])
-        #expect(try Fixtures.words(["Heading", "Body", "Next"], paragraphs: [0, 1, 2]) == ["Heading", "Body", "Next"])
+        #expect(
+            try Fixtures.words(["Heading", "Body", "Next"], paragraphs: [0, 1, 2]) == ["Heading", "Body", "Next"])
     }
 
     @Test func whitespacePunctuationAndSymbolsOnlyProduceNoTokens() throws {
@@ -136,9 +137,10 @@ import Testing
         }
         #expect(try kinds(String(repeating: "a", count: 64)) == [.word(key: String(repeating: "a", count: 64))])
         #expect(try kinds(String(repeating: "a", count: 65)) == [.barrier(.overlongToken)])
-        #expect(try kinds("https://example.test/" + String(repeating: "x", count: 100)) == [
-            .word(key: "https"), .word(key: "example"), .word(key: "test"), .barrier(.overlongToken),
-        ])
+        #expect(
+            try kinds("https://example.test/" + String(repeating: "x", count: 100)) == [
+                .word(key: "https"), .word(key: "example"), .word(key: "test"), .barrier(.overlongToken),
+            ])
         // U+FDFA normalizes to 18 units under NFKD: 14 of them fit the 256-unit key cap, 15 do not.
         let fits = try AlignmentTokenizer.tokens(in: Fixtures.section([String(repeating: "\u{FDFA}", count: 14)]))
         guard case .word(let key) = fits[0].kind else {
