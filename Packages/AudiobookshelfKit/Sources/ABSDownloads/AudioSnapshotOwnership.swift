@@ -89,7 +89,6 @@ final class AudioSnapshotOwnership: Sendable {
     private static func checkAnchor(parentFD: Int32, anchorFD: Int32, leaf: Leaf) throws {
         let parent = try AudioSnapshotNamespace.checkDirectory(parentFD)
         let anchor = try AudioSnapshotNamespace.checkDirectory(anchorFD, privateAccess: true)
-        try AudioSourceRoot.checkLocal(anchorFD)
         guard anchor.st_mode & 0o7777 == 0o700, anchor.st_dev == parent.st_dev else {
             throw AudioSnapshotError.unsafeNamespace
         }

@@ -262,8 +262,54 @@ import Testing
                 }
                 let fd = try AudioSnapshotNamespace.openDirectory(directory)
                 defer { close(fd) }
-                try AudioSourceRoot.checkLocal(fd)
+                try AudioSourceRoot.requireLocalVolume(pinnedFD: fd, at: directory)
                 #expect(try AudioSnapshotNamespace.checkDirectory(fd).st_uid == geteuid())
+            }
+        }
+
+        @Test func localVolumeBracketRejectsReplacedDataBeforeQueryAndPreservesBothTrees() throws {
+            try withRoot { root in
+                let paths = try mirror(root)
+                let original = try leafState(paths.support)
+                let fd = try AudioSnapshotNamespace.openDirectory(paths.data, searchOnly: true)
+                defer { close(fd) }
+                let pinned = try AudioSnapshotNamespace.checkDirectory(fd)
+                let saved = root.appending(path: "Data-saved")
+                try FileManager.default.moveItem(at: paths.data, to: saved)
+                let replacement = try mirror(root)
+                let before = try leafState(replacement.support)
+                var replacementPin = stat()
+                try #require(lstat(replacement.data.path, &replacementPin) == 0)
+                try #require(replacementPin.st_dev != pinned.st_dev || replacementPin.st_ino != pinned.st_ino)
+                #expect(throws: AudioSnapshotError.unsafeNamespace) {
+                    try AudioSourceRoot.requireLocalVolume(pinnedFD: fd, at: paths.data)
+                }
+                var after = stat()
+                try #require(lstat(replacement.data.path, &after) == 0)
+                #expect(after.st_dev == replacementPin.st_dev && after.st_ino == replacementPin.st_ino)
+                #expect(after.st_mode == replacementPin.st_mode && after.st_uid == replacementPin.st_uid)
+                #expect(after.st_nlink == replacementPin.st_nlink && after.st_size == replacementPin.st_size)
+                #expect(try leafState(replacement.support) == before)
+                #expect(try leafState(saved.appending(path: "Library/Application Support")) == original)
+                #expect(try FileManager.default.contentsOfDirectory(atPath: replacement.data.path) == ["Library"])
+                #expect(
+                    try FileManager.default.contentsOfDirectory(atPath: replacement.library.path) == [
+                        "Application Support"
+                    ])
+            }
+        }
+
+        @Test(arguments: 0..<4)
+        func localVolumeDecisionRequiresExplicitTrue(kind: Int) throws {
+            let results: [Result<Bool?, any Error>] = [
+                .success(true), .success(nil), .success(false), .failure(CocoaError(.fileReadUnknown)),
+            ]
+            if kind == 0 {
+                try AudioSourceRoot.requireLocalVolumeResult(results[kind])
+            } else {
+                #expect(throws: AudioSnapshotError.unsafeNamespace) {
+                    try AudioSourceRoot.requireLocalVolumeResult(results[kind])
+                }
             }
         }
 

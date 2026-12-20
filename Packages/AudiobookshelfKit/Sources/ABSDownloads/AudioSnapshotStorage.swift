@@ -252,8 +252,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             var rootOwned = true
             defer { if rootOwned { close(fd) } }
             let info = try Self.checkDirectory(fd, privateAccess: true)
-            try AudioSourceRoot.checkLocal(fd)
-            try AudioSourceRoot.checkLocal(source)
+            if qualifiedRoot == nil { try AudioSourceRoot.requireLocalVolume(pinnedFD: fd, at: root) }
             var sourceInfo = stat()
             guard fstat(source, &sourceInfo) == 0, sourceInfo.st_dev == info.st_dev else {
                 throw AudioSnapshotError.system("snapshot volume identity", EXDEV)
@@ -665,7 +664,13 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             try hooks.beforeCurrency()
             try qualifiedRoot?.validateSnapshotAncestry()
             try Self.verifyOwnerLock(rootFD: rootFD, lockFD: lockFD)
-            try AudioSourceRoot.checkLocal(rootFD)
+            let current = try Self.checkDirectory(rootFD, privateAccess: true)
+            guard current.st_dev == device else { throw AudioSnapshotError.unsafeNamespace }
+            if let qualifiedRoot {
+                try qualifiedRoot.validateSnapshotDevice(device)
+            } else {
+                try AudioSourceRoot.requireLocalVolume(pinnedFD: rootFD, at: root)
+            }
             try Self.verifyBackupExclusion(root: root, fd: rootFD, establishing: false)
             for slot in slots {
                 checkingSlot = slot.directory.id

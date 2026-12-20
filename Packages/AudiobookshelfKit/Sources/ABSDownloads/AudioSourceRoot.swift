@@ -71,7 +71,6 @@ public final class AudioSourceRoot: Sendable {
         else { throw AudioSnapshotError.unsafeNamespace }
         let downloads = try AudioSnapshotNamespace.openDirectory(locations.downloadsRoot)
         defer { close(downloads) }
-        try Self.checkLocal(downloads)
         let source = try AudioSnapshotNamespace.checkDirectory(downloads)
         let root = try AudioSnapshotNamespace.checkDirectory(fd, privateAccess: origin != nil)
         guard source.st_dev == root.st_dev else { throw AudioSnapshotError.unsafeNamespace }
@@ -99,7 +98,6 @@ public final class AudioSourceRoot: Sendable {
         defer { close(downloads) }
         let expected = try AudioSnapshotNamespace.checkDirectory(downloads)
         let source = try AudioSnapshotNamespace.checkDirectory(sourceFD)
-        try Self.checkLocal(sourceFD)
         guard source.st_dev == pinned.st_dev, source.st_dev == expected.st_dev, source.st_ino == expected.st_ino else {
             throw AudioSnapshotError.unsafeNamespace
         }
@@ -111,7 +109,6 @@ public final class AudioSourceRoot: Sendable {
         defer { close(named) }
         let actual = try AudioSnapshotNamespace.checkDirectory(named, privateAccess: origin != nil)
         let pinned = try AudioSnapshotNamespace.checkDirectory(fd, privateAccess: origin != nil)
-        try Self.checkLocal(named)
         if let origin {
             let parent = try AudioSnapshotNamespace.checkDirectory(origin.fd)
             guard pinned.st_dev == parent.st_dev else { throw AudioSnapshotError.unsafeNamespace }
@@ -121,11 +118,38 @@ public final class AudioSourceRoot: Sendable {
         }
     }
 
-    static func checkLocal(_ fd: Int32) throws {
-        var volume = statfs()
-        guard fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
+    /// Locality is a path-based Foundation query, bracketed against the same retained pin.
+    /// Call only with a capability-retained URL, outside ALL locks; no FD ownership transfers.
+    static func requireLocalVolume(pinnedFD: Int32, at url: URL) throws {
+        let named = try AudioSnapshotNamespace.openDirectory(url, searchOnly: true)
+        defer { close(named) }
+        let pinned = try AudioSnapshotNamespace.checkDirectory(pinnedFD)
+        let before = try AudioSnapshotNamespace.checkDirectory(named)
+        guard before.st_dev == pinned.st_dev, before.st_ino == pinned.st_ino else {
             throw AudioSnapshotError.unsafeNamespace
         }
+        var fresh = URL(filePath: url.path(percentEncoded: false), directoryHint: .isDirectory)
+        fresh.removeAllCachedResourceValues()
+        try requireLocalVolumeResult(Result { try fresh.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal })
+        let reopened = try AudioSnapshotNamespace.openDirectory(url, searchOnly: true)
+        defer { close(reopened) }
+        let after = try AudioSnapshotNamespace.checkDirectory(reopened)
+        guard after.st_dev == pinned.st_dev, after.st_ino == pinned.st_ino else {
+            throw AudioSnapshotError.unsafeNamespace
+        }
+    }
+
+    /// Pure fail-closed mapping only; this result cannot mint or validate a capability.
+    static func requireLocalVolumeResult(_ result: Result<Bool?, any Error>) throws {
+        guard case .success(let isLocal) = result, isLocal == true else {
+            throw AudioSnapshotError.unsafeNamespace
+        }
+    }
+
+    /// Comparison only, after validateSnapshotAncestry(); never a source-authority mint.
+    func validateSnapshotDevice(_ device: dev_t) throws {
+        let pinned = try AudioSnapshotNamespace.checkDirectory(fd, privateAccess: origin != nil)
+        guard device == pinned.st_dev else { throw AudioSnapshotError.unsafeNamespace }
     }
 
     private static func equalPath(_ lhs: URL, _ rhs: URL) -> Bool {
@@ -198,7 +222,6 @@ public final class AudioSourceRoot: Sendable {
             guard mkdirat(child, "Downloads", 0o700) == 0 else {
                 throw AudioSnapshotError.system("mkdir test downloads", errno)
             }
-            try Self.checkLocal(child)
             return AudioSourceRoot(
                 url: url.appending(path: name, directoryHint: .isDirectory), fd: child, origin: self,
                 testMarker: (markerInfo.st_dev, markerInfo.st_ino))
@@ -254,7 +277,7 @@ final class AudioSourceRootAncestry: Sendable {
         let dataFD = try AudioSnapshotNamespace.openDirectory(dataDirectory, searchOnly: true)
         var transferred = false
         defer { if !transferred { close(dataFD) } }
-        try AudioSourceRoot.checkLocal(dataFD)
+        try AudioSourceRoot.requireLocalVolume(pinnedFD: dataFD, at: dataDirectory)
         let libraryFD = try Self.openChild("Library", parentFD: dataFD, searchOnly: true)
         defer { if !transferred { close(libraryFD) } }
         let supportFD = try Self.openChild("Application Support", parentFD: libraryFD, searchOnly: false)
@@ -283,12 +306,18 @@ final class AudioSourceRootAncestry: Sendable {
     func validate() throws {
         // Reopen the named chain, not just the retained descriptors. A safe unchanged Support
         // inode cannot hide a replaced Data/Library parent. No directory contents are read.
-        let named = try AudioSourceRootAncestry(dataDirectory: dataDirectory)
-        for (pinnedFD, namedFD) in [(dataFD, named.dataFD), (libraryFD, named.libraryFD), (supportFD, named.supportFD)]
-        {
+        let namedData = try AudioSnapshotNamespace.openDirectory(dataDirectory, searchOnly: true)
+        defer { close(namedData) }
+        try AudioSourceRoot.requireLocalVolume(pinnedFD: dataFD, at: dataDirectory)
+        let namedLibrary = try Self.openChild("Library", parentFD: namedData, searchOnly: true)
+        defer { close(namedLibrary) }
+        let namedSupport = try Self.openChild("Application Support", parentFD: namedLibrary, searchOnly: false)
+        defer { close(namedSupport) }
+        let data = try AudioSnapshotNamespace.checkDirectory(dataFD)
+        for (pinnedFD, namedFD) in [(dataFD, namedData), (libraryFD, namedLibrary), (supportFD, namedSupport)] {
             let pinned = try AudioSnapshotNamespace.checkDirectory(pinnedFD)
             let current = try AudioSnapshotNamespace.checkDirectory(namedFD)
-            try AudioSourceRoot.checkLocal(pinnedFD)
+            guard pinned.st_dev == data.st_dev else { throw AudioSnapshotError.unsafeNamespace }
             guard pinned.st_dev == current.st_dev, pinned.st_ino == current.st_ino else {
                 throw AudioSnapshotError.unsafeNamespace
             }
@@ -313,7 +342,6 @@ final class AudioSourceRootAncestry: Sendable {
         let current = try AudioSnapshotNamespace.checkDirectory(named)
         let pinned = try AudioSnapshotNamespace.checkDirectory(cachesFD)
         let support = try AudioSnapshotNamespace.checkDirectory(supportFD)
-        try AudioSourceRoot.checkLocal(cachesFD)
         guard current.st_dev == pinned.st_dev, current.st_ino == pinned.st_ino,
             pinned.st_dev == support.st_dev
         else { throw AudioSnapshotError.unsafeNamespace }
@@ -330,7 +358,6 @@ final class AudioSourceRootAncestry: Sendable {
         guard fd >= 0 else { throw AudioSnapshotError.system("open private sandbox directory", errno) }
         do {
             _ = try AudioSnapshotNamespace.checkDirectory(fd)
-            try AudioSourceRoot.checkLocal(fd)
             return fd
         } catch { close(fd); throw error }
     }
@@ -379,7 +406,6 @@ final class AudioSnapshotCacheRoot: Sendable {
                 named.st_ino == pinned.st_ino,
                 pinned.st_dev == parent.st_dev
             else { throw AudioSnapshotError.unsafeNamespace }
-            try AudioSourceRoot.checkLocal(fd)
         } else {
             try ancestry.validateCaches(fd)
         }
@@ -420,7 +446,6 @@ final class AudioSnapshotCacheRoot: Sendable {
             let info = try AudioSnapshotNamespace.checkDirectory(child, privateAccess: true)
             let parent = try AudioSnapshotNamespace.checkDirectory(fd)
             guard info.st_dev == parent.st_dev else { throw AudioSnapshotError.unsafeNamespace }
-            try AudioSourceRoot.checkLocal(child)
             let marker = openat(
                 child, ".audio-snapshot-cache-test-root", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                 mode_t(0o600))
