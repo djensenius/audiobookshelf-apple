@@ -1880,8 +1880,9 @@ import Testing
             let output = Pipe()
             let diagnostics = Pipe()
             helper.executableURL = URL(filePath: "/usr/bin/python3")
+            // Keep this stdlib-only helper consistent with the shared isolated-launch receipt.
             helper.arguments = [
-                "-c",
+                "-I", "-S", "-c",
                 """
                 import fcntl, os, sys
                 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
@@ -1896,6 +1897,7 @@ import Testing
             helper.standardInput = input
             helper.standardOutput = output
             helper.standardError = diagnostics
+            try #require(Array(helper.arguments?.prefix(3) ?? []) == ["-I", "-S", "-c"])
             try helper.run()
             defer {
                 if helper.isRunning { _ = Darwin.kill(helper.processIdentifier, SIGKILL) }
