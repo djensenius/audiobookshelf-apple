@@ -8,19 +8,49 @@ player and deletion fence). Ordinary playback, downloads,
 reader behavior and completed transcripts are unchanged. This is not full #895,
 #826/#831, Speech, alignment, or a user-visible synchronized-playback feature.
 
-## #905 root/process prerequisite — package evidence, admission OFF
+## #905 root/process prerequisite — partial, admission OFF
 
-This prerequisite splits root/ownership qualification out of connected #898. It adds no reader
-UI, pairing, capture action, direct issuer, player dispatch/receipt or derived input. Provider
-admission remains OFF. It does not complete #898 or #895. The pre-ancestry-fix focused
+PR #906 is a **partial** source-origin/process prerequisite, not storage qualification or a
+usable cache implementation. #905 stays **OPEN**: actual hosted storage construction and
+ownership qualification remain required, relocated to dependent #920 rather than dropped.
+It adds no reader UI, pairing, capture action, direct issuer, player dispatch/receipt or derived
+input. Provider admission remains OFF. It does not complete #898 or #895.
+
+### Preserved hosted failure and narrowed claims
+
+At head `0259b19a4aa31c88bf3ee1ff80813f3318641b02`, CI run
+[50606471146, attempt 1](https://github.com/djensenius/audiobookshelf-apple/actions/runs/50606471146/attempts/1)
+**failed** the v1 snapshot constructor's strict backup-exclusion readback in the actual signed
+app host: `AudioSnapshotError.system("backup exclusion readback", 45)` (`ENOTSUP`). The
+actual generated empty control directories for Foundation (F) and CoreServices (C)
+both had canonical 61-byte scalar metadata;
+Foundation readback, CoreServices effective-with-ancestors and by-path results were all false.
+That diagnostic representation is not exclusion authority. The failed source/log evidence is
+preserved; removing the abandoned diagnostic/classifier source does not reclassify the failure.
+See [PR #906's failure record](https://github.com/djensenius/audiobookshelf-apple/pull/906#issuecomment-7884647287)
+and [#905's partial-acceptance record](https://github.com/djensenius/audiobookshelf-apple/issues/905#issuecomment-7887946136).
+
+V1 storage is unsupported in that signed host and remains non-enabling. This is not a universal
+claim that every macOS host rejects it. The strict production v1 backup guard, its capture
+rechecks and the existing main package backup-before-first-clone assertion remain unchanged.
+The hosted test now covers **source-origin and isolated stack qualification only**, NOT snapshot
+storage construction, ownership exclusion or production storage qualification; it never
+constructs v1 storage. No expected-ENOTSUP assertion, skip, known-issue waiver or conditional
+readback success substitutes for the failed gate. A fresh signed-host run on the narrowed head
+and all normal gates are still required; neither the failed old head nor a source edit is a pass.
+
+### Historical generated-package evidence
+
+The pre-ancestry-fix focused
 macOS package run passed 61 declarations / 91 argument-expanded cases across root, storage
 and playback-binding suites. A later focused run of the formatted private-ancestor fix
 passed 65 declarations / 99 expanded cases, including its new ancestry cases and the actual
 normal-exit/SIGKILL owner cases, on generated local temporary fixtures. SwiftPM does not
 compile or execute app/app-test sources. Full normal gates and macOS build-for-testing on
 0739940 predate the ancestry fix; updated full gates/build-for-testing and hosted app-test
-execution remain outstanding for this fix. Actual sandbox-origin eligibility remains
-unqualified. No device or release evidence follows.
+execution remained outstanding for that fix. The later actual-host v1 failure is recorded
+above; no passing narrowed-head hosted origin run is claimed here. No device or release
+evidence follows.
 
 `AudioSourceRoot.qualify(locations:)` first rejects a non-origin path. Its private mint then
 requires the current process's macOS sandbox entitlement and OS Application Support equal
@@ -40,8 +70,8 @@ namespace and test child require 0700. Downloads retains its existing same-devic
 The origin retains all three descriptors; revalidation reopens the named chain and compares
 each pinned/named device+inode and policy, not just Support. Moving the same safe Support
 inode under a replacement Data/Library does not preserve admission. Search-FD ACL/statfs
-access worked on generated local fixtures on one macOS host; real sandbox-container
-eligibility remains unqualified. Errors fail closed, with no ancestor-content read or
+access worked on generated local fixtures on one macOS host; those results alone do not
+qualify a real sandbox container. Errors fail closed, with no ancestor-content read or
 mode/ACL repair fallback. The public constructor remains sandbox/exact-OS-path-only; the
 internal structural validator alone cannot mint a public origin capability.
 Immediately before namespace mkdir, the actual parent FD must match the qualified root FD,
@@ -53,24 +83,79 @@ backup exclusion and named `.owner` inode. No chmod, ACL removal, directory relo
 repair of existing user directories is performed. An unknown/unsupported configuration fails
 closed for snapshots, not for ordinary downloads/playback. iOS remains unsupported.
 
-`AppDownloads.qualifyAudioSourceRoot()` is an explicit read-only probe over that actual
-stack's locations; it neither replaces its manager/shared store nor starts/stops its tasks.
-It does not create a namespace or capture audio. Nothing calls it automatically at launch.
+`AppDownloads.qualifyAudioSourceRoot()` is an explicit read-only **source capability** probe
+over that actual stack's locations; it neither replaces its manager/shared store nor starts/stops
+its tasks. It makes no cache eligibility/ownership claim, creates no namespace and captures no
+audio. Nothing calls it automatically at launch.
 A hosted test alone can use internal `testOrigin`/`makeTestChild`: the child is fresh, marked,
 0700 and derived with `mkdirat`/`openat` from the qualified origin descriptor, never a supplied
 child URL. Production composition cannot call those internal seams. The hosted source uses
 that child, an in-memory DataStack and ephemeral sessions with the actual app factory; no
 personal downloads or persistent app store are opened. A production probe refuses even that
-child while preserving the same ordinary manager/store/gate. Internal child-backed namespace
-construction separately checks backup exclusion and exclusion of a second owner. An
-unqualified host throws/fails the test rather than silently skipping or claiming support.
+child while preserving the same ordinary manager/store/gate, nil audio-set storage and an empty
+shared local-item store. Both parent/source descriptor mismatches and child-in-child creation
+are refused. An unqualified host throws/fails the test rather than silently skipping or
+claiming support. Actual storage construction and second-owner `busy` checks are deliberately
+absent from this origin-only test; their replacement gates in #920 are mandatory.
 Child cleanup is registered immediately after creation, before UserDefaults acquisition. It
 requires the original pinned/named directory identity and original marker inode/mode before
 path-based removal; renamed/unmarked roots are refused and preserved, with a test issue.
 Production validation against personal Downloads is deliberately unexecuted by these tests.
 Children retain their original origin; validation, child creation and marked-child cleanup
 recheck that origin's private ancestry. Unsafe Data/Library therefore also refuse child
-cleanup rather than repairing a parent or blindly deleting an unverified subtree.
+cleanup rather than repairing a parent or blindly deleting an unverified subtree. Refused
+cleanup can leave a marked fixture child; production never sweeps these test artifacts.
+
+### Required dependent work before enablement
+
+1. [#919](https://github.com/djensenius/audiobookshelf-apple/issues/919) first: location-independent
+   storage-loss currency, clone identity commit before publication, terminal all-slot revocation,
+   identity-checked cleanup (missing owned names versus preserved replacements), retained ownership
+   and stop-ack fencing, and provider `.revoked` with real playback no-fallback tests. Include
+   same-key `.current`, `.required` and recovery through `PreferringLocalSessionService`, plus
+   unrelated ordinary play. Inconclusive filesystem errors deliberately fail closed and latch
+   terminal unavailability too; bounded synchronous currency I/O must stay outside every lock.
+2. [#920](https://github.com/djensenius/audiobookshelf-apple/issues/920) only after #919: relocate
+   disposable audio to qualified OS `Caches/AudioSourceSets-v2`, with the stable lock-only
+   `Application Support/AudioSourceSetOwnership-v2/.owner` acquired before any cache namespace
+   creation. A lock inside the evictable tree could be deleted and recreated, letting a second
+   owner reclaim a still-live first owner's sets. Refuse missing/unsafe OS Caches or unsafe
+   anchor metadata without repair. Retire strict snapshot backup readback only with that policy
+   change, replacing the existing main assertion with Caches-origin/private-mode-before-clone
+   evidence. Caches has documented disposable/standard backup treatment, not confidentiality,
+   guaranteed backup exclusion, secure erasure or a macOS purge-timing guarantee.
+3. #920 must run the **actual signed-host paired Caches/source fixture and durable fixture-lock
+   round trip early**, under separate execution authorization, and on its final head. Both
+   marked children, their anchor and namespace must stay fixture-scoped, never create the fixed
+   production v2 names, and assert those names absent or identity-unchanged before/after.
+   Actual paired constructor/ownership/second-owner `busy`, purge-cannot-split-ownership, loss,
+   legacy isolation and retained-owner tests remain mandatory. Origin-only results cannot
+   substitute for them. Refused fixture cleanup preserves artifacts; production never sweeps them.
+4. C1/#898 before feature enablement: explicit same-manager retirement/readmission, reader-close
+   withdrawal and tests, every prepared/current-use path enforcing original scope and currency,
+   and error mapping distinguishing disposable-cache loss from missing durable downloads. A
+   stale admitted same-key `.current` remains fail-closed, not ordinary-file/remote fallback.
+   The current mapping to `downloadFilesMissing` and reader-close lifecycle are unresolved.
+   Storage is retained for the manager's lifetime; calling install again returns it, not recovery.
+   Fresh direct construction requires release of storage and every retained owner; C1 must
+   explicitly retire them for same-manager recovery. No automatic retry/reinstall is promised.
+
+The source/history audit at main `195fd96676d56d08c935014cd81561674f5ad872` found the only
+production snapshot constructor inside `AudioSourceSets.installStorage()`, with no production
+caller of that method or set admission. Ordinary stack construction creates only the lazy
+manager-owned provider with nil storage, not a snapshot namespace. Thus no snapshot-data
+startup migration is needed for that audited composition; this is not a disk inspection or a
+guarantee about every older/development/alternate installation. The future versioned layout
+must leave any unknown legacy `Application Support/AudioSourceSets` artifacts untouched:
+no enumeration, adoption, migration, cleanup or space-reclamation claim. Old v1 locks do not
+coordinate with the new anchor. Ordinary Downloads, ResumeData and transfer locations stay
+unchanged; no general migration framework or startup sweep is introduced.
+
+All slices remain non-enabling, including after relocation. Cache currency is a bounded
+operation/use-boundary check under cooperative-owner/APFS clone assumptions, not an atomic
+integrity guarantee against hostile swaps or inode reuse. A lazy URL open after the final check
+can read replacement bytes; open handles can drain after deletion. No immediate stop, erasure
+or reclamation guarantee follows. iOS snapshot protection remains unsupported.
 
 Source-named test coverage and remaining execution:
 
@@ -110,11 +195,13 @@ Source-named test coverage and remaining execution:
   stdout); the receipt is diagnostic only and the five-second barrier is unchanged.
   Separate tests recheck named owner replacement, Downloads aliases and unsafe namespace
   permissions before fresh capture.
-- `AudioSourceRootCompositionTests`: actual sandbox-origin eligibility and isolated native
-  stack/namespace checks above, descriptor-mismatch rejection and marker-checked cleanup
-  refusal. Zero captured directories is fixture evidence, not production-admission proof.
-  This is not an app UI automation test or a substitute for a working hosted lane. Production
-  origin ACL/symlink/local-volume eligibility and container shape remain UNKNOWN.
+- `AudioSourceRootCompositionTests`: actual source-origin and isolated native stack qualification
+  only, including the marked child, production-child refusal, manager/store/gate identity, nil
+  storage, empty store, both descriptor mismatches, child-in-child refusal, and missing-marker /
+  renamed-root cleanup refusals with fixture restoration. No storage constructor, backup
+  diagnostic or classifier runs. These source assertions still need a fresh signed-host pass
+  on the narrowed head; they are not ownership or production-admission proof. This is not app
+  UI automation or a substitute for #920's actual hosted paired storage/ownership gate.
 
 `fstatfs` is used for `MNT_LOCAL`, not free-space measurement. DiskSpace/E174.1 is already in
 the privacy manifest; whether this additional use needs different required-reason treatment
