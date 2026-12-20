@@ -153,18 +153,21 @@ import Testing
             let fixture = try await makeFixture()
             _ = try await prepare(fixture)
             let failure = Mutex<Int32?>(nil)
-            let storage = try storage(fixture, hooks: .init(beforeCurrency: {
-                if let code = failure.withLock({ $0 }) {
-                    throw AudioSnapshotError.system("generated currency failure", code)
-                }
-            }))
+            let storage = try storage(
+                fixture,
+                hooks: .init(beforeCurrency: {
+                    if let code = failure.withLock({ $0 }) {
+                        throw AudioSnapshotError.system("generated currency failure", code)
+                    }
+                }))
             let set = try await capture(storage, fixture)
             failure.withLock { $0 = code }
             #expect(set.isRevoked)
             let expected: AudioSnapshotNamespace.CurrencyFailure =
                 (code == ENOENT || code == ESTALE) ? .provenLoss : .inconclusive(code)
-            #expect(AudioSnapshotNamespace.CurrencyFailure.classify(
-                AudioSnapshotError.system("generated currency failure", code)) == expected)
+            #expect(
+                AudioSnapshotNamespace.CurrencyFailure.classify(
+                    AudioSnapshotError.system("generated currency failure", code)) == expected)
             failure.withLock { $0 = nil }
             #expect(set.isRevoked)
             #expect(throws: AudioSnapshotError.cacheUnavailable) { try set.protectPlayback() }
@@ -218,9 +221,11 @@ import Testing
                     foreign.withLock { $0 = facts }
                 }
             }
-            let storage = try storage(fixture, hooks: .init(
-                beforeClone: { index in if index == boundary { try lose() } },
-                verifyClone: { index in if boundary == 3 && index == 2 { try lose() } }))
+            let storage = try storage(
+                fixture,
+                hooks: .init(
+                    beforeClone: { index in if index == boundary { try lose() } },
+                    verifyClone: { index in if boundary == 3 && index == 2 { try lose() } }))
             await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
             #expect(removed.withLock { $0 } != nil)
             if replacement {
@@ -307,8 +312,9 @@ import Testing
             let closure = gate.beginClosing(set.key)
             defer { closure.finish() }
             let revocation = storage.revokeSlots(for: closure)
-            let foreign = gate.beginClosing(MediaKey(
-                serverConnectionID: set.key.serverConnectionID, libraryItemId: "unrelated-generated"))
+            let foreign = gate.beginClosing(
+                MediaKey(
+                    serverConnectionID: set.key.serverConnectionID, libraryItemId: "unrelated-generated"))
             defer { foreign.finish() }
             revocation.authorizeUnlink(after: await gate.stopPlayback(for: foreign))
             try await storage.retryCleanup()
@@ -477,7 +483,8 @@ import Testing
         enum DownloadsLoss: CaseIterable, Sendable { case renamed, removed, replaced, unsafeMode }
 
         @Test(arguments: DownloadsLoss.allCases)
-        func issuedSnapshotsSurviveOriginalDownloadsLossAndSourceRejectionsDoNotLatch(loss: DownloadsLoss) async throws {
+        func issuedSnapshotsSurviveOriginalDownloadsLossAndSourceRejectionsDoNotLatch(loss: DownloadsLoss) async throws
+        {
             let fixture = try await makeFixture()
             _ = try await prepare(fixture)
             let storage = try storage(fixture)
@@ -545,10 +552,12 @@ import Testing
             let checks = Mutex(0)
             // Use the real mirrored ancestry validator through the existing internal hook;
             // this does not mint production AudioSourceRoot authority for a generated URL.
-            let storage = try storage(fixture, hooks: .init(beforeCurrency: {
-                checks.withLock { $0 += 1 }
-                try ancestry.validate()
-            }))
+            let storage = try storage(
+                fixture,
+                hooks: .init(beforeCurrency: {
+                    checks.withLock { $0 += 1 }
+                    try ancestry.validate()
+                }))
             let active = try await capture(storage, fixture)
             try await storage.promoteCandidate(active)
             let unsafeAncestor = library ? libraryURL : support
@@ -584,9 +593,11 @@ import Testing
                         at: downloads, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 }
             }
-            let storage = try storage(fixture, hooks: .init(
-                beforeClone: { index in if index == boundary { try lose() } },
-                verifyClone: { index in if boundary == 3 && index == 2 { try lose() } }))
+            let storage = try storage(
+                fixture,
+                hooks: .init(
+                    beforeClone: { index in if index == boundary { try lose() } },
+                    verifyClone: { index in if boundary == 3 && index == 2 { try lose() } }))
             let active = try await capture(storage, fixture)
             try await storage.promoteCandidate(active)
             armed.withLock { $0 = true }
@@ -611,16 +622,22 @@ import Testing
             let checks = Mutex(0)
             let action = Mutex<(@Sendable () throws -> Void)?>(nil)
             defer {
-                let dropped = action.withLock { value in let old = value; value = nil; return old }
+                let dropped = action.withLock { value in
+                    let old = value; value = nil; return old
+                }
                 withExtendedLifetime(dropped) {}
             }
-            let namespace = try AudioSnapshotNamespace(locations: fixture.locations, hooks: .init(beforeCurrency: {
-                guard armed.withLock({ $0 }) else { return }
-                checks.withLock { $0 += 1 }
-                // Consume once before calling: reentrant operations cannot recursively run it.
-                let run = action.withLock { value in let old = value; value = nil; return old }
-                try run?()
-            }))
+            let namespace = try AudioSnapshotNamespace(
+                locations: fixture.locations,
+                hooks: .init(beforeCurrency: {
+                    guard armed.withLock({ $0 }) else { return }
+                    checks.withLock { $0 += 1 }
+                    // Consume once before calling: reentrant operations cannot recursively run it.
+                    let run = action.withLock { value in
+                        let old = value; value = nil; return old
+                    }
+                    try run?()
+                }))
             let key = fixture.key(LibraryItemFixtures.book())
             let active = try namespace.reserve(key: key)
             _ = try AudioSnapshotCapture.capture(

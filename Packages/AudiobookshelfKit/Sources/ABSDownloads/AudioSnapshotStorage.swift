@@ -708,11 +708,13 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         }
         try state.withLock { state in
             guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
-            guard slots.allSatisfy({ snapshot in
-                state.slots[snapshot.directory.id].map {
-                    $0.generation == snapshot.generation && !$0.revoked && !$0.released && !$0.unlinked
-                } == true
-            }) else { throw AudioSnapshotError.busy }
+            guard
+                slots.allSatisfy({ snapshot in
+                    state.slots[snapshot.directory.id].map {
+                        $0.generation == snapshot.generation && !$0.revoked && !$0.released && !$0.unlinked
+                    } == true
+                })
+            else { throw AudioSnapshotError.busy }
         }
     }
 

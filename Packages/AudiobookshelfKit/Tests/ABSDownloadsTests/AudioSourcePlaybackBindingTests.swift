@@ -148,12 +148,15 @@ import Testing
         @Test func aLossDuringFinalAdmissionVerificationRetainsARevokedProviderEntry() async throws {
             let armed = Mutex(false)
             let checks = Mutex(0)
-            let env = try await makeEnv(hooks: .init(beforeCurrency: {
-                guard armed.withLock({ $0 }) else { return }
-                let check = checks.withLock { $0 += 1; return $0 }
-                // Admission first protects, inserts under the provider lock, then verifies.
-                if check == 2 { throw AudioSnapshotError.system("generated final admission I/O", EIO) }
-            }))
+            let env = try await makeEnv(
+                hooks: .init(beforeCurrency: {
+                    guard armed.withLock({ $0 }) else { return }
+                    let check = checks.withLock {
+                        $0 += 1; return $0
+                    }
+                    // Admission first protects, inserts under the provider lock, then verifies.
+                    if check == 2 { throw AudioSnapshotError.system("generated final admission I/O", EIO) }
+                }))
             let item = try await env.playback.download(Audio.wavBook())
             let key = env.playback.fixture.key(Audio.wavBook())
             let set = try await env.storage.capture(
@@ -184,14 +187,19 @@ import Testing
             let action = Mutex<(@Sendable () -> Void)?>(nil)
             let receipt = Mutex<(LocalAudioSourceGate.Closure, AudioSnapshotNamespace.Revocation)?>(nil)
             defer {
-                let dropped = action.withLock { value in let old = value; value = nil; return old }
+                let dropped = action.withLock { value in
+                    let old = value; value = nil; return old
+                }
                 withExtendedLifetime(dropped) {}
             }
-            let env = try await makeEnv(hooks: .init(beforeCurrency: {
-                guard armed.withLock({ $0 }) else { return }
-                let check = checks.withLock { $0 += 1; return $0 }
-                if check == 2 { action.withLock({ $0 })?() }
-            }))
+            let env = try await makeEnv(
+                hooks: .init(beforeCurrency: {
+                    guard armed.withLock({ $0 }) else { return }
+                    let check = checks.withLock {
+                        $0 += 1; return $0
+                    }
+                    if check == 2 { action.withLock({ $0 })?() }
+                }))
             _ = try await env.playback.download(Audio.wavBook())
             let key = env.playback.fixture.key(Audio.wavBook())
             var set: OwnedAudioSnapshotSet? = try await env.storage.capture(
@@ -255,10 +263,14 @@ import Testing
                 engine.onEvent?(networkFailure())
                 #expect(await env.playback.eventually { coordinator.phase == .unloaded && !coordinator.isRecovering })
             } else {
-                engine.onEvent?(.failed(.playerFailed(
-                    PlaybackFailure(kind: .tls, domain: "generated-fatal", code: -1, description: "fatal"))))
+                engine.onEvent?(
+                    .failed(
+                        .playerFailed(
+                            PlaybackFailure(kind: .tls, domain: "generated-fatal", code: -1, description: "fatal"))))
                 #expect(coordinator.phase == .unloaded)
-                if reuse == .resume { await coordinator.resume() } else {
+                if reuse == .resume {
+                    await coordinator.resume()
+                } else {
                     await coordinator.play(itemID: item.libraryItemId)
                 }
             }
