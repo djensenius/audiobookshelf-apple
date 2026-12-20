@@ -34,6 +34,18 @@ permanent sign-in; account changes, revocation, lost credentials, or other
 server policies can still require authentication. Do not rely on the app
 refreshing in the background while it is unused or offline.
 
+When the app refreshes its tokens, the server replaces the refresh token, so a refresh whose
+answer is lost can leave the app holding a token the server no longer accepts after a short
+grace period (ten minutes by default in server 2.39). On iOS, the app therefore asks the system
+for background time while one refresh is in progress, until the server's answer has been handled
+and saving it to the Keychain has been attempted. This is a best-effort hold for the refresh that
+is already running, not a background scheduler. The system may refuse or end it after about 30
+seconds, the app can still be ended by the system or by you, and a failed Keychain write is
+retried later but is not guaranteed. macOS holds nothing. The app already refreshes when it opens
+or makes a request with an expired access token (about an hour by default), so this does not
+extend the refresh-token lifetime or guarantee that you stay signed in. The cause of any
+particular unexpected sign-out is not established by this change.
+
 Longer lifetimes also make a stolen refresh token usable for longer. Choose a
 duration appropriate for your security needs and protect the device and server.
 In server versions 2.26.0 through 2.35.0, a refresh token may still authenticate

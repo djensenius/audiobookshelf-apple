@@ -12,9 +12,10 @@ public struct BackgroundActivityToken: Sendable, Hashable {
     }
 }
 
-/// Keeps the app running while playback work happens with no audio playing, such as starting
-/// the next item after one ends on the lock screen. The app backs it with
-/// `UIApplication.beginBackgroundTask` on iOS; the package stays UIKit-free.
+/// Keeps the app running while work happens with no audio playing, such as starting the next
+/// item after one ends on the lock screen, or refreshing the session's tokens (#907). The app
+/// backs it with `UIApplication.beginBackgroundTask` on iOS; the package stays UIKit-free. A
+/// grant is best effort: the system may refuse it, end it after a limited time, or end the process.
 ///
 /// Every `begin` is ended exactly once by the caller. An implementation whose system grant expires
 /// ends it itself, so `end` must ignore a token it already ended.
