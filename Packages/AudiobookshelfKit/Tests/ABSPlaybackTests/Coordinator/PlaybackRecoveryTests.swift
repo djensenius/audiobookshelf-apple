@@ -82,7 +82,8 @@ struct PlaybackRecoveryTests {
         let lost = Mutex(false)
         let key = h.key("A")
         let url = URL(filePath: "/generated/A/0.wav")
-        let track = LocalMediaSnapshot.AudioTrack(index: 1, title: "Generated", duration: 3600, startOffset: 0, mimeType: "audio/wav")
+        let track = LocalMediaSnapshot.AudioTrack(
+            index: 1, title: "Generated", duration: 3600, startOffset: 0, mimeType: "audio/wav")
         let file = LocalFileDTO(
             kind: .audio, relativePath: "A/0.wav", filename: "0.wav", mimeType: "audio/wav", size: 1, trackIndex: 1)
         let item = LocalLibraryItemDTO(
