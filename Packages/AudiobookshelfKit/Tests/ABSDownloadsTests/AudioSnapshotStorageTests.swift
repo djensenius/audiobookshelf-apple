@@ -1538,7 +1538,9 @@ import Testing
                     case .strayOwner: label = "strayOwner"
                     case .unknown: label = "unknown"
                     }
-                    print("[snapshot-owner] \(label) \(dropActor ? "retained-set" : "actor") truncated=\(snapshot.truncated)")
+                    print(
+                        "[snapshot-owner] \(label) \(dropActor ? "retained-set" : "actor") truncated=\(snapshot.truncated)"
+                    )
                     for row in snapshot.rows {
                         switch row {
                         case .marker(let name): print("marker \(name)")
@@ -1625,7 +1627,9 @@ import Testing
                 return false
             }
             let closed = releasedRows.contains { row in
-                if case .owner(let event) = row { return event == .closed(owner: original, ownerClose: 0, anchorClose: 0) }
+                if case .owner(let event) = row {
+                    return event == .closed(owner: original, ownerClose: 0, anchorClose: 0)
+                }
                 return false
             }
             failedDiagnostic = failedDiagnostic || !namespaceEnded || !closed
