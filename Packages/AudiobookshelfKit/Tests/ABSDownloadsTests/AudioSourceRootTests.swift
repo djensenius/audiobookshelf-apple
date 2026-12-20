@@ -158,8 +158,9 @@ import Testing
                         at: caches, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                     if kind == 3 { try #require(chmod(caches.path, 0o720) == 0) }
                     if kind == 4 {
-                        let acl = try #require(acl_from_text(
-                            "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
+                        let acl = try #require(
+                            acl_from_text(
+                                "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
                         defer { acl_free(UnsafeMutableRawPointer(acl)) }
                         try #require(acl_set_file(caches.path, ACL_TYPE_EXTENDED, acl) == 0)
                     }
@@ -168,7 +169,7 @@ import Testing
                 var cacheBefore = stat()
                 let existed = lstat(caches.path, &cacheBefore) == 0
                 let support = try leafState(paths.support)
-                try ancestry.validate() // Source ancestry never depends on Caches.
+                try ancestry.validate()  // Source ancestry never depends on Caches.
                 if kind == 5 {
                     let fd = try ancestry.openCaches()
                     defer { close(fd) }

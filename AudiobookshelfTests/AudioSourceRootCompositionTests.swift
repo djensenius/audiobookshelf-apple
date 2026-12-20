@@ -88,8 +88,10 @@ import Testing
             let origin = try AudioSourceRoot.testOrigin()
             let cacheOrigin = try origin.qualifySnapshotCacheOrigin()
             let supportReceipts = try origin.withSnapshotOriginDescriptor {
-                try [FixturePin.receipt($0, "AudioSourceSetOwnership-v2"), FixturePin.receipt($0, "AudioSourceSets"),
-                    FixturePin.receipt($0, "ownership")]
+                try [
+                    FixturePin.receipt($0, "AudioSourceSetOwnership-v2"), FixturePin.receipt($0, "AudioSourceSets"),
+                    FixturePin.receipt($0, "ownership"),
+                ]
             }
             let cacheReceipt = try cacheOrigin.withSnapshotOriginDescriptor {
                 try FixturePin.receipt($0, "AudioSourceSets-v2")
@@ -97,32 +99,38 @@ import Testing
             defer {
                 do {
                     let after = try origin.withSnapshotOriginDescriptor {
-                        try [FixturePin.receipt($0, "AudioSourceSetOwnership-v2"), FixturePin.receipt($0, "AudioSourceSets"),
-                            FixturePin.receipt($0, "ownership")]
+                        try [
+                            FixturePin.receipt($0, "AudioSourceSetOwnership-v2"),
+                            FixturePin.receipt($0, "AudioSourceSets"),
+                            FixturePin.receipt($0, "ownership"),
+                        ]
                     }
                     #expect(after == supportReceipts)
-                    #expect(try cacheOrigin.withSnapshotOriginDescriptor {
-                        try FixturePin.receipt($0, "AudioSourceSets-v2")
-                    } == cacheReceipt)
+                    #expect(
+                        try cacheOrigin.withSnapshotOriginDescriptor {
+                            try FixturePin.receipt($0, "AudioSourceSets-v2")
+                        } == cacheReceipt)
                 } catch { Issue.record(error, "Fixed-name receipt check failed") }
             }
             #expect(throws: AudioSnapshotError.unsafeNamespace) {
                 try AudioSnapshotOwnership.testFixture(root: origin)
             }
-            #expect(try origin.withSnapshotOriginDescriptor {
-                try FixturePin.receipt($0, "ownership")
-            } == supportReceipts[2])
+            #expect(
+                try origin.withSnapshotOriginDescriptor {
+                    try FixturePin.receipt($0, "ownership")
+                } == supportReceipts[2])
             let source = try origin.makeTestChild()
             var sourcePins: [String: FixturePin] = [:]
             weak var firstReleased: AudioSnapshotOwnership?
             weak var retainedReleased: AudioSnapshotOwnership?
             weak var reacquiredReleased: AudioSnapshotOwnership?
-            var allOwnersReleased = true // No acquisition has been attempted yet.
+            var allOwnersReleased = true  // No acquisition has been attempted yet.
             defer {
                 do {
                     // Hard refusal, not merely an expectation or an assumption about defer order.
                     guard allOwnersReleased, firstReleased == nil, retainedReleased == nil,
-                        reacquiredReleased == nil else { throw AudioSnapshotError.busy }
+                        reacquiredReleased == nil
+                    else { throw AudioSnapshotError.busy }
                     try source.withSnapshotSupportDescriptor { fd in
                         var expected = sourcePins
                         expected["root"] = nil
@@ -251,7 +259,7 @@ import Testing
             let ownerPin = try #require(sourcePins[".owner"])
             #expect(ownerPin.mode & 0o7777 == 0o600)
             #expect(ownerPin.links == 1)
-            first = nil // The retained strong reference alone must still exclude independent opens.
+            first = nil  // The retained strong reference alone must still exclude independent opens.
             for _ in 0..<2 {
                 try assertBusyWithoutFixtureChange(source: source, cache: cache)
             }
@@ -262,7 +270,9 @@ import Testing
                     cachePins["snapshots"] = snapshots
                     // Nonrecursive teardown preserves an unknown nonempty directory and its contents.
                     try snapshots.withDirectory(parent: fd, name: "snapshots") { namespace in
-                        let unknown = openat(namespace, ".generated-unknown-marker", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode_t(0o600))
+                        let unknown = openat(
+                            namespace, ".generated-unknown-marker", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,
+                            mode_t(0o600))
                         try #require(unknown >= 0)
                         close(unknown)
                         let marker = try FixturePin.required(namespace, ".generated-unknown-marker")
@@ -293,7 +303,8 @@ import Testing
             let sourceBefore = try source.withSnapshotSupportDescriptor { try FixturePin.listing($0) }
             let cacheBefore = try cacheOrigin.withSnapshotOriginDescriptor { parent in
                 try #require(cachePins["root"]).withDirectory(
-                    parent: parent, name: renamed ? savedName : cacheName) { try FixturePin.listing($0) }
+                    parent: parent, name: renamed ? savedName : cacheName
+                ) { try FixturePin.listing($0) }
             }
             for _ in 0..<2 {
                 #expect(throws: AudioSnapshotError.busy) {

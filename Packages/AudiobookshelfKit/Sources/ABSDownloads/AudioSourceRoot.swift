@@ -413,7 +413,8 @@ final class AudioSnapshotCacheRoot: Sendable {
         let child = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard child >= 0 else {
             // Without a pin, even an empty same-name node is not deletion authority.
-            throw AudioSnapshotCacheFixtureError(leaf: name, underlying: .system("open cache fixture; preserved", errno))
+            throw AudioSnapshotCacheFixtureError(
+                leaf: name, underlying: .system("open cache fixture; preserved", errno))
         }
         do {
             let info = try AudioSnapshotNamespace.checkDirectory(child, privateAccess: true)

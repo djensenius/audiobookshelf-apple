@@ -11,7 +11,9 @@ import Testing
             try FileManager.default.createDirectory(
                 at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer {
-                do { try FileManager.default.removeItem(at: temporary) } catch { Issue.record(error, "Generated cleanup failed") }
+                do { try FileManager.default.removeItem(at: temporary) } catch {
+                    Issue.record(error, "Generated cleanup failed")
+                }
             }
             let canonical = try #require(realpath(temporary.path, nil))
             defer { free(canonical) }
@@ -70,8 +72,9 @@ import Testing
                 if kind == 0 || kind == 2 {
                     try #require(chmod(target.path, kind == 0 ? 0o750 : 0o640) == 0)
                 } else if kind == 1 || kind == 3 {
-                    let acl = try #require(acl_from_text(
-                        "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
+                    let acl = try #require(
+                        acl_from_text(
+                            "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
                     defer { acl_free(UnsafeMutableRawPointer(acl)) }
                     try #require(acl_set_file(target.path, ACL_TYPE_EXTENDED, acl) == 0)
                 } else if kind == 4 {
@@ -102,7 +105,8 @@ import Testing
                 let observed = kind == 9 || kind == 10 ? anchor : target
                 let before = try pin(observed)
                 let names = try FileManager.default.contentsOfDirectory(atPath: support.path).sorted()
-                let anchorNames = kind == 10 ? [] : try FileManager.default.contentsOfDirectory(atPath: anchor.path).sorted()
+                let anchorNames =
+                    kind == 10 ? [] : try FileManager.default.contentsOfDirectory(atPath: anchor.path).sorted()
                 let expected: [AudioSnapshotError] = [
                     .system("private directory access policy", EACCES), .unsafeSource,
                     .unsafeNamespace, .unsafeSource, .unsafeSource,
@@ -148,8 +152,9 @@ import Testing
                 let names = try FileManager.default.contentsOfDirectory(atPath: support.path).sorted()
                 let replacementPin = replacement ? try pin(target) : nil
                 if !anchor {
-                    #expect(try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path)
-                        == (replacement ? [".owner"] : []))
+                    #expect(
+                        try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path)
+                            == (replacement ? [".owner"] : []))
                     #expect(try Data(contentsOf: saved).isEmpty)
                 }
                 #expect(throws: AudioSnapshotError.unsafeNamespace) { try owner.validate() }
@@ -157,8 +162,9 @@ import Testing
                 if let replacementPin { #expect(try pin(target) == replacementPin) }
                 #expect(try FileManager.default.contentsOfDirectory(atPath: support.path).sorted() == names)
                 if !anchor {
-                    #expect(try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path)
-                        == (replacement ? [".owner"] : []))
+                    #expect(
+                        try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path)
+                            == (replacement ? [".owner"] : []))
                     #expect(try Data(contentsOf: saved).isEmpty)
                 }
                 #expect(FileManager.default.fileExists(atPath: target.path) == replacement)
