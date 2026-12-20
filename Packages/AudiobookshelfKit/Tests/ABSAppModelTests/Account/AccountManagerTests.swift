@@ -248,8 +248,34 @@ private final class LifecycleAccountSource: AccountSessionSource {
     }
     func restore() async throws {}
     func logout() async -> URL? { await manager.logout() }
+    func logout(connectionID: UUID) async -> URL? { await manager.logout(connectionID: connectionID) }
     func `switch`(to connectionID: UUID) async throws { try await manager.switch(to: connectionID) }
     func remove(_ connectionID: UUID) async throws -> URL? { try await manager.remove(connectionID) }
+}
+
+/// A lifecycle over a real manager with one participant whose flush is held, so a test can change
+/// the account while an explicit sign-out waits for it.
+@MainActor
+private struct HeldFlush {
+    let log = CallLog()
+    let gate = Gate()
+    let lifecycle: SessionLifecycle
+
+    init(_ manager: AccountManager) {
+        let participant = FakeParticipant("held", log: log)
+        participant.flushGate = gate
+        lifecycle = SessionLifecycle(source: LifecycleAccountSource(manager), clock: ManualClock())
+        lifecycle.register(participant, stage: .connect)
+    }
+
+    /// Starts the session and an explicit sign-out chosen from it, held in the flush.
+    func signingOut() async throws -> (origin: ReadySession, result: Task<URL?, Never>) {
+        await lifecycle.start()
+        let origin = try #require(lifecycle.readySession)
+        let result = Task { [lifecycle] in await lifecycle.signOut(of: origin) }
+        try #require(await eventually { log.entries.contains("held.flush") })
+        return (origin, result)
+    }
 }
 
 @MainActor
@@ -3337,6 +3363,195 @@ private func signIn(_ manager: AccountManager, to server: FakeServer, oidc: Bool
         let relaunched = harness.makeManager()
         await relaunched.restoreSession()
         #expect(relaunched.state == .signedOut)
+    }
+
+    /// The server rejects `client`'s session while an explicit sign-out waits for the flush.
+    private func expire(_ server: FakeServer, _ manager: AccountManager) async throws {
+        let client = try #require(manager.client)
+        server.revokeSession()
+        await #expect(throws: APIError.sessionExpired) { try await client.send(AuthEndpoints.authorize()) }
+        #expect(manager.state == .signedOut && manager.lastError == .server(.sessionExpired))
+    }
+
+    @Test func explicitSignOutDuringHeldFlushEndsTheServerSession() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let held = HeldFlush(manager)
+        let refreshToken = try #require(harness.session(id)?.tokens.refreshToken)
+
+        let signingOut = try await held.signingOut()
+        held.gate.open()
+        _ = await signingOut.result.value
+
+        #expect(server.loggedOutRefreshTokens == [refreshToken])
+        #expect(try await harness.store.connection(id: id)?.signedOutAt != nil)
+        #expect(try harness.session(id) == nil && manager.state == .signedOut)
+        #expect(held.lifecycle.gate == .connect)
+    }
+
+    /// The expiry discards the tokens (and an OpenID session's cookies) before the sign-out can use
+    /// them, so only the local sign-out remains: its marker is saved, but no server request is made
+    /// and there is no end-session URL, even though the server would return one.
+    @Test(arguments: [false, true])
+    func expiryDuringExplicitSignOutFlushStillSavesTheSignOutMarker(oidc: Bool) async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        server.update { $0.logoutRedirect = "https://idp.example/end-session?id_token_hint=id.token.sig" }
+        let id = try await signIn(manager, to: server, oidc: oidc)
+        let held = HeldFlush(manager)
+
+        let signingOut = try await held.signingOut()
+        try await expire(server, manager)
+        #expect(try await harness.store.connection(id: id)?.signedOutAt == nil)
+        held.gate.open()
+        let url = await signingOut.result.value
+
+        #expect(url == nil)
+        #expect(try await harness.store.connection(id: id)?.signedOutAt != nil)
+        #expect(try harness.session(id) == nil && manager.lastError == .server(.sessionExpired))
+        #expect(server.requests("/logout").isEmpty)
+        #expect(held.log.entries.contains("held.end(signOut)"))
+        #expect(held.lifecycle.gate == .connect)
+        let relaunched = harness.makeManager()
+        await relaunched.restoreSession()
+        #expect(relaunched.state == .signedOut)
+    }
+
+    /// A sign-in of the same connection that is still waiting for the server when the fallback runs
+    /// keeps what it stores: the fallback's marker doesn't outlive it, and nothing is sent to the
+    /// server.
+    @Test func explicitSignOutAfterExpiryLeavesASignInStillAuthenticatingAlone() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let validated = try await validate(server)
+        let held = HeldFlush(manager)
+
+        let signingOut = try await held.signingOut()
+        try await expire(server, manager)
+        let login = server.hold("/login")
+        let signingIn = Task { try await manager.connect(local: validated, username: "david", password: "pw") }
+        await login.arrived()
+        held.gate.open()
+        let url = await signingOut.result.value
+        #expect(url == nil && manager.state == .signedOut)
+
+        login.open()
+        try await signingIn.value
+        #expect(manager.state.user?.connectionID == id)
+        #expect(try await harness.store.connection(id: id)?.signedOutAt == nil)
+        #expect(try harness.session(id) != nil)
+        #expect(server.requests("/logout").isEmpty)
+        #expect(
+            await eventually {
+                held.lifecycle.readySession.map { $0.identity.connectionID == id && $0 != signingOut.origin } ?? false
+            })
+    }
+
+    /// Records a gap the fallback has: it doesn't tell a newer sign-in that expired again, during the
+    /// same flush, from the first expiry. It leaves only the local marker, and sends nothing.
+    @Test func explicitSignOutAfterAReplacementThatExpiredAgainSavesOnlyTheMarker() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let held = HeldFlush(manager)
+
+        let signingOut = try await held.signingOut()
+        try await expire(server, manager)
+        server.update { $0.issued = 0 }
+        #expect(try await signIn(manager, to: server) == id)
+        try await expire(server, manager)
+        held.gate.open()
+        let url = await signingOut.result.value
+
+        #expect(url == nil)
+        #expect(try await harness.store.connection(id: id)?.signedOutAt != nil)
+        #expect(try harness.session(id) == nil)
+        #expect(server.requests("/logout").isEmpty)
+        #expect(held.lifecycle.gate == .connect)
+    }
+
+    @Test func expiryWithAFailedDeleteDuringExplicitSignOutFlushKeepsTheMarkerAndRetries() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let held = HeldFlush(manager)
+
+        let signingOut = try await held.signingOut()
+        harness.keychain.failWrites(with: errSecInteractionNotAllowed)
+        try await expire(server, manager)
+        held.gate.open()
+        let url = await signingOut.result.value
+
+        #expect(url == nil)
+        #expect(try await harness.store.connection(id: id)?.signedOutAt != nil)
+        // The rejected tokens are still on disk, but nothing restores them.
+        #expect(try harness.session(id) != nil)
+        #expect(held.log.entries.contains("held.end(signOut)") && held.lifecycle.gate == .connect)
+        server.update { $0.isOffline = true }
+        let relaunched = harness.makeManager()
+        await relaunched.restoreSession()
+        #expect(relaunched.state == .signedOut)
+
+        harness.keychain.failWrites(with: nil)
+        let again = harness.makeManager()
+        await again.restoreSession()
+        #expect(try again.state == .signedOut && harness.session(id) == nil)
+    }
+
+    /// The same account signs in again, with the identical token pair, after the expiry and before the
+    /// sign-out resumes: the replacement keeps its session and the sign-out is dropped.
+    @Test func explicitSignOutAfterExpiryNeverSignsOutAnIdenticalReplacement() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let server = FakeServer()
+        let id = try await signIn(manager, to: server)
+        let firstTokens = try #require(harness.session(id)?.tokens)
+        let held = HeldFlush(manager)
+
+        let signingOut = try await held.signingOut()
+        try await expire(server, manager)
+        server.update { $0.issued = 0 }
+        #expect(try await signIn(manager, to: server) == id)
+        #expect(try harness.session(id)?.tokens == firstTokens)
+        held.gate.open()
+        let url = await signingOut.result.value
+
+        #expect(url == nil)
+        #expect(try await harness.store.connection(id: id)?.signedOutAt == nil)
+        #expect(try harness.session(id)?.tokens == firstTokens)
+        #expect(manager.state.user?.connectionID == id && server.requests("/logout").isEmpty)
+        let ready = try #require(held.lifecycle.readySession)
+        #expect(ready.identity.connectionID == id && ready != signingOut.origin)
+    }
+
+    @Test func explicitSignOutAfterExpiryNeverSignsOutAnAccountSwitchedToMeanwhile() async throws {
+        let harness = try Harness()
+        let manager = harness.makeManager()
+        let aServer = FakeServer()
+        let bServer = FakeServer(userId: "usr-2")
+        let aID = try await signIn(manager, to: aServer)
+        let bID = try await signIn(manager, to: bServer)
+        let held = HeldFlush(manager)
+
+        let signingOut = try await held.signingOut()
+        try await expire(bServer, manager)
+        try await manager.switch(to: aID)
+        held.gate.open()
+        let url = await signingOut.result.value
+
+        #expect(url == nil)
+        #expect(manager.state.user?.connectionID == aID)
+        #expect(try await harness.store.connection(id: aID)?.signedOutAt == nil)
+        #expect(try harness.session(aID) != nil && harness.session(bID) == nil)
+        #expect(aServer.requests("/logout").isEmpty && bServer.requests("/logout").isEmpty)
+        #expect(held.lifecycle.readySession?.identity.connectionID == aID)
     }
 
     @Test func expiryDoesNotMarkANewerSignInSignedOut() async throws {

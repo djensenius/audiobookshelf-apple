@@ -274,6 +274,58 @@ private func teardown(_ reason: String) -> [String] {
         }
     }
 
+    /// Which session a sign-out is chosen from.
+    enum SignOutOrigin: CaseIterable {
+        case unscoped
+        /// Chosen before the reconnect, queued behind it.
+        case beforeReconnect
+        /// Chosen once the reconnect finished, before the lifecycle reconciled its new client.
+        case afterReconnect
+    }
+
+    /// A reconnect that gave the same account a new client, ahead of a sign-out, is a legitimate
+    /// client change, not a replacement: the sign-out still signs out (#829), whether the session
+    /// started with a client or without one.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true], SignOutOrigin.allCases)
+    func aSignOutAfterAReconnectThatChangedTheClientStillSignsOut(
+        startsWithClient: Bool, origin: SignOutOrigin
+    ) async throws {
+        var startingClient: APIClient?
+        if startsWithClient { startingClient = try makeClient() }
+        let harness = Harness(restoredPhase: .active(identityA, isOffline: true), restoredClient: startingClient)
+        try await harness.started()
+        let oldOrigin = try #require(harness.lifecycle.readySession)
+        let newClient = try makeClient()
+        let bodyGate = Gate()
+        defer { bodyGate.open() }
+        let reconnecting = Task { [log = harness.log, source = harness.source, lifecycle = harness.lifecycle] in
+            await lifecycle.reconnect(oldOrigin) {
+                log.record("reconnect")
+                await bodyGate.wait()
+                source.client = newClient
+                source.phase = .active(identityA, isOffline: false)
+            }
+        }
+        try #require(await eventually { harness.log.entries.contains("reconnect") })
+        var signingOut: Task<URL?, Never>?
+        if origin != .afterReconnect {
+            signingOut = Task { await harness.lifecycle.signOut(of: origin == .beforeReconnect ? oldOrigin : nil) }
+            for _ in 0..<20 { await Task.yield() }
+        }
+        bodyGate.open()
+        #expect(await reconnecting.value)
+        if origin == .afterReconnect {
+            let newOrigin = try #require(harness.lifecycle.readySession)
+            signingOut = Task { await harness.lifecycle.signOut(of: newOrigin) }
+        }
+        let url = await signingOut?.value
+
+        #expect(harness.log.count(of: "accounts.logout") == 1)
+        #expect(!harness.log.entries.contains("accounts.logout(a)"))
+        #expect(url == URL(string: "https://idp.example/logout"))
+        #expect(harness.lifecycle.gate == .connect)
+    }
+
     // MARK: Sign out
 
     @Test func signOutFlushesThenEndsInReverseThenClearsThenLogsOut() async throws {
@@ -469,6 +521,116 @@ private func teardown(_ reason: String) -> [String] {
         #expect(!harness.log.entries.contains("accounts.logout"))
         #expect(harness.source.phase == .active(identityB, isOffline: false))
         #expect(harness.lifecycle.gate == .ready(identityB, isOffline: false))
+    }
+
+    /// What the source does while an explicit sign-out's flush is held (#829).
+    enum SourceDuringSignOutFlush: CaseIterable {
+        case nothing
+        /// The server rejects the session.
+        case expires
+        case expiresThenShowsAnotherAccount
+        /// The same account signs in again, as if with identical tokens, after the expiry.
+        case expiresThenSignsInAgain
+        /// The same account signs in again without the lifecycle having seen an expiry.
+        case signsInAgain
+    }
+
+    /// An explicit sign-out chosen from a running session keeps its intent through an expiry during
+    /// the held flush, and signs out of nothing else: not another account, and not the same
+    /// account signed in again. Participants still get `.signOut`.
+    @Test(.timeLimit(.minutes(1)), arguments: SourceDuringSignOutFlush.allCases, [true, false])
+    func explicitSignOutSurvivesSourceChangesDuringFlush(change: SourceDuringSignOutFlush, chosen: Bool) async throws {
+        let harness = Harness()
+        try await harness.started()
+        let origin = try #require(harness.lifecycle.readySession)
+        let flushGate = Gate()
+        harness.playback.flushGate = flushGate
+        defer { flushGate.open() }
+
+        let signingOut = Task { await harness.lifecycle.signOut(of: chosen ? origin : nil) }
+        try #require(
+            await eventually { harness.log.entries.contains("playback.flush") && harness.clock.sleeperCount == 1 })
+        let replacement = try makeClient()
+        switch change {
+        case .nothing: break
+        case .expires: harness.source.expire()
+        case .expiresThenShowsAnotherAccount:
+            harness.source.expire()
+            harness.source.phase = .active(identityB, isOffline: false)
+        case .expiresThenSignsInAgain:
+            harness.source.expire()
+            harness.source.client = replacement
+            harness.source.phase = .active(identityA, isOffline: false)
+        case .signsInAgain:
+            harness.source.client = replacement
+            harness.source.phase = .active(identityA, isOffline: false)
+        }
+        flushGate.open()
+        let url = await signingOut.value
+
+        switch change {
+        case .nothing:
+            #expect(url == URL(string: "https://idp.example/logout"))
+            #expect(harness.log.withoutFlushes == teardown("signOut") + ["accounts.logout"])
+            #expect(harness.lifecycle.gate == .connect)
+        case .expires:
+            #expect(url == URL(string: "https://idp.example/logout/a"))
+            #expect(harness.log.withoutFlushes == teardown("signOut") + ["accounts.logout(a)"])
+            #expect(harness.lifecycle.gate == .connect)
+        case .expiresThenShowsAnotherAccount:
+            #expect(url == nil)
+            try #require(await eventually { harness.log.entries.contains("library.seed(b)") })
+            #expect(harness.log.withoutFlushes == teardown("signOut") + pipeline("b"))
+            #expect(harness.lifecycle.gate == .ready(identityB, isOffline: false))
+        case .expiresThenSignsInAgain, .signsInAgain:
+            #expect(url == nil)
+            try #require(await eventually { harness.log.entries.contains("library.seed(a)") })
+            #expect(harness.log.withoutFlushes == teardown("signOut") + pipeline("a"))
+            #expect(harness.lifecycle.gate == .ready(identityA, isOffline: false))
+        }
+        #expect(harness.misuse.entries.isEmpty)
+    }
+
+    /// A participant's request isn't an explicit sign-out chosen from a screen: an expiry during its
+    /// flush ends the session without signing out of the connection, as before.
+    @Test func requestedSignOutDoesNotSignOutAConnectionThatExpiredDuringItsFlush() async throws {
+        let harness = Harness()
+        try await harness.started()
+        let flushGate = Gate()
+        harness.playback.flushGate = flushGate
+        defer { flushGate.open() }
+
+        harness.lifecycle.requestSignOut(of: try #require(harness.playback.context))
+        try #require(
+            await eventually { harness.log.entries.contains("playback.flush") && harness.clock.sleeperCount == 1 })
+        harness.source.expire()
+        flushGate.open()
+        // Signed out, so this only waits for the queue.
+        await harness.lifecycle.signOut()
+
+        #expect(harness.log.withoutFlushes == teardown("signOut"))
+        #expect(harness.lifecycle.gate == .connect)
+    }
+
+    /// The tightening applies to a participant's request too: a replacement of the same account
+    /// during its flush isn't signed out.
+    @Test func requestedSignOutDoesNotSignOutAReplacementOfTheSameAccountDuringItsFlush() async throws {
+        let harness = Harness()
+        try await harness.started()
+        let flushGate = Gate()
+        harness.playback.flushGate = flushGate
+        defer { flushGate.open() }
+
+        harness.lifecycle.requestSignOut(of: try #require(harness.playback.context))
+        try #require(
+            await eventually { harness.log.entries.contains("playback.flush") && harness.clock.sleeperCount == 1 })
+        harness.source.client = try makeClient()
+        harness.source.phase = .active(identityA, isOffline: false)
+        flushGate.open()
+        try #require(await eventually { harness.log.entries.contains("library.seed(a)") })
+
+        #expect(!harness.log.entries.contains { $0.hasPrefix("accounts.logout") })
+        #expect(harness.lifecycle.gate == .ready(identityA, isOffline: false))
     }
 
     @Test func scopedSignOutProceedsWhileSourceIsRestoring() async throws {
