@@ -13,7 +13,8 @@ import Testing
         let second = ExactWindowFixtures.words.suffix(4).joined(separator: " ")
         let section = try AlignmentFixtures.section([passage])
         for gap in [0.0, 2.0] {
-            let result = ExactWindowMatcher.align(section: section, window: try ExactWindowFixtures.window([first, second], gap: gap))
+            let result = ExactWindowMatcher.align(
+                section: section, window: try ExactWindowFixtures.window([first, second], gap: gap))
             #expect(result.outcome == .aligned)
             #expect(result.span(at: 0)?.cueIndex == 0)
             #expect(result.span(at: 1.0.nextDown)?.cueIndex == 0)
@@ -74,7 +75,8 @@ import Testing
         let first = "amber birch cedar dawn"
         let second = "elm fern grove heath"
         let section = try AlignmentFixtures.section([first, second], paragraphs: [0, 1])
-        let result = ExactWindowMatcher.align(section: section, window: try ExactWindowFixtures.window([first, second]))
+        let result = ExactWindowMatcher.align(
+            section: section, window: try ExactWindowFixtures.window([first, second]))
         #expect(result.outcome == .aligned)
         let boundary = first.utf16.count
         #expect(result.spans[0].sectionUTF16.upperBound == boundary)
@@ -119,19 +121,19 @@ import Testing
         let text = "amber😀birch cedar dawn elm fern grove heath"
         let result = try ExactWindowFixtures.align(text, [passage])
         #expect(result.outcome == .aligned)
-        #expect(result.span(atGlobalUTF16: 5) != nil) // Whole scalar, inside the coarse cue range.
-        #expect(result.span(atGlobalUTF16: 6) == nil) // Inside emoji surrogate pair.
+        #expect(result.span(atGlobalUTF16: 5) != nil)  // Whole scalar, inside the coarse cue range.
+        #expect(result.span(atGlobalUTF16: 6) == nil)  // Inside emoji surrogate pair.
         #expect(result.span(at: .init(segmentIndex: 0, utf16Offset: 6)) == nil)
         let combining = "cafe\u{301} birch cedar dawn elm fern grove heath"
         let combined = try ExactWindowFixtures.align(combining, [combining])
         #expect(combined.outcome == .aligned)
-        #expect(combined.span(atGlobalUTF16: 4) == nil) // Scalar boundary inside grapheme, never snap.
+        #expect(combined.span(atGlobalUTF16: 4) == nil)  // Scalar boundary inside grapheme, never snap.
         #expect(combined.span(atGlobalUTF16: 3) != nil)
     }
 
     @Test func anchorLookupIsByteExactNotCanonicalEquivalence() throws {
         let section = try AlignmentSection(segments: [
-            .init(text: passage, anchor: "\u{E9}", paragraph: 0),
+            .init(text: passage, anchor: "\u{E9}", paragraph: 0)
         ])
         let result = ExactWindowMatcher.align(section: section, window: try ExactWindowFixtures.window([passage]))
         #expect(result.span(anchor: "\u{E9}", utf16Offset: 0) != nil)
@@ -139,14 +141,16 @@ import Testing
     }
 
     @Test func globalCueAndSourceIndicesSurviveSortingWindowingAndLookup() throws {
-        let timeline = PlaybackTimeline(tracks: [
-            AudioTrack(startOffset: 20, duration: 10), AudioTrack(startOffset: 0, duration: 10),
-        ], chapters: [])
-        let transcript = try TimedTranscript(segments: [
-            .init(sourceIndex: 0, start: 0, end: 1, text: ExactWindowFixtures.second),
-            .init(sourceIndex: 1, start: 0, end: 1, text: "omitted earlier cue"),
-            .init(sourceIndex: 1, start: 2, end: 3, text: passage),
-        ], timeline: timeline)
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 20, duration: 10), AudioTrack(startOffset: 0, duration: 10),
+            ], chapters: [])
+        let transcript = try TimedTranscript(
+            segments: [
+                .init(sourceIndex: 0, start: 0, end: 1, text: ExactWindowFixtures.second),
+                .init(sourceIndex: 1, start: 0, end: 1, text: "omitted earlier cue"),
+                .init(sourceIndex: 1, start: 2, end: 3, text: passage),
+            ], timeline: timeline)
         let window = try AlignmentWindow(transcript: transcript, cueIndices: 1..<3)
         let result = ExactWindowMatcher.align(
             section: try AlignmentFixtures.section([passage + " " + ExactWindowFixtures.second]), window: window)

@@ -14,7 +14,8 @@ import Testing
         #expect(result.spans.map(\.cueIndex) == [0, 1])
         #expect(result.spans.map(\.start) == [0, 1])
         #expect(result.spans.map(\.end) == [1, 2])
-        #expect(result.spans.map(\.sectionUTF16) == [0..<first.utf16.count, (first.utf16.count + 1)..<passage.utf16.count])
+        #expect(
+            result.spans.map(\.sectionUTF16) == [0..<first.utf16.count, (first.utf16.count + 1)..<passage.utf16.count])
         #expect(result.diagnostics.rawBlocks == 1)
         #expect(result.diagnostics.keptBlocks == 1)
         #expect(result.diagnostics.matchedTokens == 8)

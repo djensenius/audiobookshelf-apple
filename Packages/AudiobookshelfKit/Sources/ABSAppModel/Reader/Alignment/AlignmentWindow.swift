@@ -36,7 +36,8 @@ struct AlignmentWindow: Sendable {
             guard cue.start.isFinite, cue.end.isFinite, cue.start >= 0, cue.end > cue.start,
                 previousEnd.map({ cue.start >= $0 }) ?? true
             else { throw .invalidTiming }
-            guard let units = Self.boundedCount(cue.segment.text, limit: min(Self.maxCueUnits, Self.maxTextUnits - total))
+            guard
+                let units = Self.boundedCount(cue.segment.text, limit: min(Self.maxCueUnits, Self.maxTextUnits - total))
             else { throw .limitExceeded }
             total += units
             previousEnd = cue.end
@@ -46,9 +47,10 @@ struct AlignmentWindow: Sendable {
         for index in cueIndices {
             let cue = transcript.cues[index]
             // Already bounded above; this second count never visits oversized input.
-            result.append(Cue(
-                cueIndex: index, sourceIndex: cue.segment.sourceIndex, start: cue.start, end: cue.end,
-                text: cue.segment.text, utf16Count: cue.segment.text.utf16.count))
+            result.append(
+                Cue(
+                    cueIndex: index, sourceIndex: cue.segment.sourceIndex, start: cue.start, end: cue.end,
+                    text: cue.segment.text, utf16Count: cue.segment.text.utf16.count))
         }
         self.cues = result
         self.utf16Count = total

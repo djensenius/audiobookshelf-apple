@@ -7,15 +7,17 @@ import Testing
 
 @Suite struct AlignmentWindowTests {
     @Test func selectsOnlyRequestedGlobalCueIndicesAndPreservesTrackSourceIndices() throws {
-        let timeline = PlaybackTimeline(tracks: [
-            AudioTrack(startOffset: 20, duration: 10),
-            AudioTrack(startOffset: 0, duration: 10),
-        ], chapters: [])
-        let transcript = try TimedTranscript(segments: [
-            .init(sourceIndex: 0, start: 1, end: 2, text: "late"),
-            .init(sourceIndex: 1, start: 1, end: 2, text: "early"),
-            .init(sourceIndex: 1, start: 3, end: 4, text: "middle"),
-        ], timeline: timeline)
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 20, duration: 10),
+                AudioTrack(startOffset: 0, duration: 10),
+            ], chapters: [])
+        let transcript = try TimedTranscript(
+            segments: [
+                .init(sourceIndex: 0, start: 1, end: 2, text: "late"),
+                .init(sourceIndex: 1, start: 1, end: 2, text: "early"),
+                .init(sourceIndex: 1, start: 3, end: 4, text: "middle"),
+            ], timeline: timeline)
         let window = try AlignmentWindow(transcript: transcript, cueIndices: 1..<3)
         #expect(window.cues.map(\.cueIndex) == [1, 2])
         #expect(window.cues.map(\.sourceIndex) == [1, 0])
@@ -50,8 +52,10 @@ import Testing
                 sourceIndex: 0, start: Double(index),
                 end: Double(index + (index == AlignmentWindow.maxCues ? 2 : 1)), text: text)
         }
-        let transcript = try TimedTranscript(segments: segments, timeline: PlaybackTimeline(
-            tracks: [AudioTrack(startOffset: 0, duration: Double(texts.count))], chapters: []))
+        let transcript = try TimedTranscript(
+            segments: segments,
+            timeline: PlaybackTimeline(
+                tracks: [AudioTrack(startOffset: 0, duration: Double(texts.count))], chapters: []))
         #expect(transcript.cues.count == 2_049)
         #expect(transcript.cues[2_048].isClipped)
         let window = try AlignmentWindow(transcript: transcript, cueIndices: 0..<2_048)
@@ -85,10 +89,11 @@ import Testing
     }
 
     @Test func clippedTextComesFromRealProducerAndAnyClippedCueRefusesWindow() throws {
-        let transcript = try TimedTranscript(segments: [
-            .init(sourceIndex: 0, start: 0, end: 1, text: "valid"),
-            .init(sourceIndex: 0, start: 1, end: 2.1, text: "includes unplayed words"),
-        ], timeline: PlaybackTimeline(tracks: [AudioTrack(startOffset: 0, duration: 2)], chapters: []))
+        let transcript = try TimedTranscript(
+            segments: [
+                .init(sourceIndex: 0, start: 0, end: 1, text: "valid"),
+                .init(sourceIndex: 0, start: 1, end: 2.1, text: "includes unplayed words"),
+            ], timeline: PlaybackTimeline(tracks: [AudioTrack(startOffset: 0, duration: 2)], chapters: []))
         #expect(transcript.cues.map(\.isClipped) == [false, true])
         #expect(ExactWindowFixtures.windowRejection(transcript, 0..<2) == .clippedTiming)
         #expect(ExactWindowFixtures.windowRejection(transcript, 0..<1) == nil)
@@ -98,25 +103,30 @@ import Testing
     @Test func exactBoundaryIsNotClippedButSubMicrosecondClipIsRefusedWithoutTolerance() throws {
         let timeline = PlaybackTimeline(tracks: [AudioTrack(startOffset: 0, duration: 2)], chapters: [])
         for end in [2.0, 2.0.nextUp] {
-            let transcript = try TimedTranscript(segments: [
-                .init(sourceIndex: 0, start: 0, end: end, text: ExactWindowFixtures.passage),
-            ], timeline: timeline)
+            let transcript = try TimedTranscript(
+                segments: [
+                    .init(sourceIndex: 0, start: 0, end: end, text: ExactWindowFixtures.passage)
+                ], timeline: timeline)
             #expect(transcript.cues[0].isClipped == (end > 2))
             #expect(ExactWindowFixtures.windowRejection(transcript, 0..<1) == (end > 2 ? .clippedTiming : nil))
         }
     }
 
     @Test func overlapTrimClipAndRoundedBoundaryClipAreNotCallerOverridable() throws {
-        let overlap = try TimedTranscript(segments: [
-            .init(sourceIndex: 0, start: 8, end: 10, text: "trimmed"),
-        ], timeline: PlaybackTimeline(tracks: [
-            AudioTrack(startOffset: 0, duration: 10), AudioTrack(startOffset: 9, duration: 10),
-        ], chapters: []))
+        let overlap = try TimedTranscript(
+            segments: [
+                .init(sourceIndex: 0, start: 8, end: 10, text: "trimmed")
+            ],
+            timeline: PlaybackTimeline(
+                tracks: [
+                    AudioTrack(startOffset: 0, duration: 10), AudioTrack(startOffset: 9, duration: 10),
+                ], chapters: []))
         #expect(overlap.cues[0].isClipped)
         #expect(ExactWindowFixtures.windowRejection(overlap, 0..<1) == .clippedTiming)
-        let rounded = try TimedTranscript(segments: [
-            .init(sourceIndex: 0, start: 0, end: 5, text: "rounded boundary"),
-        ], timeline: PlaybackTimeline(tracks: [AudioTrack(startOffset: 1e16, duration: 5)], chapters: []))
+        let rounded = try TimedTranscript(
+            segments: [
+                .init(sourceIndex: 0, start: 0, end: 5, text: "rounded boundary")
+            ], timeline: PlaybackTimeline(tracks: [AudioTrack(startOffset: 1e16, duration: 5)], chapters: []))
         #expect(rounded.cues[0].isClipped)
         #expect(ExactWindowFixtures.windowRejection(rounded, 0..<1) == .clippedTiming)
     }
@@ -129,16 +139,18 @@ import Testing
         ]
         for interval in invalidIntervals {
             #expect(throws: TimedTranscript.IndexError.invalidRange) {
-                try TimedTranscript(segments: [
-                    .init(sourceIndex: 0, start: interval.0, end: interval.1, text: "invalid"),
-                ], timeline: timeline)
+                try TimedTranscript(
+                    segments: [
+                        .init(sourceIndex: 0, start: interval.0, end: interval.1, text: "invalid")
+                    ], timeline: timeline)
             }
         }
         #expect(throws: TimedTranscript.IndexError.overlappingSegments) {
-            try TimedTranscript(segments: [
-                .init(sourceIndex: 0, start: 0, end: 2, text: "one"),
-                .init(sourceIndex: 0, start: 1, end: 3, text: "two"),
-            ], timeline: timeline)
+            try TimedTranscript(
+                segments: [
+                    .init(sourceIndex: 0, start: 0, end: 2, text: "one"),
+                    .init(sourceIndex: 0, start: 1, end: 3, text: "two"),
+                ], timeline: timeline)
         }
     }
 }

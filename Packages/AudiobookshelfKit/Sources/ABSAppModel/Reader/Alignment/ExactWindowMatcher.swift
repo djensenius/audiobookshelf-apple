@@ -103,7 +103,7 @@ enum ExactWindowMatcher {
                     var start = position
                     var otherStart = rhs.position
                     while start > 0, otherStart > 0 {
-                        try meter.charge() // Includes unsuccessful comparisons, not just successful extensions.
+                        try meter.charge()  // Includes unsuccessful comparisons, not just successful extensions.
                         guard left[start - 1] >= 0, left[start - 1] == right[otherStart - 1] else { break }
                         start -= 1
                         otherStart -= 1
@@ -125,7 +125,9 @@ enum ExactWindowMatcher {
             }
             try meter.charge(blocks.count)
             blocks = blocks.filter { $0.length >= minimumBlock }.sorted {
-                if $0.section.lowerBound != $1.section.lowerBound { return $0.section.lowerBound < $1.section.lowerBound }
+                if $0.section.lowerBound != $1.section.lowerBound {
+                    return $0.section.lowerBound < $1.section.lowerBound
+                }
                 if $0.cues.lowerBound != $1.cues.lowerBound { return $0.cues.lowerBound < $1.cues.lowerBound }
                 return $0.length > $1.length
             }
@@ -150,27 +152,33 @@ enum ExactWindowMatcher {
             for block in kept {
                 for (index, range) in cueRanges.enumerated() {
                     try meter.charge()
-                    guard !range.isEmpty, range.lowerBound >= block.cues.lowerBound, range.upperBound <= block.cues.upperBound
+                    guard !range.isEmpty, range.lowerBound >= block.cues.lowerBound,
+                        range.upperBound <= block.cues.upperBound
                     else { continue }
                     let lower = block.section.lowerBound + range.lowerBound - block.cues.lowerBound
                     let upper = lower + range.count
-                    let offsets = sectionTokens[lower].utf16Range.lowerBound..<sectionTokens[upper - 1].utf16Range.upperBound
+                    let offsets =
+                        sectionTokens[lower].utf16Range.lowerBound..<sectionTokens[upper - 1].utf16Range.upperBound
                     // Never extend or snap a grapheme-splitting span. Both endpoint round trips are checked.
-                    guard section.isCharacterBoundary(offsets.lowerBound), section.isCharacterBoundary(offsets.upperBound),
+                    guard section.isCharacterBoundary(offsets.lowerBound),
+                        section.isCharacterBoundary(offsets.upperBound),
                         let start = section.startEndpoint(atGlobalOffset: offsets.lowerBound),
                         let end = section.endEndpoint(atGlobalOffset: offsets.upperBound),
                         section.globalOffset(ofStart: start) == offsets.lowerBound,
                         section.globalOffset(ofEnd: end) == offsets.upperBound
                     else { continue }
                     let cue = window.cues[index]
-                    spans.append(.init(
-                        cueIndex: cue.cueIndex, sourceIndex: cue.sourceIndex, start: cue.start, end: cue.end,
-                        sectionUTF16: offsets, startEndpoint: start, endEndpoint: end))
+                    spans.append(
+                        .init(
+                            cueIndex: cue.cueIndex, sourceIndex: cue.sourceIndex, start: cue.start, end: cue.end,
+                            sectionUTF16: offsets, startEndpoint: start, endEndpoint: end))
                 }
             }
-            let rejection: ExactAlignmentRejection? = spans.isEmpty
+            let rejection: ExactAlignmentRejection? =
+                spans.isEmpty
                 ? (meter.diagnostics.droppedConflicts > 0 ? .ambiguous : .noReliableAnchor) : nil
-            return ExactWindowAlignment(section: section, spans: spans, diagnostics: meter.diagnostics, rejection: rejection)
+            return ExactWindowAlignment(
+                section: section, spans: spans, diagnostics: meter.diagnostics, rejection: rejection)
         } catch {
             return ExactWindowAlignment(section: section, spans: [], diagnostics: meter.diagnostics, rejection: error)
         }
@@ -195,10 +203,12 @@ enum ExactWindowMatcher {
         for token in tokens {
             try meter.charge()
             switch token.kind {
-            case .barrier: result.append(-1) // Barriers never seed or expand, including against each other.
+            case .barrier: result.append(-1)  // Barriers never seed or expand, including against each other.
             case .word(let key):
                 try meter.charge(key.utf16.count)
-                if let identifier = interned[key] { result.append(identifier) } else {
+                if let identifier = interned[key] {
+                    result.append(identifier)
+                } else {
                     let identifier = interned.count
                     interned[key] = identifier
                     result.append(identifier)
@@ -209,7 +219,9 @@ enum ExactWindowMatcher {
     }
 
     private static func seed(at index: Int, in tokens: [Int]) -> Seed? {
-        guard tokens[index] >= 0, tokens[index + 1] >= 0, tokens[index + 2] >= 0, tokens[index + 3] >= 0 else { return nil }
+        guard tokens[index] >= 0, tokens[index + 1] >= 0, tokens[index + 2] >= 0, tokens[index + 3] >= 0 else {
+            return nil
+        }
         return Seed(a: tokens[index], b: tokens[index + 1], c: tokens[index + 2], d: tokens[index + 3])
     }
 
@@ -224,7 +236,9 @@ enum ExactWindowMatcher {
             if var existing = result[key] {
                 existing.count += 1
                 result[key] = existing
-            } else { result[key] = Occurrence(count: 1, position: index) }
+            } else {
+                result[key] = Occurrence(count: 1, position: index)
+            }
         }
         return result
     }

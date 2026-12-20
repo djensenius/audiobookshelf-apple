@@ -46,7 +46,10 @@ struct ExactWindowAlignment: Sendable {
     /// section UTF-16, with endpoints validated against this section. The matcher establishes these invariants.
     /// Later live authority must trust only matcher-derived values behind an installed-origin wrapper;
     /// calling this initializer does not establish that origin or authorize current use.
-    init(section: AlignmentSection, spans: [Span], diagnostics: ExactAlignmentDiagnostics, rejection: ExactAlignmentRejection?) {
+    init(
+        section: AlignmentSection, spans: [Span], diagnostics: ExactAlignmentDiagnostics,
+        rejection: ExactAlignmentRejection?
+    ) {
         self.section = section
         self.spans = rejection == nil ? spans : []
         self.diagnostics = diagnostics
@@ -63,7 +66,9 @@ struct ExactWindowAlignment: Sendable {
 
     /// A caret addresses the unit following it. An upper bound belongs to the next span, or to nothing.
     func span(atGlobalUTF16 offset: Int) -> Span? {
-        guard section.startEndpoint(atGlobalOffset: offset) != nil, section.isCharacterBoundary(offset) else { return nil }
+        guard section.startEndpoint(atGlobalOffset: offset) != nil, section.isCharacterBoundary(offset) else {
+            return nil
+        }
         let index = insertionPoint { spans[$0].sectionUTF16.lowerBound <= offset } - 1
         guard index >= 0, spans[index].sectionUTF16.contains(offset) else { return nil }
         return spans[index]
@@ -76,7 +81,9 @@ struct ExactWindowAlignment: Sendable {
 
     /// Anchors stay opaque and byte-exact. This does not resolve or validate an anchor against a current DOM.
     func span(anchor: String, utf16Offset: Int) -> Span? {
-        guard let index = section.segments.firstIndex(where: { $0.anchor.utf8.elementsEqual(anchor.utf8) }) else { return nil }
+        guard let index = section.segments.firstIndex(where: { $0.anchor.utf8.elementsEqual(anchor.utf8) }) else {
+            return nil
+        }
         return span(at: AlignmentSection.Endpoint(segmentIndex: index, utf16Offset: utf16Offset))
     }
 

@@ -29,7 +29,8 @@ enum ExactWindowFixtures {
     static func align(
         _ text: String, _ cues: [String], budget: ExactWindowMatcher.Budget = .init()
     ) throws -> ExactWindowAlignment {
-        ExactWindowMatcher.align(section: try AlignmentFixtures.section([text]), window: try window(cues), budget: budget)
+        ExactWindowMatcher.align(
+            section: try AlignmentFixtures.section([text]), window: try window(cues), budget: budget)
     }
 
     static func windowRejection(_ transcript: TimedTranscript, _ indices: Range<Int>) -> ExactAlignmentRejection? {
