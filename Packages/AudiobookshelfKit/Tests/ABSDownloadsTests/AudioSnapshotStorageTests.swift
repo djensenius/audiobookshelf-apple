@@ -1364,8 +1364,9 @@ import Testing
             let output = Pipe()
             let diagnostics = Pipe()
             helper.executableURL = URL(filePath: "/usr/bin/python3")
+            // Isolate startup hooks; the historical timeout's cause remains unproven.
             helper.arguments = [
-                "-c",
+                "-I", "-S", "-c",
                 """
                 import fcntl, os, sys, time
                 def mark(stage):
@@ -1392,6 +1393,7 @@ import Testing
                 diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
                 redactions: [fixture.root.resolvingSymlinksInPath().path, fixture.root.path, NSHomeDirectory()])
             // Missing Python/run errors are test failures, never skipped qualification.
+            try #require(Array(helper.arguments?.prefix(3) ?? []) == ["-I", "-S", "-c"])
             try helper.run()
             let pid = helper.processIdentifier
             receipt.runReturned(pid: pid)
@@ -1842,6 +1844,7 @@ import Testing
                 func flag(_ value: Bool?) -> String { value.map(String.init) ?? "n/a" }
                 let fields: [String] = [
                     "[helper-receipt] \(label)",
+                    "launch=python3-I-S-c",
                     "case=\(caseName)",
                     "barrier=\(barrier.rawValue)",
                     "pid=\(pid.map(String.init) ?? "n/a")",
