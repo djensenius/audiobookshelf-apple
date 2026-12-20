@@ -1050,8 +1050,10 @@ import Testing
                 let remaining = (deadline - wait.decided).components
                 let milliseconds = min(
                     100,
-                    max(1, remaining.seconds > 0 ? 100 :
-                        (remaining.attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000))
+                    max(
+                        1,
+                        remaining.seconds > 0
+                            ? 100 : (remaining.attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000))
                 wait.polls += 1
                 let polled = io.poll(fd, Int32(milliseconds))
                 if polled.result < 0 {
