@@ -106,6 +106,48 @@ recheck that origin's private ancestry. Unsafe Data/Library therefore also refus
 cleanup rather than repairing a parent or blindly deleting an unverified subtree. Refused
 cleanup can leave a marked fixture child; production never sweeps these test artifacts.
 
+### #922: unwired Caches/ownership prerequisite for #920
+
+The internal cache-origin capability derives only from the actual source origin's retained
+Data/Library ancestry and the exact OS Caches URL. Missing/unsafe Caches refuses without
+creation or repair. Structural mirrors cannot mint source/cache authority. Source ancestry
+remains Caches-independent; ordinary Downloads and every v1 storage/backup guard are unchanged.
+The new durable-owner primitive is **not wired to storage**, has no cache argument or production
+factory, and only locks empty metadata under generated fixtures. Qualification requires
+source review, compilation, package tests and the exact-head actual-host gate described below.
+
+The paired hosted test uses fresh marked Support/Caches children, independent BSD lock opens
+(including a third busy attempt after the failed second descriptor closes), retained ownership,
+same-inode reacquisition and four cache-child states. Its ordering glue proves only its own
+order, not a future production constructor's busy-before-cache-work property. Read-only
+`fstatat` receipts bracket cleanup for both fixed v2 names, unused v1 Support `AudioSourceSets`
+and Support `ownership`; the fixture factory must refuse the actual origin without creating
+`ownership`. Those fixed names are never opened, enumerated, locked or changed. New paired cleanup
+removes only identity-matched known leaves with `unlinkat`/rmdir, never recursively. Unknown,
+nonempty, unmarked or foreign replacements are preserved and fail the test; remnants may remain.
+
+A8-prime assumes the app never removes/replaces the durable Support anchor or `.owner`, except
+explicit marked-fixture teardown after all owners release, and that the OS purges only cache
+content. External durable-owner/anchor loss invalidates living owners without repair; a fresh
+factory cannot distinguish interrupted first creation from deletion of an owner in a validated
+empty anchor, so global exclusion after such external loss is **not guaranteed**. The primitive
+has no terminal latch; identical-inode restoration may validate again. Future storage must latch
+terminal loss. Extra anchor entries, including `.DS_Store`, refuse unchanged. No hostile same-UID
+swap-and-restore, power-loss, confidentiality, secure-erasure or inode-nonreuse guarantee follows.
+
+Actual early qualification requires exact-head hosted CI's full successful `test:app`, after
+all prerequisite steps and #919 qualify, with both hosted methods and all four new argument
+cases executed. No local `test:app` is authorized (#801). A first hosted failure stops bulk #920;
+no missing OS directory creation, metadata repair, skip or expected-unsupported waiver is allowed.
+A runner pass qualifies only that runner/container. Final #920 must still test the real storage
+constructor, helper-held and retained-set locks, namespace/set/clone purge and unchanged surviving
+clones before any relocation/backup-guard retirement. Admission remains OFF; #905/#920 stay open.
+Migration: none; old artifacts and all ordinary paths are untouched. Existing locality-only
+`fstatfs` required-reason coverage is separately tracked in #921; no APFS/type probe is added.
+Apple's [File System Programming Guide](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemOverview/FileSystemOverview.html)
+and [Optimizing your app's data for iCloud backup](https://developer.apple.com/documentation/foundation/optimizing-your-app-s-data-for-icloud-backup)
+explain disposable Caches storage, not actual host eligibility or guaranteed macOS backup behavior.
+
 ### Required dependent work before enablement
 
 1. [#919](https://github.com/djensenius/audiobookshelf-apple/issues/919) first: location-independent
@@ -124,8 +166,9 @@ cleanup can leave a marked fixture child; production never sweeps these test art
    change, replacing the existing main assertion with Caches-origin/private-mode-before-clone
    evidence. Caches has documented disposable/standard backup treatment, not confidentiality,
    guaranteed backup exclusion, secure erasure or a macOS purge-timing guarantee.
-3. #920 must run the **actual signed-host paired Caches/source fixture and durable fixture-lock
-   round trip early**, under separate execution authorization, and on its final head. Both
+3. [#922](https://github.com/djensenius/audiobookshelf-apple/issues/922) must run the **actual
+   signed-host paired Caches/source fixture and durable fixture-lock round trip early**, under
+   separate execution authorization; #920 repeats that gate on its final head. Both
    marked children, their anchor and namespace must stay fixture-scoped, never create the fixed
    production v2 names, and assert those names absent or identity-unchanged before/after.
    Actual paired constructor/ownership/second-owner `busy`, purge-cannot-split-ownership, loss,
