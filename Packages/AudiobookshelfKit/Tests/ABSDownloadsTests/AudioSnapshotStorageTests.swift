@@ -83,7 +83,8 @@ import Testing
             case caches, namespace, owner, anchor, set, firstClone, lastClone
         }
 
-        private static func target(_ kind: LostName, set: OwnedAudioSnapshotSet, fixture: ManagerFixture) throws -> URL {
+        private static func target(_ kind: LostName, set: OwnedAudioSnapshotSet, fixture: ManagerFixture) throws -> URL
+        {
             let first = try #require(set.entries.first?.url)
             switch kind {
             case .caches: return try #require(fixture.snapshotLayout).caches
@@ -139,7 +140,8 @@ import Testing
             let pins = try originals.map(ownerIdentity)
             let bytes = try originals.map { try Data(contentsOf: $0) }
             let target = try Self.target(kind, set: active, fixture: fixture)
-            let displaced = try Self.displace(target, replacement: replacement, fixtureRoot: #require(fixture.snapshotLayout).scratch)
+            let displaced = try Self.displace(
+                target, replacement: replacement, fixtureRoot: #require(fixture.snapshotLayout).scratch)
             let preserved = originals.map { url -> URL in
                 if url == target { return displaced }
                 if url.path.hasPrefix(target.path + "/") {
@@ -148,7 +150,9 @@ import Testing
                 return url
             }
             let layout = try #require(fixture.snapshotLayout)
-            let heldNamespace = kind == .caches ? displaced.appending(path: "AudioSourceSets-v2")
+            let heldNamespace =
+                kind == .caches
+                ? displaced.appending(path: "AudioSourceSets-v2")
                 : (kind == .namespace ? displaced : layout.namespace)
             let listing = try FileManager.default.contentsOfDirectory(atPath: heldNamespace.path).sorted()
             if kind != .owner && kind != .anchor {
@@ -171,7 +175,7 @@ import Testing
             await #expect(throws: AudioSnapshotError.cacheUnavailable) { try await capture(storage, fixture) }
             if kind != .owner && kind != .anchor {
                 #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
-            } // Durable replacement has no global new-inode exclusion guarantee.
+            }  // Durable replacement has no global new-inode exclusion guarantee.
         }
 
         @Test(arguments: [ENOENT, ESTALE, EMFILE, ENFILE, ENOMEM, EINTR, EIO])
@@ -232,7 +236,8 @@ import Testing
                 let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
                 let name = try #require(names.first)
                 let set = root.appending(path: name)
-                let displaced = try Self.displace(set, replacement: replacement, fixtureRoot: #require(fixture.snapshotLayout).scratch)
+                let displaced = try Self.displace(
+                    set, replacement: replacement, fixtureRoot: #require(fixture.snapshotLayout).scratch)
                 removed.withLock { $0 = displaced }
                 if replacement {
                     let track = set.appending(path: "0")
@@ -374,7 +379,8 @@ import Testing
         @Test func emptyProvisionalIdentityListCannotBecomeAnIssuedSet() async throws {
             let fixture = try await makeFixture()
             _ = try await prepare(fixture)
-            let namespace = try AudioSnapshotNamespace(locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots)
+            let namespace = try AudioSnapshotNamespace(
+                locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots)
             let directory = try namespace.reserve(key: fixture.key(LibraryItemFixtures.book()))
             #expect(throws: AudioSnapshotError.busy) { try namespace.commitCapture(directory, files: []) }
             #expect(throws: AudioSnapshotError.busy) { try namespace.verifyIssued(directory.id) }
@@ -691,7 +697,8 @@ import Testing
             try await storage.promoteCandidate(active)
             let candidate = try await capture(storage, fixture)
             _ = try Self.displace(
-                try Self.target(kind, set: candidate, fixture: fixture), replacement: replacement, fixtureRoot: #require(fixture.snapshotLayout).scratch)
+                try Self.target(kind, set: candidate, fixture: fixture), replacement: replacement,
+                fixtureRoot: #require(fixture.snapshotLayout).scratch)
             #expect(candidate.isRevoked)
             #expect(active.isRevoked)
             #expect(throws: AudioSnapshotError.cacheUnavailable) { try active.protectPlayback() }
@@ -908,7 +915,8 @@ import Testing
             #expect(try snapshotDirectories(fixture).isEmpty)
         }
 
-        @Test func cachesPlacementPrivateModeAndCommonDevicePrecedeCloneAndStrongerSourceModeIsPreserved() async throws {
+        @Test func cachesPlacementPrivateModeAndCommonDevicePrecedeCloneAndStrongerSourceModeIsPreserved() async throws
+        {
             let fixture = try await makeFixture()
             defer { withExtendedLifetime(fixture) {} }
             let item = try await prepare(fixture)
@@ -922,7 +930,8 @@ import Testing
                 fixture,
                 hooks: .init(beforeClone: { _ in
                     #expect(root.deletingLastPathComponent() == layout.caches)
-                    #expect(try FileManager.default.contentsOfDirectory(atPath: layout.support.path).contains("ownership"))
+                    #expect(
+                        try FileManager.default.contentsOfDirectory(atPath: layout.support.path).contains("ownership"))
                     #expect(!FileManager.default.fileExists(atPath: root.appending(path: ".owner").path))
                     let actual = try self.directoryIdentity(root)
                     let previous = namespacePin.withLock { value in
@@ -1378,7 +1387,9 @@ import Testing
             let owner = try #require(fixture.snapshotLayout).owner
             let oldPins = try oldFiles.map(ownerIdentity)
             let oldBytes = try oldFiles.map { try Data(contentsOf: $0) }
-            let sources = try item.files.filter { $0.kind == .audio }.map { try fixture.locations.fileURL(forRelativePath: $0.relativePath) }
+            let sources = try item.files.filter { $0.kind == .audio }.map {
+                try fixture.locations.fileURL(forRelativePath: $0.relativePath)
+            }
             let sourcePins = try sources.map(ownerIdentity)
             let sourceBytes = try sources.map { try Data(contentsOf: $0) }
             let before = try ownerIdentity(owner)
@@ -1453,7 +1464,10 @@ import Testing
                     #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
                 }
                 #expect(!FileManager.default.fileExists(atPath: layout.caches.path))
-                #expect(try FileManager.default.contentsOfDirectory(atPath: saved.appending(path: "AudioSourceSets-v2").path).sorted() == listing)
+                #expect(
+                    try FileManager.default.contentsOfDirectory(
+                        atPath: saved.appending(path: "AudioSourceSets-v2").path
+                    ).sorted() == listing)
                 try FileManager.default.moveItem(at: saved, to: layout.caches)
                 #expect(try oldFiles.map(ownerIdentity) == oldPins)
                 #expect(try oldFiles.map { try Data(contentsOf: $0) } == oldBytes)
@@ -1479,7 +1493,8 @@ import Testing
                 try helperExit(helper)
                 throw error
             }
-            var fresh: AudioSnapshotNamespace? = try AudioSnapshotNamespace(locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots)
+            var fresh: AudioSnapshotNamespace? = try AudioSnapshotNamespace(
+                locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots)
             #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
             #expect(try ownerIdentity(owner) == before)
             #expect(oldFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
@@ -1540,7 +1555,10 @@ import Testing
             for _ in 0..<3 { #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) } }
             #expect(try ownerIdentity(layout.owner) == ownerPin)
             #expect(try FileManager.default.contentsOfDirectory(atPath: currentRoot.path).sorted() == listing)
-            let currentURLs = urls.map { currentRoot.appending(path: $0.deletingLastPathComponent().lastPathComponent).appending(path: $0.lastPathComponent) }
+            let currentURLs = urls.map {
+                currentRoot.appending(path: $0.deletingLastPathComponent().lastPathComponent).appending(
+                    path: $0.lastPathComponent)
+            }
             #expect(try currentURLs.map(ownerIdentity) == pins)
             #expect(try currentURLs.map { try Data(contentsOf: $0) } == bytes)
             #expect(try sourceURLs.map(ownerIdentity) == sourcePins)
@@ -1590,7 +1608,8 @@ import Testing
         }
 
         @Test(arguments: [false, true])
-        func allOwnersMustDrainBeforeFreshNamespaceAndIDsWhileRenamedCacheTreeStaysUntouched(parent: Bool) async throws {
+        func allOwnersMustDrainBeforeFreshNamespaceAndIDsWhileRenamedCacheTreeStaysUntouched(parent: Bool) async throws
+        {
             let fixture = try await makeFixture()
             defer { withExtendedLifetime(fixture) {} }
             _ = try await prepare(fixture)
@@ -1680,14 +1699,19 @@ import Testing
             _ = try await prepare(fixture)
             let layout = try #require(fixture.snapshotLayout)
             let foreign = Mutex<URL?>(nil)
-            let actor = try storage(fixture, hooks: .init(beforeClone: { index in
-                guard index == 0 else { return }
-                let id = try #require(try FileManager.default.contentsOfDirectory(atPath: layout.namespace.path).first)
-                let url = layout.namespace.appending(path: id).appending(path: "0")
-                try Data("foreign-numeric-leaf".utf8).write(to: url, options: .withoutOverwriting)
-                foreign.withLock { $0 = url }
-            }))
-            await #expect(throws: AudioSnapshotError.system("fclonefileat", EEXIST)) { try await capture(actor, fixture) }
+            let actor = try storage(
+                fixture,
+                hooks: .init(beforeClone: { index in
+                    guard index == 0 else { return }
+                    let id = try #require(
+                        try FileManager.default.contentsOfDirectory(atPath: layout.namespace.path).first)
+                    let url = layout.namespace.appending(path: id).appending(path: "0")
+                    try Data("foreign-numeric-leaf".utf8).write(to: url, options: .withoutOverwriting)
+                    foreign.withLock { $0 = url }
+                }))
+            await #expect(throws: AudioSnapshotError.system("fclonefileat", EEXIST)) {
+                try await capture(actor, fixture)
+            }
             let url = try #require(foreign.withLock { $0 })
             let pin = try ownerIdentity(url)
             let bytes = try Data(contentsOf: url)
@@ -1717,27 +1741,33 @@ import Testing
                     beforeRecordClone: { if boundary == 1 { try run() } },
                     verifyClone: { _ in if boundary == 2 { try run() } }))
             defer {
-                let dropped = action.withLock { value in let old = value; value = nil; return old }
+                let dropped = action.withLock { value in
+                    let old = value; value = nil; return old
+                }
                 withExtendedLifetime(dropped) {}
             }
             let key = fixture.key(LibraryItemFixtures.book())
             let active = try namespace.reserve(key: key)
-            _ = try AudioSnapshotCapture.capture(item: item, key: key, namespace: namespace, directory: active, capacity: Int64.max)
+            _ = try AudioSnapshotCapture.capture(
+                item: item, key: key, namespace: namespace, directory: active, capacity: Int64.max)
             try namespace.promoteCandidate(active.id)
             let creating = try namespace.reserve(key: key)
-            action.withLock { value in value = {
-                try namespace.revoke(active.id)  // Unrelated slot can reap: no global payload token.
-                namespace.released(active.id)
-                try namespace.reap()
-                #expect(!FileManager.default.fileExists(atPath: active.url.path))
-                try namespace.revoke(creating.id)
-                try namespace.reap()
-                #expect(FileManager.default.fileExists(atPath: creating.url.path))
-                let names = try FileManager.default.contentsOfDirectory(atPath: creating.url.path)
-                #expect(names.sorted() == (boundary == 0 ? [] : ["0"]))
-            } }
+            action.withLock { value in
+                value = {
+                    try namespace.revoke(active.id)  // Unrelated slot can reap: no global payload token.
+                    namespace.released(active.id)
+                    try namespace.reap()
+                    #expect(!FileManager.default.fileExists(atPath: active.url.path))
+                    try namespace.revoke(creating.id)
+                    try namespace.reap()
+                    #expect(FileManager.default.fileExists(atPath: creating.url.path))
+                    let names = try FileManager.default.contentsOfDirectory(atPath: creating.url.path)
+                    #expect(names.sorted() == (boundary == 0 ? [] : ["0"]))
+                }
+            }
             #expect(throws: AudioSnapshotError.busy) {
-                try AudioSnapshotCapture.capture(item: item, key: key, namespace: namespace, directory: creating, capacity: Int64.max)
+                try AudioSnapshotCapture.capture(
+                    item: item, key: key, namespace: namespace, directory: creating, capacity: Int64.max)
             }
             try namespace.reap()  // Capture finished and all temporary FDs have closed.
             #expect(!FileManager.default.fileExists(atPath: creating.url.path))
@@ -1773,7 +1803,9 @@ import Testing
             let output = Pipe()
             let diagnostics = Pipe()
             helper.executableURL = URL(filePath: "/usr/bin/python3")
-            helper.arguments = ["-c", """
+            helper.arguments = [
+                "-c",
+                """
                 import fcntl, os, sys
                 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1782,7 +1814,8 @@ import Testing
                 if os.read(0, 1) != b'x':
                     raise RuntimeError('missing owned exit barrier')
                 os.close(fd)
-                """, owner.path]
+                """, owner.path,
+            ]
             helper.standardInput = input
             helper.standardOutput = output
             helper.standardError = diagnostics
@@ -1854,12 +1887,15 @@ import Testing
             var directories = ids.map { layout.namespace.appending(path: $0.uuidString) }
             var extra: URL?
             if kind < 2 {
-                try Data("preserve".utf8).write(to: layout.namespace.appending(path: kind == 0 ? ".owner" : ".DS_Store"))
+                try Data("preserve".utf8).write(
+                    to: layout.namespace.appending(path: kind == 0 ? ".owner" : ".DS_Store"))
             } else if kind == 2 {
-                try Data("preserve".utf8).write(to: layout.namespace.appending(path: ids[1].uuidString).appending(path: "unknown"))
+                try Data("preserve".utf8).write(
+                    to: layout.namespace.appending(path: ids[1].uuidString).appending(path: "unknown"))
             } else if kind == 4 {
-                let acl = try #require(acl_from_text(
-                    "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
+                let acl = try #require(
+                    acl_from_text(
+                        "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"))
                 defer { acl_free(UnsafeMutableRawPointer(acl)) }
                 try #require(acl_set_file(urls[0].path, ACL_TYPE_EXTENDED, acl) == 0)
             } else if kind == 5 {
@@ -1897,25 +1933,36 @@ import Testing
                         at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 }
             }
-            let expected: AudioSnapshotError = kind == 4 || kind == 5 ? .unsafeSource : .system("abandoned namespace policy", EINVAL)
+            let expected: AudioSnapshotError =
+                kind == 4 || kind == 5 ? .unsafeSource : .system("abandoned namespace policy", EINVAL)
             #expect(throws: expected) {
                 try self.storage(fixture, hooks: .init(beforeRemove: hook))
             }
-            let preservedURLs = kind == 3 ? urls.map {
-                layout.scratch.appending(path: $0.deletingLastPathComponent().lastPathComponent).appending(path: $0.lastPathComponent)
-            } : urls
+            let preservedURLs =
+                kind == 3
+                ? urls.map {
+                    layout.scratch.appending(path: $0.deletingLastPathComponent().lastPathComponent).appending(
+                        path: $0.lastPathComponent)
+                } : urls
             #expect(try preservedURLs.map(ownerIdentity) == pins)
             #expect(try preservedURLs.map { try Data(contentsOf: $0) } == bytes)
             if kind >= 6 {
                 #expect(try directories.map(directoryIdentity) == directoryPins)
                 #expect(try allFiles.map(ownerIdentity) == allPins)
                 #expect(try allFiles.map { try Data(contentsOf: $0) } == allBytes)
-                #expect(try directories.map { try FileManager.default.contentsOfDirectory(atPath: $0.path).sorted() } == listings)
-                #expect(try FileManager.default.contentsOfDirectory(atPath: layout.namespace.path).sorted() == namespaceListing)
+                #expect(
+                    try directories.map { try FileManager.default.contentsOfDirectory(atPath: $0.path).sorted() }
+                        == listings)
+                #expect(
+                    try FileManager.default.contentsOfDirectory(atPath: layout.namespace.path).sorted()
+                        == namespaceListing)
             }
             if kind == 3 {
                 for id in ids {
-                    #expect(try FileManager.default.contentsOfDirectory(atPath: layout.namespace.appending(path: id.uuidString).path).isEmpty)
+                    #expect(
+                        try FileManager.default.contentsOfDirectory(
+                            atPath: layout.namespace.appending(path: id.uuidString).path
+                        ).isEmpty)
                 }
             }
         }

@@ -635,8 +635,7 @@ final class AudioSnapshotValidationScope {
         guard active else { throw AudioSnapshotError.unsafeNamespace }
         try ancestry.validatePins()
         if let source {
-            if source.origin != nil { try source.validateTestChildPins() }
-            else { try source.validateIdentityPins() }
+            if source.origin != nil { try source.validateTestChildPins() } else { try source.validateIdentityPins() }
         }
     }
 

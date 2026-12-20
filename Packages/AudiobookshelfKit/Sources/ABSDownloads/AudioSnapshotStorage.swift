@@ -254,8 +254,9 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                             throw AudioSnapshotError.system("snapshot volume identity", EXDEV)
                         }
                         try Self.verifyRoot(parent: parent, leaf: roots.namespaceLeaf, rootFD: fd)
-                        do { try Self.reclaimAbandoned(root: root, rootFD: fd, hooks: hooks) }
-                        catch AudioSnapshotError.unsafeNamespace {
+                        do { try Self.reclaimAbandoned(root: root, rootFD: fd, hooks: hooks) } catch AudioSnapshotError
+                            .unsafeNamespace
+                        {
                             throw AudioSnapshotError.system("abandoned namespace policy", EINVAL)
                         }
                         try owner.validate(in: scope)

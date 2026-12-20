@@ -89,7 +89,8 @@ import Testing
             }
             var original = stat()
             try #require(lstat(target.path, &original) == 0)
-            let displaced = try #require(env.playback.fixture.snapshotLayout).scratch.appending(path: "displaced-" + UUID().uuidString)
+            let displaced = try #require(env.playback.fixture.snapshotLayout).scratch.appending(
+                path: "displaced-" + UUID().uuidString)
             try FileManager.default.moveItem(at: target, to: displaced)
             if replacement {
                 if original.st_mode & S_IFMT == S_IFDIR {
@@ -396,8 +397,11 @@ import Testing
             }
             let bytes = try urls.map { try Data(contentsOf: $0) }
             await #expect(throws: AudioSnapshotError.capacityUnavailable) { try await admit(env, item) }
-            #expect(env.playback.manager.audioSetProvider.admittedSet(for: MediaKey(
-                serverConnectionID: env.playback.fixture.connectionID, libraryItemId: item.libraryItemId)).isNone)
+            #expect(
+                env.playback.manager.audioSetProvider.admittedSet(
+                    for: MediaKey(
+                        serverConnectionID: env.playback.fixture.connectionID, libraryItemId: item.libraryItemId)
+                ).isNone)
             #expect(try urls.map { try Data(contentsOf: $0) } == bytes)
             try await env.playback.loadLocalAndStop(item)
         }

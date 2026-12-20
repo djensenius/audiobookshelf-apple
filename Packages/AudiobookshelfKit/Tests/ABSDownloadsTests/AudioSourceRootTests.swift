@@ -238,8 +238,10 @@ import Testing
             try withRoot { root in
                 let paths = try mirror(root)
                 let locations = DownloadLocations(root: paths.support)
-                let selected = try AudioSnapshotRoots(locations: locations, fixture: .structuralFixture(dataDirectory: paths.data))
-                let wrong = try AudioSnapshotRoots(locations: locations, fixture: .structuralFixture(dataDirectory: paths.data))
+                let selected = try AudioSnapshotRoots(
+                    locations: locations, fixture: .structuralFixture(dataDirectory: paths.data))
+                let wrong = try AudioSnapshotRoots(
+                    locations: locations, fixture: .structuralFixture(dataDirectory: paths.data))
                 let owner = try selected.acquireOwner()
                 try FileManager.default.createDirectory(
                     at: paths.library.appending(path: "Caches"), withIntermediateDirectories: false,

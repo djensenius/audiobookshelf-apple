@@ -218,8 +218,7 @@ import Testing
                 try FileManager.default.contentsOfDirectory(atPath: canonical.path).isEmpty
             else { throw CocoaError(.fileReadNoPermission) }
             let layout: AudioSnapshotFixtureLayout?
-            if snapshotLayout { layout = try AudioSnapshotFixtureLayout(container: canonical) }
-            else { layout = nil }
+            if snapshotLayout { layout = try AudioSnapshotFixtureLayout(container: canonical) } else { layout = nil }
             let fixture = try await ManagerFixture(root: layout?.support ?? canonical, snapshotLayout: layout)
             transferred = true
             return fixture
