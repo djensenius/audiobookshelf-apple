@@ -6,9 +6,10 @@
 ///
 /// Segments are half-open intervals in seconds. Only the portion of a segment on a playable track
 /// is indexed; skipped tracks and portions beyond a track's playback end are omitted. Text is
-/// preserved even when its interval is clipped and may include unplayed words. Consumers should
-/// omit text whose timing has been clipped or clearly indicate that its timing is partial; do not
-/// imply every word was played. No interpolation or alignment accuracy is implied.
+/// preserved even when its interval is clipped and may include unplayed words. ``Cue/isClipped``
+/// reports this. Consumers should omit text whose timing has been clipped or clearly indicate that
+/// its timing is partial; do not imply every word was played. No interpolation or alignment
+/// accuracy is implied.
 ///
 /// Translation rounds each endpoint inward when the exact sum of the binary floating-point inputs
 /// is not representable. It rejects intervals with no positive representable range; it never
@@ -35,6 +36,17 @@ public struct TimedTranscript: Sendable {
         /// Playable, normalized global interval, suitable for highlighting and seeking.
         public let start: Double
         public let end: Double
+        /// Whether the segment's track-local end lies beyond the audio that plays: past the track's
+        /// duration, or past the track's normalized global playback end
+        /// (``PlaybackTimeline/Track/playbackEnd``). That end is where a later track takes over or,
+        /// for the last kept track, the track's own end rounded to a Double, which can lie below
+        /// the exact sum. The text may then include unplayed words. This is the timeline's
+        /// normalization boundary, not extra inward rounding of the cue: a segment ending exactly
+        /// at the track's duration is clipped when that rounded boundary lies below its exact end.
+        /// False only says the end was not cut at the boundary; inward rounding of an end that
+        /// stays below it does not set it. It records historical interval metadata only, not
+        /// recording identity, a narration match or authority to highlight or seek.
+        public let isClipped: Bool
     }
 
     public enum IndexError: Error, Equatable {
@@ -92,18 +104,22 @@ public struct TimedTranscript: Sendable {
             // then round that actual source end inward before applying the normalized boundary.
             let endSum = Self.exactSum(track.start, min(segment.end, track.duration))
             let end: Double
+            var isClipped = segment.end > track.duration
             if !endSum.value.isFinite {
                 // Both inputs are nonnegative; overflow lies beyond any finite playback end.
                 end = track.playbackEnd
+                isClipped = true
             } else if endSum.value > track.playbackEnd
                 || (endSum.value == track.playbackEnd && endSum.error >= 0)
             {
                 end = track.playbackEnd
+                // An exact sum equal to the boundary (error 0) is not cut.
+                if endSum.value > track.playbackEnd || endSum.error > 0 { isClipped = true }
             } else {
                 end = endSum.error < 0 ? endSum.value.nextDown : endSum.value
             }
             guard start.isFinite, end.isFinite, end > start else { throw IndexError.invalidRange }
-            result.append(Cue(segment: segment, start: start, end: end))
+            result.append(Cue(segment: segment, start: start, end: end, isClipped: isClipped))
         }
         result.sort { $0.start < $1.start }
         for index in result.indices.dropFirst() where result[index].start < result[index - 1].end {

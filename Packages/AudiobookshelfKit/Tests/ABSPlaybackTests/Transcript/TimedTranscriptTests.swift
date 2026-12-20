@@ -150,6 +150,105 @@ import Testing
         #expect(transcript.cue(at: 1.5e308) == nil)
     }
 
+    @Test func isClippedIsFalseForSegmentsEndingAtOrBeforeTheTrackEnd() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 0, duration: 100)], chapters: [])
+        let transcript = try TimedTranscript(
+            segments: [
+                Segment(sourceIndex: 0, start: 0, end: 50, text: "inside"),
+                Segment(sourceIndex: 0, start: 50, end: 100, text: "exact track end"),
+            ], timeline: timeline)
+        #expect(transcript.cues.map(\.isClipped) == [false, false])
+    }
+
+    @Test func isClippedIsTrueWhenTheSegmentEndsPastTheTrackDuration() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 0, duration: 100)], chapters: [])
+        let transcript = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 90, end: 100.5, text: "past duration")],
+            timeline: timeline)
+        #expect(transcript.cues[0].end == 100)
+        #expect(transcript.cues[0].isClipped)
+    }
+
+    @Test func isClippedIsTrueWhenALaterTrackTrimsTheSegment() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 0, duration: 100),
+                AudioTrack(startOffset: 95, duration: 105),
+            ], chapters: [])
+        let transcript = try TimedTranscript(
+            segments: [
+                Segment(sourceIndex: 0, start: 90, end: 95, text: "ends at overlap"),
+                Segment(sourceIndex: 0, start: 95, end: 98, text: "not played"),
+                Segment(sourceIndex: 0, start: 80, end: 90, text: "inside"),
+            ], timeline: timeline)
+        #expect(transcript.cues.map(\.segment.text) == ["inside", "ends at overlap"])
+        #expect(transcript.cues.map(\.isClipped) == [false, false])
+        let clipped = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 94, end: 98, text: "clipped")],
+            timeline: timeline)
+        #expect(clipped.cues[0].end == 95)
+        #expect(clipped.cues[0].isClipped)
+    }
+
+    @Test func isClippedUsesTheSignOfTheExactEndSumAtTheBoundary() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [
+                AudioTrack(startOffset: 1e16, duration: 10),
+                AudioTrack(startOffset: 1e16 + 4, duration: 8),
+            ], chapters: [])
+        let boundary = timeline.tracks[1].start
+        // The exact end sums 1e16 + 3.5, + 4 and + 4.5 all round to the boundary; only the 3.5 cue
+        // end then goes one step below it by inward rounding, which is not clipping.
+        let below = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 3.5, text: "below")], timeline: timeline)
+        #expect(below.cues[0].end == boundary.nextDown)
+        #expect(!below.cues[0].isClipped)
+        let equal = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 4, text: "equal")], timeline: timeline)
+        #expect(equal.cues[0].end == boundary)
+        #expect(!equal.cues[0].isClipped)
+        let above = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 4.5, text: "above")], timeline: timeline)
+        #expect(above.cues[0].end == boundary)
+        #expect(above.cues[0].isClipped)
+    }
+
+    @Test func isClippedIsTrueWhenTheTracksOwnEndRoundsDownWithoutALaterTrack() throws {
+        // Doubles near 1e16 are 2 apart: 1e16 + 5 is a tie that rounds to even, 1e16 + 4.
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 1e16, duration: 5)], chapters: [])
+        #expect(timeline.tracks[0].playbackEnd == 1e16 + 4)
+        let transcript = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 5, text: "whole track")],
+            timeline: timeline)
+        #expect(transcript.cues[0].end == 1e16 + 4)
+        #expect(transcript.cues[0].isClipped)
+    }
+
+    @Test func isClippedIsFalseWhenOnlyInwardRoundingChangesTheInterval() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 0.3, duration: 2)], chapters: [])
+        let transcript = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0.6, end: 0.7, text: "fractional")],
+            timeline: timeline)
+        #expect(transcript.cues[0].start == 0.9)
+        #expect(transcript.cues[0].end == 1.0.nextDown)
+        #expect(!transcript.cues[0].isClipped)
+    }
+
+    @Test func isClippedIsTrueWhenRoundedUpSourceEndIsExceeded() throws {
+        let timeline = PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 0.1, duration: 0.2)], chapters: [])
+        let clipped = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 0.3, text: "clipped")], timeline: timeline)
+        #expect(clipped.cues[0].isClipped)
+        let contained = try TimedTranscript(
+            segments: [Segment(sourceIndex: 0, start: 0, end: 0.2, text: "contained")], timeline: timeline)
+        #expect(!contained.cues[0].isClipped)
+    }
+
     @Test func rejectsUnrepresentableGlobalIntervals() {
         let collapsed = PlaybackTimeline(
             tracks: [AudioTrack(startOffset: 1e16, duration: 4)], chapters: [])
