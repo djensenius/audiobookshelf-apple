@@ -32,6 +32,13 @@ struct AppDownloads {
     /// streaming (#74). Reads go through ``localItems``, the only writer, so they see every
     /// completed download.
     let playbackFiles: LocalDownloadFiles
+    private let locations: DownloadLocations
+
+    /// Explicit read-only prerequisite probe. Failure neither replaces this stack nor stops tasks.
+    /// This is not source admission; no snapshot namespace/capture is created at app launch.
+    func qualifyAudioSourceRoot() throws -> AudioSourceRoot {
+        try AudioSourceRoot.qualify(locations: locations)
+    }
 
     /// - Parameters:
     ///   - root: the directory that holds `Downloads/` and `ResumeData/` (``DownloadLocations``);
@@ -105,6 +112,6 @@ struct AppDownloads {
             covers: LocalDownloadedCovers(store: localItems, locations: locations),
             playbackFiles: LocalDownloadFiles(
                 items: localItems, fileURL: { try locations.fileURL(forRelativePath: $0) }, gate: sourceGate,
-                audioSets: manager.audioSetProvider))
+                audioSets: manager.audioSetProvider), locations: locations)
     }
 }
