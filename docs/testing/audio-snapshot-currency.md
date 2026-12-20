@@ -107,6 +107,14 @@ No automatic withdrawal or reinstall is introduced. The current coordinator maps
 same-manager retirement/readmission remain mandatory C1/#898 work before enablement.
 An immediate Retry is not a supported repair of this storage instance.
 
+Recovery re-seeks check the original retained binding before seeking and after every
+completed seek, before keeping paused assets or playing. This is an explicit fresh-use
+boundary, not a promise to stop already-open FDs from draining after external deletion.
+User seek/jump/resume on already-loaded media, including recovery handover through
+`yieldToSeek`, and engine-internal lazy opens/track retries are not currency checks in #919.
+Those boundaries remain C1 decisions alongside explicit "Stream instead"; they are not
+silently extended by this recovery guard.
+
 ## Integrity and ownership limits
 
 Clone support and same-volume compatibility (APFS on the intended platform) remain required

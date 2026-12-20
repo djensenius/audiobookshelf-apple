@@ -1634,6 +1634,10 @@ public final class PlaybackCoordinator {
             // A released coordinator's generation (-1) never matches, so its recovery stops.
             generation: { [weak self] in self?.generation ?? -1 },
             target: { [weak self] in self?.currentTime ?? 0 },
+            currentUseError: { [weak self] in
+                guard let binding = self?.currentAudioSet else { return nil }
+                return binding.isRevoked ? .downloadFilesMissing(binding.key) : nil
+            },
             reseek: { [weak self] target in
                 guard let self else { return .superseded }
                 return await engine.seek(to: engine.timeline?.clamp(target) ?? target)

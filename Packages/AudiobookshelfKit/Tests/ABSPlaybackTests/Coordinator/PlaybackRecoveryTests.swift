@@ -1,6 +1,8 @@
 import ABSAPI
 import ABSCore
+import ABSData
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ABSPlayback
@@ -67,6 +69,77 @@ struct PlaybackRecoveryTests {
         #expect(engine.seeks.last == 600)
         #expect(!engine.isPlaybackRequested)
         #expect(coordinator.error == nil)
+    }
+
+    enum BindingRevocation: CaseIterable { case before, duringSeek, never }
+    private final class RecoveryBindingOwner: Sendable {}
+
+    @Test(arguments: BindingRevocation.allCases, [false, true])
+    func recoveryReseekChecksOriginalBindingBeforeAndAfterSeek(
+        revoked: BindingRevocation, wasPlaying: Bool
+    ) async throws {
+        h.recoverySleep.elapsesImmediately = true
+        let lost = Mutex(false)
+        let key = h.key("A")
+        let url = URL(filePath: "/generated/A/0.wav")
+        let track = LocalMediaSnapshot.AudioTrack(index: 1, title: "Generated", duration: 3600, startOffset: 0, mimeType: "audio/wav")
+        let file = LocalFileDTO(
+            kind: .audio, relativePath: "A/0.wav", filename: "0.wav", mimeType: "audio/wav", size: 1, trackIndex: 1)
+        let item = LocalLibraryItemDTO(
+            id: UUID(), serverConnectionID: h.connectionID, serverAddress: "https://abs.example", serverUserId: "user",
+            libraryItemId: "A", mediaType: .book, title: "Generated", relativeDirectory: "A",
+            addedAt: h.clock.now, updatedAt: h.clock.now,
+            media: LocalMediaSnapshot(metadata: .init(title: "Generated"), audioTracks: [track]), files: [file])
+        let binding = LocalAudioSetBinding(
+            id: UUID(), key: key, item: item,
+            entries: [.init(sourceIndex: 0, track: track, file: file, url: url)],
+            owner: RecoveryBindingOwner(), isRevoked: { lost.withLock { $0 } })
+        service.state.withLock {
+            $0.sessionOverride = PlaybackSession(
+                id: "L-1", libraryItemId: "A", mediaType: .book, duration: 3600, playMethod: .local,
+                audioTracks: [AudioTrack(index: 1, startOffset: 0, duration: 3600, mimeType: "audio/wav")])
+            $0.streamOverride = ResolvedStream(
+                plan: .localFiles([(url: url, mimeType: "audio/wav", startOffset: 0, duration: 3600)]),
+                urls: [url], audioSet: binding)
+        }
+        defer { coordinator.stop() }
+        await playAt600()
+        if !wasPlaying { coordinator.pause() }
+        try #require(coordinator.phase == .loaded && coordinator.error == nil)
+        try #require(engine.loads.last?.source.audioSet?.id == binding.id)
+        try #require(engine.isPlaybackRequested == wasPlaying && service.starts == ["A"])
+        let seeks = engine.seeks.count
+        let plays = engine.playCount
+        let starts = service.starts
+        let gate = Gate()
+        defer { gate.open() }
+        if revoked == .duringSeek { engine.seekGates = [gate] }
+        if revoked == .before { lost.withLock { $0 = true } }
+        engine.fail(.itemFailed(trackIndex: 0, Self.failure(.http(status: 503))))
+        try #require(coordinator.isRecovering)
+        if revoked == .duringSeek {
+            await settle { engine.seeks.count == seeks + 1 }
+            try #require(engine.seeks.count == seeks + 1)
+            lost.withLock { $0 = true }
+            gate.open()
+        }
+        await settle { !coordinator.isRecovering }
+        try #require(!coordinator.isRecovering)
+        #expect(h.recoverySleep.durations == [.milliseconds(500)])
+        #expect(Array(engine.seeks.dropFirst(seeks)) == (revoked == .before ? [] : [600]))
+        #expect(service.starts == starts)
+        if revoked == .never {
+            #expect(coordinator.phase == .loaded && coordinator.error == nil)
+            #expect(engine.playCount == plays + (wasPlaying ? 1 : 0))
+            #expect(engine.state == (wasPlaying ? .playing : .paused))
+            #expect(coordinator.currentTime == 600 && coordinator.session?.id == "L-1")
+            #expect(!binding.isRevoked)
+        } else {
+            #expect(coordinator.error == .downloadFilesMissing(key))
+            #expect(coordinator.phase == .unloaded && engine.state == .idle)
+            #expect(engine.playCount == plays)
+            #expect(h.events.events.filter { $0 == .failed(.downloadFilesMissing(key)) }.count == 1)
+        }
     }
 
     @Test func permanentFailureSurfacesAfterTheRetryAndRebuildBudgets() async {

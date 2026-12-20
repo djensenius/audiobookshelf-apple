@@ -56,6 +56,10 @@ struct PlaybackRecoveryHost {
     /// The latest intended position: a pending or in-flight seek's target, else the saved
     /// position, never a new session's `currentTime`.
     var target: () -> Double
+    /// The original bound local set's currency for a recovery re-seek (#919): nil for ordinary
+    /// files and streams. Synchronous filesystem I/O on the main actor, outside every lock.
+    /// Never a lookup by key.
+    var currentUseError: () -> PlaybackCoordinatorError?
     /// Seeks the engine to `target`; on a failed item or player the engine rebuilds them.
     var reseek: (_ target: Double) async -> SeekResult
     /// Starts the engine after a successful re-seek.
@@ -370,11 +374,15 @@ final class PlaybackRecovery {
             switch step {
             case .surface: return
             case .reseek:
+                // A recovery re-seek may recreate the failed item from the bound set's files.
+                if let error = host.currentUseError() { return giveUp(error, host) }
                 self.episode?.retries += 1
                 self.episode?.failedDuringAttempt = false
                 let result = await host.reseek(host.target())
                 guard isCurrent(run, host) else { return }
                 if result == .completed, self.episode?.failedDuringAttempt == false {
+                    // Check before keeping paused assets too: a later loaded resume doesn't.
+                    if let error = host.currentUseError() { return giveUp(error, host) }
                     if self.episode?.wantsPlay == true { host.play() }
                     return
                 }

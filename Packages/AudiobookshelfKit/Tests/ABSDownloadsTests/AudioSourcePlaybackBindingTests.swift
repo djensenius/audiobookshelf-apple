@@ -250,18 +250,36 @@ import Testing
             reuse: RequiredReuse, replacement: Bool
         ) async throws {
             let accesses = Mutex<[String]>([])
+            let waits = Mutex<[Duration]>([])
             let env = try await makeEnv(ordinaryFileAccess: { path in accesses.withLock { $0.append(path) } })
             let item = try await env.playback.download(Audio.wavBook())
             let set = try await admit(env, item)
-            let (coordinator, engine, remote) = env.playback.coordinator(preferringLocal: true)
+            let (coordinator, engine, remote) = env.playback.coordinator(
+                preferringLocal: true, recoveryWait: { delay in waits.withLock { $0.append(delay) } })
             defer { coordinator.stop() }
             await coordinator.play(itemID: item.libraryItemId)
             try #require(await env.playback.untilLoaded(coordinator))
+            coordinator.pause()
+            try #require(coordinator.phase == .loaded)
+            try #require(await env.playback.eventually { engine.state == .paused })
+            try #require(engine.pendingSeekTarget == nil && coordinator.error == nil)
+            if reuse == .automaticRecovery {
+                let session = try #require(coordinator.session)
+                try #require(session.playMethod == .local)
+                try #require(await remote.inner.owns(sessionID: session.id))
+                try await remote.inner.closeSession(id: session.id, report: nil)
+                try #require(await remote.inner.owns(sessionID: session.id) == false)
+                try #require(await remote.inner.sessionStatus(id: session.id) == .unknown)
+                try #require(coordinator.phase == .loaded && engine.state == .paused)
+                try #require(engine.pendingSeekTarget == nil && coordinator.error == nil)
+            }
             env.playback.manager.audioSets.withdraw(set.key)
             try lose(set, in: env, kind: .lastClone, replacement: replacement)
             if reuse == .automaticRecovery {
                 engine.onEvent?(networkFailure())
+                try #require(coordinator.isRecovering)
                 #expect(await env.playback.eventually { coordinator.phase == .unloaded && !coordinator.isRecovering })
+                #expect(waits.withLock { $0 } == [.seconds(1)])
             } else {
                 engine.onEvent?(
                     .failed(
@@ -276,6 +294,49 @@ import Testing
             }
             #expect(coordinator.error == .downloadFilesMissing(set.key))  // #898 must fix cache-loss UX.
             #expect(engine.state == .idle)
+            #expect(accesses.withLock { $0.isEmpty })
+            #expect(remote.starts.withLock { $0.isEmpty })
+            #expect(remote.resolved.withLock { $0.isEmpty })
+        }
+
+        enum LiveSessionLoss: CaseIterable, Sendable { case none, missing, replaced }
+
+        @Test(arguments: LiveSessionLoss.allCases)
+        func aLiveSessionRecoveryReseekChecksTheKeptBindingBeforeAndAfterSeeking(loss: LiveSessionLoss) async throws {
+            let accesses = Mutex<[String]>([])
+            let waits = Mutex<[Duration]>([])
+            let env = try await makeEnv(ordinaryFileAccess: { path in accesses.withLock { $0.append(path) } })
+            let item = try await env.playback.download(Audio.wavBook())
+            let set = try await admit(env, item)
+            let (coordinator, engine, remote) = env.playback.coordinator(
+                preferringLocal: true, recoveryWait: { delay in waits.withLock { $0.append(delay) } })
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId)
+            try #require(await env.playback.untilLoaded(coordinator))
+            coordinator.pause()
+            try #require(coordinator.phase == .loaded)
+            try #require(await env.playback.eventually { engine.state == .paused })
+            try #require(engine.pendingSeekTarget == nil && coordinator.error == nil)
+            let session = try #require(coordinator.session)
+            try #require(session.playMethod == .local)
+            try #require(await remote.inner.owns(sessionID: session.id))
+            try #require(await remote.inner.sessionStatus(id: session.id) == .alive)
+            try #require(coordinator.phase == .loaded && engine.state == .paused && coordinator.error == nil)
+            env.playback.manager.audioSets.withdraw(set.key)
+            if loss != .none { try lose(set, in: env, kind: .lastClone, replacement: loss == .replaced) }
+            engine.onEvent?(networkFailure())
+            try #require(coordinator.isRecovering)
+            if loss == .none {
+                #expect(await env.playback.eventually { !coordinator.isRecovering })
+                #expect(coordinator.phase == .loaded && engine.state == .paused)
+                #expect(coordinator.error == nil)
+                #expect(!set.isRevoked)
+            } else {
+                #expect(await env.playback.eventually { coordinator.phase == .unloaded && !coordinator.isRecovering })
+                #expect(coordinator.error == .downloadFilesMissing(set.key))
+                #expect(engine.state == .idle)
+            }
+            #expect(waits.withLock { $0 } == [.milliseconds(500)])
             #expect(accesses.withLock { $0.isEmpty })
             #expect(remote.starts.withLock { $0.isEmpty })
             #expect(remote.resolved.withLock { $0.isEmpty })
