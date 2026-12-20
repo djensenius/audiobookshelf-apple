@@ -46,7 +46,11 @@ public protocol AccountSessionSource: AnyObject, Observable, Sendable {
     /// - Returns: An OpenID end-session URL to open, if the server returned one.
     func logout() async -> URL?
     /// Signs out of `connectionID` after it stopped being active, as when the server signed it
-    /// out first; does nothing if it's active again or another sign-in replaced its session.
+    /// out first, including a rejection during the flush of an explicit sign-out; does nothing if
+    /// it's active again or, in `AccountManager`, a sign-in stored a session since it stopped
+    /// being active. A sign-in that itself stopped being active again isn't told apart. Tokens a
+    /// rejection already discarded can't end the server session, so that leaves the local
+    /// sign-out only.
     /// - Returns: An OpenID end-session URL to open, as for ``logout()``.
     func logout(connectionID: UUID) async -> URL?
     /// Makes another saved connection active.

@@ -282,6 +282,13 @@ public final class SessionLifecycle {
     /// a reconnect queued before it found the server version unsupported, which keeps the
     /// tokens, the session ends as expired and the sign-out still signs out of its connection
     /// (``AccountSessionSource/logout(connectionID:)``), unless something else ran since.
+    ///
+    /// The same holds if the source signs out by itself while the flush runs, as when the server
+    /// rejects the session during it: the sign-out still signs out of the connection through
+    /// ``AccountSessionSource/logout(connectionID:)`` unless the source shows an account again
+    /// by then. For `AccountManager` the rejected tokens (and OpenID session) are already
+    /// discarded at that point, so it saves only the local sign-out marker: no server request and
+    /// no end-session URL. The lifecycle itself returns whatever URL the source returns.
     /// - Parameter origin: The session chosen to sign out of. At its turn, the sign-out does
     ///   nothing unless that session still runs, and never signs out an account the source shows
     ///   instead while the session ends.
@@ -298,7 +305,8 @@ public final class SessionLifecycle {
             guard await self.isStillRunning(origin, strictly: true) else {
                 return await self.signOutAfterExpiry(of: chosen)
             }
-            let url = await self.performSignOut(expectedIdentity: self.session?.context.identity)
+            let url = await self.performSignOut(
+                expectedIdentity: self.session?.context.identity, signsOutIfExpiredDuringFlush: true)
             return await self.signOutAfterExpiry(of: chosen) ?? url
         }
     }
@@ -514,23 +522,54 @@ public final class SessionLifecycle {
         await flush(running.participants, sessionID: running.context.sessionID)
     }
 
-    private func performSignOut(expectedIdentity: SessionIdentity? = nil) async -> URL? {
+    /// - Parameter signsOutIfExpiredDuringFlush: Whether the source signing out by itself while the
+    ///   flush runs (an expiry) still signs out of the session's connection afterwards, as a
+    ///   screen's explicit sign-out does; a participant's request doesn't.
+    private func performSignOut(
+        expectedIdentity: SessionIdentity? = nil, signsOutIfExpiredDuringFlush: Bool = false
+    ) async -> URL? {
         await endStaleSession()
         guard source.phase != .signedOut else {
             // Signed out by itself and not reconciled yet: an expiry, not a sign-out.
             await reconcile()
             return nil
         }
+        // The source's client at this transition's turn, not the session context's, which a queued
+        // reconnect leaves stale until it is reconciled. Held strongly, until this returns, so a
+        // freed client's address can't match a new one. No credential snapshot is captured, but
+        // the client keeps its credentials actor and cookie jar alive meanwhile. A different client
+        // for an active account is a sign-in that completed since, including one with identical
+        // tokens: the sign-out never signs it out.
+        let endingClient = source.client
         if let identity = session?.context.identity { gate = .signingOut(from: identity) }
         await endFlushing(.signOut)
-        if let expectedIdentity, sourceHasLeft(expectedIdentity) {
+        if let expectedIdentity, sourceHasLeft(expectedIdentity) || sourceReplacedClient(of: endingClient) {
+            let expired = source.phase == .signedOut
             await reconcile()
-            return nil
+            guard expired, signsOutIfExpiredDuringFlush else { return nil }
+            return await signOutAfterExpiryDuringFlush(of: expectedIdentity)
         }
         showConnect()
         let url = await source.logout()
         await reconcile()
         return url
+    }
+
+    /// Whether the source shows an account with another client than `client`: an account that
+    /// signed in again, even as the same account, since the sign-out began.
+    private func sourceReplacedClient(of client: APIClient?) -> Bool {
+        guard case .active = source.phase else { return false }
+        return source.client !== client
+    }
+
+    /// Signs out of `identity`'s connection after its session expired during an explicit sign-out's
+    /// flush, unless the source shows an account by now. The source's own checks
+    /// (``AccountSessionSource/logout(connectionID:)``) keep a newer sign-in of the same connection
+    /// signed in while it is active, pending or has stored its session since the connection left. A
+    /// newer sign-in that itself left again is not told apart from the expired session.
+    private func signOutAfterExpiryDuringFlush(of identity: SessionIdentity) async -> URL? {
+        guard session == nil, source.phase == .signedOut else { return nil }
+        return await source.logout(connectionID: identity.connectionID)
     }
 
     /// Whether `origin` (`nil` matches any) is still running, ending a session the source left
