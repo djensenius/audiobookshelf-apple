@@ -321,13 +321,16 @@ import Testing
                 try #require(cachePins["root"]).withDirectory(
                     parent: parent, name: renamed ? savedName : cacheName
                 ) { fd in
-                    #expect(try FixturePin.listing(fd) == cacheBefore)
-                    #expect(try FixturePin.receipt(fd, "snapshots") == nil)
+                    let currentListing = try FixturePin.listing(fd)
+                    #expect(currentListing == cacheBefore)
+                    let currentSnapshots = try FixturePin.receipt(fd, "snapshots")
+                    #expect(currentSnapshots == nil)
                 }
                 if let replacement {
                     #expect(try FixturePin.required(parent, cacheName) == replacement)
-                    try replacement.withDirectory(parent: parent, name: cacheName) {
-                        #expect(try FixturePin.listing($0).isEmpty)
+                    try replacement.withDirectory(parent: parent, name: cacheName) { fd in
+                        let currentListing = try FixturePin.listing(fd)
+                        #expect(currentListing.isEmpty)
                     }
                 } else if renamed {
                     #expect(try FixturePin.receipt(parent, cacheName) == nil)
@@ -340,8 +343,9 @@ import Testing
             reacquiredReleased = reacquired
             try reacquired?.validate()
             try source.withSnapshotSupportDescriptor { parent in
-                try #require(sourcePins["ownership"]).withDirectory(parent: parent, name: "ownership") {
-                    #expect(try FixturePin.required($0, ".owner") == ownerPin)
+                try #require(sourcePins["ownership"]).withDirectory(parent: parent, name: "ownership") { fd in
+                    let currentOwner = try FixturePin.required(fd, ".owner")
+                    #expect(currentOwner == ownerPin)
                 }
             }
         }
@@ -351,9 +355,11 @@ import Testing
             let caches = try cache.withSnapshotDescriptor { try FixturePin.listing($0) }
             #expect(throws: AudioSnapshotError.busy) { try AudioSnapshotOwnership.testFixture(root: source) }
             #expect(try source.withSnapshotSupportDescriptor { try FixturePin.listing($0) } == support)
-            try cache.withSnapshotDescriptor {
-                #expect(try FixturePin.listing($0) == caches)
-                #expect(try FixturePin.receipt($0, "snapshots") == nil)
+            try cache.withSnapshotDescriptor { fd in
+                let currentListing = try FixturePin.listing(fd)
+                #expect(currentListing == caches)
+                let currentSnapshots = try FixturePin.receipt(fd, "snapshots")
+                #expect(currentSnapshots == nil)
             }
         }
 
@@ -388,7 +394,8 @@ import Testing
             }
 
             static func required(_ parent: Int32, _ name: String) throws -> Self {
-                try #require(receipt(parent, name))
+                let value = try receipt(parent, name)
+                return try #require(value)
             }
 
             func requireNamed(parent: Int32, name: String) throws {
