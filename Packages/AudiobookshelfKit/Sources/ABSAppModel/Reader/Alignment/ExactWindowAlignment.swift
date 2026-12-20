@@ -41,6 +41,11 @@ struct ExactWindowAlignment: Sendable {
     let diagnostics: ExactAlignmentDiagnostics
     private let section: AlignmentSection
 
+    /// Unchecked internal assembly seam for historical proposals, not an authority or current capability.
+    /// Precondition for non-rejected input: spans are sorted and nonoverlapping in both global time and
+    /// section UTF-16, with endpoints validated against this section. The matcher establishes these invariants.
+    /// Later live authority must trust only matcher-derived values behind an installed-origin wrapper;
+    /// calling this initializer does not establish that origin or authorize current use.
     init(section: AlignmentSection, spans: [Span], diagnostics: ExactAlignmentDiagnostics, rejection: ExactAlignmentRejection?) {
         self.section = section
         self.spans = rejection == nil ? spans : []

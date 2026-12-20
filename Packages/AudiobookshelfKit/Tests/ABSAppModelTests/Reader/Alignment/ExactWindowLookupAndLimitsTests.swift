@@ -82,6 +82,39 @@ import Testing
         #expect(result.span(at: result.spans[0].endEndpoint)?.cueIndex == 1)
     }
 
+    @Test func independentKeptBlocksPreserveGapAndSecondBlockLookupsWithoutSnapping() throws {
+        let second = ExactWindowFixtures.second
+        let section = try AlignmentFixtures.section([passage, " zz ", second])
+        let result = ExactWindowMatcher.align(
+            section: section, window: try ExactWindowFixtures.window([passage, "yy", second]))
+        #expect(result.outcome == .aligned)
+        #expect(result.diagnostics.keptBlocks == 2)
+        #expect(result.spans.map(\.cueIndex) == [0, 2])
+        #expect(result.span(at: 0)?.cueIndex == 0)
+        #expect(result.span(at: 1.0.nextDown)?.cueIndex == 0)
+        #expect(result.span(at: 1) == nil)
+        #expect(result.span(at: 1.5) == nil)
+        #expect(result.span(at: 2.0.nextDown) == nil)
+        #expect(result.span(at: 2)?.cueIndex == 2)
+        #expect(result.span(at: 3) == nil)
+        let secondStart = passage.utf16.count + 4
+        for offset in passage.utf16.count..<secondStart {
+            #expect(result.span(atGlobalUTF16: offset) == nil)
+        }
+        #expect(result.span(anchor: "anchor-1", utf16Offset: 1) == nil)
+        let secondSpan = try #require(result.spans.last)
+        #expect(secondSpan.sectionUTF16 == secondStart..<section.utf16Count)
+        #expect(result.span(at: 2.5) == secondSpan)
+        #expect(result.span(atGlobalUTF16: secondStart) == secondSpan)
+        #expect(secondSpan.startEndpoint == .init(segmentIndex: 2, utf16Offset: 0))
+        #expect(secondSpan.endEndpoint == .init(segmentIndex: 2, utf16Offset: second.utf16.count))
+        #expect(result.span(at: secondSpan.startEndpoint) == secondSpan)
+        #expect(result.span(at: secondSpan.endEndpoint) == nil)
+        #expect(result.span(anchor: "anchor-2", utf16Offset: 0) == secondSpan)
+        #expect(result.span(anchor: "anchor-2", utf16Offset: second.utf16.count) == nil)
+        #expect(result.span(atGlobalUTF16: section.utf16Count) == nil)
+    }
+
     @Test func surrogateInsideAndNonCharacterCaretsAreInvalidEvenWithinCoarseSpan() throws {
         let text = "amber😀birch cedar dawn elm fern grove heath"
         let result = try ExactWindowFixtures.align(text, [passage])
@@ -98,10 +131,10 @@ import Testing
 
     @Test func anchorLookupIsByteExactNotCanonicalEquivalence() throws {
         let section = try AlignmentSection(segments: [
-            .init(text: passage, anchor: "é", paragraph: 0),
+            .init(text: passage, anchor: "\u{E9}", paragraph: 0),
         ])
         let result = ExactWindowMatcher.align(section: section, window: try ExactWindowFixtures.window([passage]))
-        #expect(result.span(anchor: "é", utf16Offset: 0) != nil)
+        #expect(result.span(anchor: "\u{E9}", utf16Offset: 0) != nil)
         #expect(result.span(anchor: "e\u{301}", utf16Offset: 0) == nil)
     }
 

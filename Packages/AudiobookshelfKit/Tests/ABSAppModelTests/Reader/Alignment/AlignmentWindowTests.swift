@@ -43,12 +43,21 @@ import Testing
     }
 
     @Test func countCapAndPlusOneUseRealTranscriptBeforeTextValidation() throws {
-        // The over-cap window includes an overlong final text: count must win before scanning it.
+        // The oversized final cue is also clipped: count must win over the distinct clippedTiming refusal.
         let texts = Array(repeating: "", count: AlignmentWindow.maxCues) + [String(repeating: "x", count: 4_097)]
-        let transcript = try ExactWindowFixtures.transcript(texts)
+        let segments = texts.enumerated().map { index, text in
+            TimedTranscript.Segment(
+                sourceIndex: 0, start: Double(index),
+                end: Double(index + (index == AlignmentWindow.maxCues ? 2 : 1)), text: text)
+        }
+        let transcript = try TimedTranscript(segments: segments, timeline: PlaybackTimeline(
+            tracks: [AudioTrack(startOffset: 0, duration: Double(texts.count))], chapters: []))
+        #expect(transcript.cues.count == 2_049)
+        #expect(transcript.cues[2_048].isClipped)
         let window = try AlignmentWindow(transcript: transcript, cueIndices: 0..<2_048)
         #expect(window.cues.count == AlignmentWindow.maxCues)
         #expect(ExactWindowFixtures.windowRejection(transcript, 0..<2_049) == .limitExceeded)
+        #expect(ExactWindowFixtures.windowRejection(transcript, 2_048..<2_049) == .clippedTiming)
     }
 
     @Test func perCueUTF16CapAndPlusOneIncludingUTF8PrefilterBoundary() throws {
