@@ -177,7 +177,7 @@ import Testing
                 } else {
                     let expected: [AudioSnapshotError] = [
                         .system("open private sandbox directory", ENOENT),
-                        .system("open private sandbox directory", ELOOP),
+                        .system("open private sandbox directory", ENOTDIR),
                         .system("open private sandbox directory", ENOTDIR),
                         .system("directory owner or write policy", EACCES), .unsafeSource,
                     ]

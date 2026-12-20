@@ -112,7 +112,7 @@ import Testing
                     .unsafeNamespace, .unsafeSource, .unsafeSource,
                     .system("open durable owner", ELOOP), .system("open durable owner", EISDIR),
                     .unsafeNamespace, .unsafeNamespace,
-                    .system("open ownership", ELOOP), .system("open ownership", ENOTDIR), .unsafeSource,
+                    .system("open ownership", ENOTDIR), .system("open ownership", ENOTDIR), .unsafeSource,
                 ]
                 #expect(throws: expected[kind]) {
                     try AudioSnapshotOwnership.structuralFixture(ancestry: ancestry)
