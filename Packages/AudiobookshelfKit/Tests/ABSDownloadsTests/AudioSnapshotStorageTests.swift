@@ -847,39 +847,299 @@ import Testing
             return OwnerIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
         }
 
+        private func barrierPipe(_ bytes: [UInt8]) throws -> (reader: Int32, writer: Int32) {
+            var descriptors: [Int32] = [-1, -1]
+            try #require(pipe(&descriptors) == 0)
+            let (reader, writer) = (descriptors[0], descriptors[1])
+            var transferred = false
+            defer {
+                if !transferred { close(reader); close(writer) }
+            }
+            // Set CLOEXEC immediately, before any await; unrelated children must not retain these ends.
+            try #require(fcntl(reader, F_SETFD, FD_CLOEXEC) == 0 && fcntl(writer, F_SETFD, FD_CLOEXEC) == 0)
+            let flags = fcntl(reader, F_GETFL)
+            try #require(flags >= 0 && fcntl(reader, F_SETFL, flags | O_NONBLOCK) == 0)
+            let written = bytes.withUnsafeBytes { Darwin.write(writer, $0.baseAddress, $0.count) }
+            try #require(written == bytes.count)
+            transferred = true
+            return (reader, writer)
+        }
+
+        private struct BarrierScript: Sendable {
+            let base = ContinuousClock.now
+            var deadline: ContinuousClock.Instant { base.advanced(by: .seconds(5)) }
+            struct State: Sendable {
+                var now: ContinuousClock.Instant
+                var polls = 0
+                var reads = 0
+            }
+            func io(
+                lateStart: Bool = false, lateRead: Bool = false, retries: Bool = false, hup: Bool = false
+            ) -> BarrierIO {
+                let deadline = deadline
+                let state = Mutex(State(now: lateStart ? deadline.advanced(by: .nanoseconds(1)) : base))
+                return BarrierIO(
+                    now: { state.withLock { $0.now } },
+                    poll: { fd, milliseconds in
+                        state.withLock { state in
+                            state.polls += 1
+                            // Exhaustion always crosses the deadline, even if a regression stops reading.
+                            if state.polls > 8 {
+                                state.now = deadline.advanced(by: .seconds(10))
+                                return (0, 0, 0)
+                            }
+                            if retries && state.polls == 1 { return (-1, 0, EINTR) }
+                            let result = BarrierIO.live.poll(fd, milliseconds)
+                            return (
+                                result.result, hup && result.result > 0 ? Int16(POLLHUP) : result.revents, result.error
+                            )
+                        }
+                    },
+                    read: { fd, limit in
+                        state.withLock { state in
+                            state.reads += 1
+                            if fd < 0 || state.reads > 8 {
+                                state.now = deadline.advanced(by: .seconds(10))
+                                return ([], -1, EAGAIN)
+                            }
+                            if retries && state.reads == 1 { return ([], -1, EAGAIN) }
+                            let result = BarrierIO.live.read(fd, limit)
+                            if lateRead { state.now = deadline.advanced(by: .nanoseconds(1)) }
+                            return result
+                        }
+                    })
+            }
+        }
+
+        /// Value mapping has no clock dependency; this does not simulate a delayed real Swift executor.
+        @Test func helperBarrierAcceptsOnTimeDecisionDespiteLateMapping() async throws {
+            let pipe = try barrierPipe(Array("ready\n".utf8))
+            defer { close(pipe.reader); close(pipe.writer) }
+            let script = BarrierScript()
+            let io = script.io()
+            let wait = try await Self.barrierLine(fd: pipe.reader, deadline: script.deadline, io: io)
+            _ = io.read(-1, 0)  // Advance only the injected clock, after the worker has decided.
+            #expect(io.now() > script.deadline)
+            #expect(wait.decided < script.deadline)
+            #expect(try Self.barrierValue(wait) == "ready")
+        }
+
+        @Test func helperBarrierLateWorkerDoesNotReadBufferedLine() async throws {
+            let pipe = try barrierPipe(Array("ready\n".utf8))
+            defer { close(pipe.reader); close(pipe.writer) }
+            let script = BarrierScript()
+            let wait = try await Self.barrierLine(
+                fd: pipe.reader, deadline: script.deadline, io: script.io(lateStart: true))
+            #expect(wait.outcome == .timeout && wait.polls == 0 && wait.reads == 0)
+            #expect(wait.bytes.isEmpty)
+            #expect(throws: AudioSnapshotError.system("helper barrier timeout", ETIMEDOUT)) {
+                try Self.barrierValue(wait)
+            }
+            // Diagnostic-only drain on the original descriptor, never a second chance to pass.
+            #expect(BarrierIO.live.read(pipe.reader, 256).bytes == Array("ready\n".utf8))
+        }
+
+        @Test func helperBarrierReadFinishingAfterDeadlineCannotPass() async throws {
+            let pipe = try barrierPipe(Array("ready\n".utf8))
+            defer { close(pipe.reader); close(pipe.writer) }
+            let script = BarrierScript()
+            let wait = try await Self.barrierLine(
+                fd: pipe.reader, deadline: script.deadline, io: script.io(lateRead: true))
+            #expect(wait.outcome == .timeout)
+            #expect(wait.bytes == Array("ready\n".utf8))
+            #expect(wait.decided == script.deadline.advanced(by: .nanoseconds(1)))
+        }
+
+        @Test func helperBarrierRetriesInterruptedPollAndUnavailableRead() async throws {
+            let pipe = try barrierPipe(Array("ready\n".utf8))
+            defer { close(pipe.reader); close(pipe.writer) }
+            let script = BarrierScript()
+            let wait = try await Self.barrierLine(
+                fd: pipe.reader, deadline: script.deadline, io: script.io(retries: true))
+            #expect(wait.outcome == .ready("ready"))
+            #expect(wait.polls == 3 && wait.reads == 2)
+        }
+
+        @Test func helperBarrierReadsHangupDataBeforeExactEOFError() async throws {
+            let pipe = try barrierPipe(Array("abc".utf8))
+            defer { close(pipe.reader) }
+            close(pipe.writer)
+            let script = BarrierScript()
+            let wait = try await Self.barrierLine(
+                fd: pipe.reader, deadline: script.deadline, io: script.io(hup: true))
+            #expect(wait.outcome == .eof && wait.bytes == Array("abc".utf8))
+            #expect(wait.polls == 2 && wait.reads == 2)
+            #expect(throws: AudioSnapshotError.system("helper barrier eof", EPIPE)) { try Self.barrierValue(wait) }
+        }
+
+        @Test func helperBarrierBoundsOverLimitReadAt1025Bytes() async throws {
+            let pipe = try barrierPipe([UInt8](repeating: 97, count: 1025))
+            defer { close(pipe.reader); close(pipe.writer) }
+            let script = BarrierScript()
+            let wait = try await Self.barrierLine(fd: pipe.reader, deadline: script.deadline, io: script.io())
+            #expect(wait.outcome == .overLimit && wait.bytes.count == 1025)
+            #expect(wait.polls == 5 && wait.reads == 5)
+        }
+
+        @Test func helperBarrierClosesDuplicateBeforeReturning() async throws {
+            let pipe = try barrierPipe(Array("ready\n".utf8))
+            var readerOpen = true
+            defer {
+                if readerOpen { close(pipe.reader) }
+                close(pipe.writer)
+            }
+            try #require(fcntl(pipe.writer, F_SETNOSIGPIPE, 1) == 0)
+            let wait = try await Self.barrierLine(
+                fd: pipe.reader, deadline: ContinuousClock.now.advanced(by: .seconds(5)))
+            #expect(try Self.barrierValue(wait) == "ready")
+            close(pipe.reader)
+            readerOpen = false
+            // Kernel ownership evidence, not an fd-number check subject to parallel reuse.
+            // A child inheriting an end in the pipe/fcntl window can only cause a false failure.
+            var byte: UInt8 = 120
+            let written = Darwin.write(pipe.writer, &byte, 1)
+            let error = errno
+            #expect(written == -1 && error == EPIPE)
+        }
+
+        private struct BarrierIO: Sendable {
+            var now: @Sendable () -> ContinuousClock.Instant
+            var poll: @Sendable (Int32, Int32) -> (result: Int32, revents: Int16, error: Int32)
+            var read: @Sendable (Int32, Int) -> (bytes: [UInt8], count: Int, error: Int32)
+
+            static let live = BarrierIO(
+                now: { ContinuousClock.now },
+                poll: { fd, milliseconds in
+                    var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                    let result = Darwin.poll(&descriptor, 1, milliseconds)
+                    let error = errno
+                    return (result, descriptor.revents, error)
+                },
+                read: { fd, limit in
+                    var buffer = [UInt8](repeating: 0, count: limit)
+                    let result = buffer.withUnsafeMutableBytes { bytes in
+                        let count = Darwin.read(fd, bytes.baseAddress, bytes.count)
+                        let error = errno
+                        return (count, error)
+                    }
+                    return (Array(buffer.prefix(max(0, result.0))), result.0, result.1)
+                })
+        }
+
+        private enum BarrierOutcome: Sendable, Equatable {
+            case ready(String), timeout, eof, overLimit, failed(String, Int32)
+        }
+
+        private struct BarrierWait: Sendable {
+            var outcome: BarrierOutcome = .timeout
+            var bytes = [UInt8]()
+            var polls = 0
+            var reads = 0
+            var workerStarted: ContinuousClock.Instant
+            var decided: ContinuousClock.Instant
+        }
+
+        private static func waitForLine(
+            fd: Int32, deadline: ContinuousClock.Instant, io: BarrierIO
+        ) -> BarrierWait {
+            let started = io.now()
+            var wait = BarrierWait(workerStarted: started, decided: started)
+            while true {
+                wait.decided = io.now()
+                guard wait.decided < deadline else { return wait }
+                let remaining = (deadline - wait.decided).components
+                let milliseconds = min(
+                    100,
+                    max(1, remaining.seconds > 0 ? 100 :
+                        (remaining.attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000))
+                wait.polls += 1
+                let polled = io.poll(fd, Int32(milliseconds))
+                if polled.result < 0 {
+                    if polled.error == EINTR || polled.error == EAGAIN { continue }
+                    wait.outcome = .failed("poll", polled.error)
+                } else if polled.result == 0 {
+                    continue
+                } else if polled.revents & Int16(POLLNVAL) != 0 {
+                    wait.outcome = .failed("poll", EBADF)
+                } else if polled.revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 {
+                    wait.reads += 1
+                    let read = io.read(fd, min(256, 1025 - wait.bytes.count))
+                    wait.decided = io.now()
+                    if read.count > 0 { wait.bytes.append(contentsOf: read.bytes) }
+                    // The worker decides AFTER the read; late buffered lines never pass.
+                    guard wait.decided < deadline else { return wait }
+                    if read.count < 0 {
+                        if read.error == EINTR || read.error == EAGAIN { continue }
+                        wait.outcome = .failed("read", read.error)
+                    } else if read.count == 0 {
+                        wait.outcome = .eof
+                    } else if wait.bytes.count > 1024 {
+                        wait.outcome = .overLimit
+                    } else if wait.bytes.last == 10 {
+                        wait.outcome = .ready(String(decoding: wait.bytes.dropLast(), as: UTF8.self))
+                    } else {
+                        continue
+                    }
+                    return wait
+                } else {
+                    continue
+                }
+                wait.decided = io.now()
+                return wait
+            }
+        }
+
+        private static func barrierLine(
+            fd: Int32, deadline: ContinuousClock.Instant, io: BarrierIO = .live
+        ) async throws -> BarrierWait {
+            let duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0)
+            let error = errno
+            guard duplicate >= 0 else { throw AudioSnapshotError.system("helper barrier dup", error) }
+            // Off the cooperative executor, without claiming a dedicated thread or an OS deadline.
+            // Cancellation cannot release ownership before the actual I/O has finished.
+            return await withCheckedContinuation { continuation in
+                DispatchQueue(label: "helper-barrier-\(UUID().uuidString)", qos: .userInitiated).async {
+                    let wait = waitForLine(fd: duplicate, deadline: deadline, io: io)
+                    close(duplicate)
+                    continuation.resume(returning: wait)
+                }
+            }
+        }
+
+        private static func barrierValue(_ wait: BarrierWait) throws -> String {
+            switch wait.outcome {
+            case .ready(let line): return line
+            case .timeout: throw AudioSnapshotError.system("helper barrier timeout", ETIMEDOUT)
+            // EOF has no meaningful errno; do not reuse a previous syscall's stale errno.
+            case .eof: throw AudioSnapshotError.system("helper barrier eof", EPIPE)
+            case .failed(let operation, let error):
+                throw AudioSnapshotError.system("helper barrier " + operation, error)
+            case .overLimit:
+                try #require(wait.bytes.count <= 1024)
+                throw AudioSnapshotError.system("helper barrier over limit", EOVERFLOW)
+            }
+        }
+
         private func helperBarrier(
             _ helper: Process, _ fd: Int32, receipt: inout HelperReceipt
         ) async throws -> String {
-            let flags = fcntl(fd, F_GETFL)
-            try #require(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: .seconds(5))
+            let flags = fcntl(fd, F_GETFL)
+            try #require(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0)
             receipt.beginBarrier()
             defer { receipt.endBarrier() }
-            var bytes = [UInt8]()
-            while clock.now < deadline {
-                receipt.readIterations += 1
-                var buffer = [UInt8](repeating: 0, count: 256)
-                let count = read(fd, &buffer, buffer.count)
-                if count > 0 {
-                    bytes.append(contentsOf: buffer.prefix(count))
-                    try #require(bytes.count <= 1024)
-                    if bytes.last == 10 {
-                        receipt.barrier = .ready
-                        return String(decoding: bytes.dropLast(), as: UTF8.self)
-                    }
-                } else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {
-                    throw AudioSnapshotError.system("helper barrier", errno)
-                }
-                receipt.drainDiagnostics()
-                try #require(helper.isRunning)
-                let sleepStarted = clock.now
-                try await Task.sleep(for: .milliseconds(10))
-                receipt.recordResume(lateness: clock.now - sleepStarted - .milliseconds(10))
+            let wait = try await Self.barrierLine(fd: fd, deadline: deadline)
+            receipt.record(wait, resumed: clock.now)
+            receipt.drainDiagnostics()
+            if case .ready = wait.outcome {
+                receipt.barrier = .ready
+            } else if wait.outcome == .timeout {
+                // Diagnostic drain only: bytes seen after the deadline never turn a timeout into success.
+                receipt.recordTimeout(
+                    helper, stdoutFD: fd, partialStdout: wait.bytes, afterDeadline: wait.decided - deadline)
             }
-            // Diagnostic drain only: bytes seen after the deadline never turn a timeout into success.
-            receipt.recordTimeout(helper, stdoutFD: fd, partialStdout: bytes, afterDeadline: clock.now - deadline)
-            throw AudioSnapshotError.system("helper barrier timeout", ETIMEDOUT)
+            return try Self.barrierValue(wait)
         }
 
         /// Diagnostic evidence for hosted helper-barrier failures; it never decides pass or fail.
@@ -887,7 +1147,8 @@ import Testing
         private struct HelperReceipt {
             enum Barrier: String { case pending, ready, timeout }
             var barrier = Barrier.pending
-            var readIterations = 0
+            private var polls = 0
+            private var reads = 0
             private let clock: ContinuousClock
             private let origin: ContinuousClock.Instant
             private let originUptimeNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
@@ -898,10 +1159,11 @@ import Testing
             private var runReturnedMs: Int?
             private var barrierStartMs: Int?
             private var barrierEndMs: Int?
-            private var maxResumeLatenessMs = 0
-            private var lastResumeLatenessMs = 0
+            private var workerStartMs: Int?
+            private var decidedMs: Int?
+            private var awaitResumeLatenessMs: Int?
             private var timeoutLatenessMs: Int?
-            private var stderrFirstSeenMs: Int?
+            private var stderrFirstDrainedMs: Int?
             private var running: Bool?
             private var termination: String?
             private var helperStderr = [UInt8]()
@@ -931,14 +1193,17 @@ import Testing
             }
             mutating func beginBarrier() { barrierStartMs = elapsedMs }
             mutating func endBarrier() { barrierEndMs = elapsedMs }
-            mutating func recordResume(lateness: Duration) {
-                lastResumeLatenessMs = Self.milliseconds(lateness)
-                maxResumeLatenessMs = max(maxResumeLatenessMs, lastResumeLatenessMs)
+            mutating func record(_ wait: BarrierWait, resumed: ContinuousClock.Instant) {
+                polls = wait.polls
+                reads = wait.reads
+                workerStartMs = Self.milliseconds(wait.workerStarted - origin)
+                decidedMs = Self.milliseconds(wait.decided - origin)
+                awaitResumeLatenessMs = Self.milliseconds(resumed - wait.decided)
             }
             mutating func drainDiagnostics() {
                 let before = helperStderr.count
                 if let diagnosticFD { Self.drain(diagnosticFD, into: &helperStderr) }
-                if stderrFirstSeenMs == nil && helperStderr.count > before { stderrFirstSeenMs = elapsedMs }
+                if stderrFirstDrainedMs == nil && helperStderr.count > before { stderrFirstDrainedMs = elapsedMs }
             }
             mutating func recordTimeout(
                 _ helper: Process, stdoutFD: Int32, partialStdout: [UInt8], afterDeadline: Duration
@@ -971,12 +1236,14 @@ import Testing
                     "runReturnedMs=\(field(runReturnedMs))",
                     "barrierStartMs=\(field(barrierStartMs))",
                     "barrierEndMs=\(field(barrierEndMs))",
-                    "readIterations=\(readIterations)",
-                    "maxResumeLatenessMs=\(maxResumeLatenessMs)",
-                    "lastResumeLatenessMs=\(lastResumeLatenessMs)",
+                    "polls=\(polls)",
+                    "reads=\(reads)",
+                    "workerStartMs=\(field(workerStartMs))",
+                    "decidedMs=\(field(decidedMs))",
+                    "awaitResumeLatenessMs=\(field(awaitResumeLatenessMs))",
                     "timeoutLatenessMs=\(field(timeoutLatenessMs))",
                     "stderrReads=\(diagnosticFD == nil ? "disabled" : "enabled")",
-                    "stderrFirstSeenMs=\(field(stderrFirstSeenMs))",
+                    "stderrFirstDrainedMs=\(field(stderrFirstDrainedMs))",
                     "stderrBytes=\(helperStderr.count)",
                     "stderrAtCap=\(helperStderr.count >= Self.captureLimit)",
                     "lateStdoutBytes=\(lateStdout.count)",
