@@ -47,7 +47,9 @@ struct TranscriptCandidateTrack: Sendable, Equatable {
     }
 
     init(_ track: PlaybackTimeline.Track) {
-        self.init(sourceIndex: track.sourceIndex, start: track.start, duration: track.duration, playbackEnd: track.playbackEnd)
+        self.init(
+            sourceIndex: track.sourceIndex, start: track.start, duration: track.duration, playbackEnd: track.playbackEnd
+        )
     }
 }
 
@@ -168,7 +170,9 @@ private enum CandidateWire {
         case .header(let header):
             kind = 1
             let u = header.candidateID.uuid
-            payload.append(contentsOf: [u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7, u.8, u.9, u.10, u.11, u.12, u.13, u.14, u.15])
+            payload.append(contentsOf: [
+                u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7, u.8, u.9, u.10, u.11, u.12, u.13, u.14, u.15,
+            ])
             integer(UInt32(header.trackCount), into: &payload)
             integer(UInt16(header.itemID.utf8.count), into: &payload)
             payload.append(contentsOf: header.itemID.utf8)
@@ -228,7 +232,10 @@ private enum CandidateWire {
         switch frame[frame.startIndex] {
         case 1:
             let b = try reader.bytes(16)
-            let uuid = UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+            let uuid = UUID(
+                uuid: (
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+                ))
             let count = Int(try reader.integer(UInt32.self))
             let itemLength = Int(try reader.integer(UInt16.self))
             let item = try reader.string(itemLength)
@@ -241,19 +248,28 @@ private enum CandidateWire {
             }
             let localeLength = Int(try reader.integer(UInt8.self))
             let locale = try reader.string(localeLength)
-            record = .header(.init(candidateID: uuid, itemID: item, episodeID: episode, localeIdentifier: locale, trackCount: count))
+            record = .header(
+                .init(candidateID: uuid, itemID: item, episodeID: episode, localeIdentifier: locale, trackCount: count))
         case 2:
-            record = .trackBegin(.init(sourceIndex: Int(try reader.integer(UInt32.self)), start: try reader.double(), duration: try reader.double(), playbackEnd: try reader.double()))
+            record = .trackBegin(
+                .init(
+                    sourceIndex: Int(try reader.integer(UInt32.self)), start: try reader.double(),
+                    duration: try reader.double(), playbackEnd: try reader.double()))
         case 3:
             let start = try reader.double()
             let end = try reader.double()
             let text = try reader.string(reader.remaining)
             record = .segment(.init(sourceIndex: state.track?.sourceIndex ?? -1, start: start, end: end, text: text))
         case 4:
-            record = .trackEnd(sourceIndex: Int(try reader.integer(UInt32.self)), segments: try reader.integer(UInt64.self), textBytes: try reader.integer(UInt64.self))
+            record = .trackEnd(
+                sourceIndex: Int(try reader.integer(UInt32.self)), segments: try reader.integer(UInt64.self),
+                textBytes: try reader.integer(UInt64.self))
         case 5:
             guard let header = state.header else { throw TranscriptCandidateCodecError.unexpectedFrame }
-            record = .end(.init(candidateID: header.candidateID, trackCount: Int(try reader.integer(UInt32.self)), totalSegments: try reader.integer(UInt64.self)))
+            record = .end(
+                .init(
+                    candidateID: header.candidateID, trackCount: Int(try reader.integer(UInt32.self)),
+                    totalSegments: try reader.integer(UInt64.self)))
         default: throw TranscriptCandidateCodecError.unknownFrame
         }
         guard reader.remaining == 0 else { throw TranscriptCandidateCodecError.invalidFrameLength }
@@ -288,7 +304,9 @@ private struct CandidateReader {
     mutating func string(_ count: Int) throws -> String {
         guard count <= remaining else { throw TranscriptCandidateCodecError.invalidFrameLength }
         let slice = data[(data.startIndex + offset)..<(data.startIndex + offset + count)]
-        guard let value = String(validating: slice, as: UTF8.self) else { throw TranscriptCandidateCodecError.invalidUTF8 }
+        guard let value = String(validating: slice, as: UTF8.self) else {
+            throw TranscriptCandidateCodecError.invalidUTF8
+        }
         offset += count
         return value
     }
@@ -320,13 +338,18 @@ struct TranscriptCandidateEncoder: Sendable {
     mutating func begin() throws -> Data { try CandidateWire.prelude + encode(.header(header)) }
     mutating func beginTrack(_ track: TranscriptCandidateTrack) throws -> Data { try encode(.trackBegin(track)) }
     mutating func append(_ run: TimedTranscriptRun) throws -> Data {
-        try encode(.segment(.init(sourceIndex: state.track?.sourceIndex ?? -1, start: run.start, end: run.end, text: run.text)))
+        try encode(
+            .segment(.init(sourceIndex: state.track?.sourceIndex ?? -1, start: run.start, end: run.end, text: run.text))
+        )
     }
     mutating func endTrack() throws -> Data {
-        try encode(.trackEnd(sourceIndex: state.track?.sourceIndex ?? -1, segments: state.segments, textBytes: state.textBytes))
+        try encode(
+            .trackEnd(sourceIndex: state.track?.sourceIndex ?? -1, segments: state.segments, textBytes: state.textBytes)
+        )
     }
     mutating func end() throws -> (Data, TranscriptCandidateSummary) {
-        let summary = TranscriptCandidateSummary(candidateID: header.candidateID, trackCount: header.trackCount, totalSegments: state.totalSegments)
+        let summary = TranscriptCandidateSummary(
+            candidateID: header.candidateID, trackCount: header.trackCount, totalSegments: state.totalSegments)
         return (try encode(.end(summary)), summary)
     }
 }
@@ -355,8 +378,12 @@ struct TranscriptCandidateDecoder {
                 index += count
                 guard pending.count == target else { continue }
                 if !hasPrelude {
-                    guard pending.prefix(6) == CandidateWire.prelude.prefix(6) else { throw TranscriptCandidateCodecError.invalidMagic }
-                    guard pending == CandidateWire.prelude else { throw TranscriptCandidateCodecError.unsupportedVersion }
+                    guard pending.prefix(6) == CandidateWire.prelude.prefix(6) else {
+                        throw TranscriptCandidateCodecError.invalidMagic
+                    }
+                    guard pending == CandidateWire.prelude else {
+                        throw TranscriptCandidateCodecError.unsupportedVersion
+                    }
                     hasPrelude = true
                     pending = Data()
                     target = 5

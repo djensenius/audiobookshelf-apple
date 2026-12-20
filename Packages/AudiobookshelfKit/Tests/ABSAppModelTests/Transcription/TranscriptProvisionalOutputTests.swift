@@ -192,7 +192,9 @@ struct TranscriptProvisionalOutputTests {
         let limits = try Fixture.limits()
         let handoff = try TranscriptChunkHandoff(maximumBytes: limits.maxChunkBytes)
         defer { handoff.fail(CancellationError()) }
-        let output = try TranscriptProvisionalOutput(header: Fixture.header(), limits: limits) { try await handoff.send($0) }
+        let output = try TranscriptProvisionalOutput(header: Fixture.header(), limits: limits) {
+            try await handoff.send($0)
+        }
         let consumer = Task {
             try await withTaskCancellationHandler {
                 do {
@@ -205,7 +207,9 @@ struct TranscriptProvisionalOutputTests {
                     }
                     return (records, try decoder.finish())
                 } catch { handoff.fail(error); throw error }
-            } onCancel: { handoff.fail(CancellationError()) }
+            } onCancel: {
+                handoff.fail(CancellationError())
+            }
         }
         defer { consumer.cancel() }
         do {
@@ -224,10 +228,11 @@ struct TranscriptProvisionalOutputTests {
         let handoff = try TranscriptChunkHandoff(maximumBytes: Fixture.limits().maxChunkBytes)
         defer { handoff.fail(CancellationError()) }
         let returned = Gate()
-        let output = try TranscriptProvisionalOutput(header: Fixture.header(), limits: Fixture.limits()) { try await handoff.send($0) }
+        let output = try TranscriptProvisionalOutput(header: Fixture.header(), limits: Fixture.limits()) {
+            try await handoff.send($0)
+        }
         let producer = Task {
-            do { try await output.begin(); returned.open() }
-            catch { handoff.fail(error); throw error }
+            do { try await output.begin(); returned.open() } catch { handoff.fail(error); throw error }
         }
         defer { producer.cancel() }
         let delivery = try #require(try await handoff.receive())
@@ -245,7 +250,10 @@ struct TranscriptProvisionalOutputTests {
         let output = try make(sink, tracks: 3)
         let validation = TranscriptValidationLimits(duration: 10, results: 2, events: 20, runs: 8, utf8Bytes: 64)
         let inputs: [[TranscriptEvent]] = [
-            [.result(isFinal: true), .run(text: "a", start: 0, end: 2), .run(text: "b", start: 1, end: 3), .run(text: "", start: 3, end: 4), .completed],
+            [
+                .result(isFinal: true), .run(text: "a", start: 0, end: 2), .run(text: "b", start: 1, end: 3),
+                .run(text: "", start: 3, end: 4), .completed,
+            ],
             [.result(isFinal: true), .completed], [.completed],
         ]
         try await output.begin()
@@ -262,7 +270,8 @@ struct TranscriptProvisionalOutputTests {
         let (records, decoded) = try Fixture.decode(chunks.reduce(into: Data()) { $0.append($1) })
         #expect(summary == decoded)
         let segments = records.compactMap { record -> TimedTranscriptRun? in
-            if case .segment(let value) = record { return .init(text: value.text, start: value.start, end: value.end) }; return nil
+            if case .segment(let value) = record { return .init(text: value.text, start: value.start, end: value.end) };
+            return nil
         }
         #expect(segments == [Fixture.run("ab", 0, 3), Fixture.run("", 3, 4)])
         let counts = records.compactMap { record -> UInt64? in

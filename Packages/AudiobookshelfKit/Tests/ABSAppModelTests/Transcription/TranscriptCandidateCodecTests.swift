@@ -9,13 +9,20 @@ import Testing
     static let id = UUID(uuid: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15))
     static let prelude = Data([65, 66, 83, 84, 82, 67, 1, 0])
 
-    static func limits(tracks: Int = 3, text: Int = 64, segments: Int = 8, trackText: Int = 128) throws -> TranscriptCandidateLimits {
-        try .init(maxTracks: tracks, maxSegmentTextBytes: text, maxSegmentsPerTrack: segments, maxTrackTextBytes: trackText)
+    static func limits(tracks: Int = 3, text: Int = 64, segments: Int = 8, trackText: Int = 128) throws
+        -> TranscriptCandidateLimits
+    {
+        try .init(
+            maxTracks: tracks, maxSegmentTextBytes: text, maxSegmentsPerTrack: segments, maxTrackTextBytes: trackText)
     }
-    static func header(tracks: Int = 1, item: String = "item", episode: String? = nil, locale: String = "en-US") -> TranscriptCandidateHeader {
+    static func header(tracks: Int = 1, item: String = "item", episode: String? = nil, locale: String = "en-US")
+        -> TranscriptCandidateHeader
+    {
         .init(candidateID: id, itemID: item, episodeID: episode, localeIdentifier: locale, trackCount: tracks)
     }
-    static func track(_ index: Int = 0, start: Double = 0, duration: Double = 1, end: Double = 1) -> TranscriptCandidateTrack {
+    static func track(_ index: Int = 0, start: Double = 0, duration: Double = 1, end: Double = 1)
+        -> TranscriptCandidateTrack
+    {
         .init(sourceIndex: index, start: start, duration: duration, playbackEnd: end)
     }
     static func run(_ text: String = "x", _ start: Double = 0, _ end: Double = 1) -> TimedTranscriptRun {
@@ -42,7 +49,10 @@ import Testing
     static func rawEnd(_ tracks: UInt32 = 1, count: UInt64 = 0) -> Data {
         frame(5, integer(tracks) + integer(count))
     }
-    static func rawHeader(tracks: UInt32 = 1, item: Data = Data("item".utf8), episode: Data? = nil, locale: Data = Data("en-US".utf8), flag: UInt8? = nil) -> Data {
+    static func rawHeader(
+        tracks: UInt32 = 1, item: Data = Data("item".utf8), episode: Data? = nil, locale: Data = Data("en-US".utf8),
+        flag: UInt8? = nil
+    ) -> Data {
         var payload = Data((0..<16).map { UInt8($0) }) + integer(tracks) + integer(UInt16(item.count)) + item
         payload.append(flag ?? (episode == nil ? 0 : 1))
         if let episode { payload += integer(UInt16(episode.count)) + episode }
@@ -50,7 +60,9 @@ import Testing
         payload += locale
         return frame(1, payload)
     }
-    static func decode(_ data: Data, limits: TranscriptCandidateLimits? = nil) throws -> ([TranscriptCandidateRecord], TranscriptCandidateSummary) {
+    static func decode(_ data: Data, limits: TranscriptCandidateLimits? = nil) throws -> (
+        [TranscriptCandidateRecord], TranscriptCandidateSummary
+    ) {
         var decoder = TranscriptCandidateDecoder(limits: try limits ?? Self.limits())
         var records: [TranscriptCandidateRecord] = []
         try decoder.consume(data) { records.append($0) }
@@ -76,12 +88,15 @@ import Testing
             if track.sourceIndex != 0 {
                 for run in runs {
                     bytes += try encoder.append(run)
-                    records.append(.segment(.init(sourceIndex: track.sourceIndex, start: run.start, end: run.end, text: run.text)))
+                    records.append(
+                        .segment(.init(sourceIndex: track.sourceIndex, start: run.start, end: run.end, text: run.text)))
                     textBytes += UInt64(run.text.utf8.count)
                 }
             }
             bytes += try encoder.endTrack()
-            records.append(.trackEnd(sourceIndex: track.sourceIndex, segments: track.sourceIndex == 0 ? 0 : 2, textBytes: textBytes))
+            records.append(
+                .trackEnd(
+                    sourceIndex: track.sourceIndex, segments: track.sourceIndex == 0 ? 0 : 2, textBytes: textBytes))
         }
         let (end, summary) = try encoder.end()
         bytes += end
@@ -94,7 +109,11 @@ import Testing
         let (records, actual) = try Self.decode(bytes)
         #expect(records == expected)
         #expect(actual == summary)
-        #expect(Array(bytes.prefix(29)) == Array((Self.prelude + Data([1]) + Self.integer(UInt32(42)) + Data((0..<16).map { UInt8($0) })).prefix(29)))
+        #expect(
+            Array(bytes.prefix(29))
+                == Array(
+                    (Self.prelude + Data([1]) + Self.integer(UInt32(42)) + Data((0..<16).map { UInt8($0) })).prefix(29))
+        )
         let segments = records.compactMap { record -> TimedTranscript.Segment? in
             if case .segment(let segment) = record { return segment }; return nil
         }
@@ -173,7 +192,8 @@ import Testing
         }
         let limits = try Self.limits(text: 4)
         let text = "😀"
-        let complete = prefix + Self.rawSegment(Data(text.utf8)) + Self.rawTrackEnd(count: 1, bytes: 4) + Self.rawEnd(count: 1)
+        let complete =
+            prefix + Self.rawSegment(Data(text.utf8)) + Self.rawTrackEnd(count: 1, bytes: 4) + Self.rawEnd(count: 1)
         #expect(try Self.decode(complete, limits: limits).1.totalSegments == 1)
         try Self.rejects(prefix + Self.rawSegment(Data("😀x".utf8)), .invalidFrameLength, limits: limits)
         var encoder = try TranscriptCandidateEncoder(header: Self.header(), limits: limits)
@@ -183,7 +203,10 @@ import Testing
     }
 
     @Test func invalidSegmentTimesInBothDirectionsAndOverlap() throws {
-        let cases: [(Double, Double)] = [(.nan, 1), (0, .nan), (.infinity, 1), (0, .infinity), (-.infinity, 1), (0, -.infinity), (-1, 1), (1, 1), (2, 1)]
+        let cases: [(Double, Double)] = [
+            (.nan, 1), (0, .nan), (.infinity, 1), (0, .infinity), (-.infinity, 1), (0, -.infinity), (-1, 1), (1, 1),
+            (2, 1),
+        ]
         let prefix = Self.prelude + Self.rawHeader() + Self.rawTrack()
         for (start, end) in cases {
             var encoder = try TranscriptCandidateEncoder(header: Self.header(), limits: Self.limits())
@@ -210,8 +233,12 @@ import Testing
         for (start, duration, end) in cases {
             var encoder = try TranscriptCandidateEncoder(header: Self.header(), limits: Self.limits())
             _ = try encoder.begin()
-            #expect(throws: CodecError.invalidTime) { try encoder.beginTrack(Self.track(start: start, duration: duration, end: end)) }
-            try Self.rejects(Self.prelude + Self.rawHeader() + Self.rawTrack(start: start, duration: duration, end: end), .invalidTime)
+            #expect(throws: CodecError.invalidTime) {
+                try encoder.beginTrack(Self.track(start: start, duration: duration, end: end))
+            }
+            try Self.rejects(
+                Self.prelude + Self.rawHeader() + Self.rawTrack(start: start, duration: duration, end: end),
+                .invalidTime)
         }
         var encoder = try TranscriptCandidateEncoder(header: Self.header(), limits: Self.limits())
         let begin = try encoder.begin()
@@ -222,7 +249,9 @@ import Testing
             #expect(actual.start.bitPattern == track.start.bitPattern)
             #expect(actual.duration.bitPattern == track.duration.bitPattern)
             #expect(actual.playbackEnd.bitPattern == track.playbackEnd.bitPattern)
-        } else { Issue.record("missing placement") }
+        } else {
+            Issue.record("missing placement")
+        }
     }
 
     @Test func exactGrammarCountsAndHeaderPayloadConsumption() throws {
@@ -298,7 +327,9 @@ import Testing
             for invalid in [0, -1] {
                 var values = [3, 64, 8, 128]; values[field] = invalid
                 #expect(throws: CodecError.invalidLimits) {
-                    try TranscriptCandidateLimits(maxTracks: values[0], maxSegmentTextBytes: values[1], maxSegmentsPerTrack: values[2], maxTrackTextBytes: values[3])
+                    try TranscriptCandidateLimits(
+                        maxTracks: values[0], maxSegmentTextBytes: values[1], maxSegmentsPerTrack: values[2],
+                        maxTrackTextBytes: values[3])
                 }
             }
         }
@@ -308,20 +339,31 @@ import Testing
         #expect(throws: CodecError.invalidLimits) { try Self.limits(tracks: Int(UInt32.max) + 1) }
         let accepted = try Self.limits(text: Int(UInt32.max) - 21)
         #expect(accepted.maxChunkBytes == Int(UInt32.max))
-        let badHeaders = [Self.header(item: ""), Self.header(item: String(repeating: "x", count: 513)), Self.header(episode: ""), Self.header(episode: String(repeating: "x", count: 513))]
+        let badHeaders =
+            [
+                Self.header(item: ""), Self.header(item: String(repeating: "x", count: 513)), Self.header(episode: ""),
+                Self.header(episode: String(repeating: "x", count: 513)),
+            ]
             + ["", "é", "a b", "a\n", "\u{7f}", String(repeating: "a", count: 65)].map { Self.header(locale: $0) }
         for header in badHeaders {
-            #expect(throws: CodecError.invalidField) { try TranscriptCandidateEncoder(header: header, limits: Self.limits()) }
-            let raw = Self.rawHeader(item: Data(header.itemID.utf8), episode: header.episodeID.map { Data($0.utf8) }, locale: Data(header.localeIdentifier.utf8))
+            #expect(throws: CodecError.invalidField) {
+                try TranscriptCandidateEncoder(header: header, limits: Self.limits())
+            }
+            let raw = Self.rawHeader(
+                item: Data(header.itemID.utf8), episode: header.episodeID.map { Data($0.utf8) },
+                locale: Data(header.localeIdentifier.utf8))
             try Self.rejects(Self.prelude + raw, .invalidField)
         }
         for tracks in [0, 4] {
-            #expect(throws: CodecError.limitExceeded) { try TranscriptCandidateEncoder(header: Self.header(tracks: tracks), limits: Self.limits()) }
+            #expect(throws: CodecError.limitExceeded) {
+                try TranscriptCandidateEncoder(header: Self.header(tracks: tracks), limits: Self.limits())
+            }
         }
         try Self.rejects(Self.prelude + Self.rawHeader(flag: 2), .invalidField)
         try Self.rejects(Self.prelude + Self.rawHeader(item: Data([0xff])), .invalidUTF8)
         for locale in ["en-US", "!~", String(repeating: "a", count: 64)] {
-            let header = Self.header(item: String(repeating: "é", count: 256), episode: String(repeating: "x", count: 512), locale: locale)
+            let header = Self.header(
+                item: String(repeating: "é", count: 256), episode: String(repeating: "x", count: 512), locale: locale)
             var encoder = try TranscriptCandidateEncoder(header: header, limits: Self.limits())
             let data = try encoder.begin()
             #expect(data.count <= (try Self.limits()).maxChunkBytes)
@@ -352,7 +394,9 @@ import Testing
         var decoder = TranscriptCandidateDecoder(limits: try Self.limits())
         try decoder.consume(Data()) { _ in Issue.record("empty input emitted") }
         #expect(decoder.pendingByteCount == 0)
-        #expect(throws: Failure.self) { try decoder.consume(Self.prelude + Self.rawHeader()) { _ in throw Failure.emit } }
+        #expect(throws: Failure.self) {
+            try decoder.consume(Self.prelude + Self.rawHeader()) { _ in throw Failure.emit }
+        }
         #expect(throws: CodecError.failed) { try decoder.consume(Data()) { _ in } }
         #expect(throws: CodecError.failed) { try decoder.finish() }
         let (fixture, records, _) = try Self.fixture()
@@ -370,7 +414,11 @@ import Testing
         }
         let limits = try Self.limits(text: 2048)
         var encoder = try TranscriptCandidateEncoder(header: Self.header(), limits: limits)
-        let chunks = [try encoder.begin(), try encoder.beginTrack(Self.track()), try encoder.append(Self.run(String(repeating: "x", count: 2048))), try encoder.endTrack(), try encoder.end().0]
+        let chunks = [
+            try encoder.begin(), try encoder.beginTrack(Self.track()),
+            try encoder.append(Self.run(String(repeating: "x", count: 2048))), try encoder.endTrack(),
+            try encoder.end().0,
+        ]
         #expect(chunks.allSatisfy { !$0.isEmpty && $0.count <= limits.maxChunkBytes })
         #expect(throws: CodecError.trailingBytes) { try encoder.end() }
         #expect(throws: CodecError.failed) { try encoder.begin() }
