@@ -666,6 +666,8 @@ public final class PlaybackCoordinator {
             return
         }
         let files = Self.localFiles(of: session, playing: stream.audioSet)
+        // isRevoked performs bounded filesystem I/O/latching: no gate/account/provider lock is
+        // held here (validate releases its own mutex before returning). MainActor cost is unqualified.
         if session.playMethod == .local, let localAudioGate, let admission,
             !localAudioGate.validate(admission, files: files) || stream.audioSet?.isRevoked == true
         {
@@ -768,6 +770,7 @@ public final class PlaybackCoordinator {
         isResolvingStart = false
         // No suspension between this check and the engine taking the source: a deletion either
         // closed the media before it, failing the start here, or stops the engine after it.
+        // Currency below also performs filesystem I/O, outside all locks, not an atomic path open.
         if playsLocalFiles, let localAudioGate, let admission,
             !localAudioGate.validate(admission, files: localFilePaths) || source.audioSet?.isRevoked == true
         {
@@ -1631,6 +1634,10 @@ public final class PlaybackCoordinator {
             // A released coordinator's generation (-1) never matches, so its recovery stops.
             generation: { [weak self] in self?.generation ?? -1 },
             target: { [weak self] in self?.currentTime ?? 0 },
+            currentUseError: { [weak self] in
+                guard let binding = self?.currentAudioSet else { return nil }
+                return binding.isRevoked ? .downloadFilesMissing(binding.key) : nil
+            },
             reseek: { [weak self] target in
                 guard let self else { return .superseded }
                 return await engine.seek(to: engine.timeline?.clamp(target) ?? target)

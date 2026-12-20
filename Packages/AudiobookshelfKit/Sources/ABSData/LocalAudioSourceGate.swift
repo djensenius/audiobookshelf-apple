@@ -233,6 +233,8 @@ public final class LocalAudioSetBinding: Sendable, Hashable {
     }
 
     /// Whether the issuer revoked the set; checked at each use, never refreshed by key.
+    /// May perform bounded synchronous filesystem I/O (up to 128 track checks plus ancestry)
+    /// and irreversibly latch storage loss. MUST be called outside ALL locks.
     public var isRevoked: Bool { revoked() }
 
     /// Whether `owner` is the object this binding retains (tests).
