@@ -297,7 +297,13 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     public func dismiss(for key: MediaKey) {
-        if slot?.binding.key == key || (isBusy && attemptKey == key) { cancel() }
+        // Attempt identity survives link's .starting phase, when capture(key:) cannot succeed.
+        if isBusy {
+            if attemptKey == key { cancel() }
+            return
+        }
+        // Closing a valid completed presentation keeps the one session-memory slot for reopening.
+        if slot?.binding.key == key, validSlot(key: key) == nil { cancel() }
     }
 
     func waitForAttempt() async { await join?.value }

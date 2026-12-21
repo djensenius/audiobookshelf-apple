@@ -400,6 +400,48 @@
             await next.abandonBeforeStart()
         }
 
+        @Test func dismissDuringStartingLinkScopesCancellationToAttemptKeyAndJoins() async throws {
+            let gate = GenerateGate()
+            let calls = Mutex(0)
+            let cancelled = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let harness = try await setup(
+                didCancel: {
+                    cancelled.continuation.yield(Thread.isMainThread)
+                    cancelled.continuation.finish()
+                }, speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
+            harness.control.linkHold = { [weak control = harness.control] in
+                guard let control else { return }
+                control.phase = .starting
+                await gate.wait()
+                control.phase = .loaded
+            }
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            #expect(harness.current.phase == .starting && harness.model.capture(key: harness.input.key) == nil)
+            let generation = harness.model.generation
+            let other = MediaKey(
+                serverConnectionID: harness.input.key.serverConnectionID, libraryItemId: "other")
+            harness.model.dismiss(for: other)
+            #expect(harness.model.generation == generation && harness.model.isBusy)
+            harness.model.dismiss(for: harness.input.key)
+            var acknowledgments = cancelled.stream.makeAsyncIterator()
+            let handlerWasMain = await acknowledgments.next()
+            #expect(handlerWasMain == false)
+            #expect(harness.model.generation != generation && harness.model.isBusy)
+            #expect(!harness.model.generate(for: harness.input.key))
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy && !harness.control.linkTaskWasCancelled)
+            #expect(harness.control.phase == .loaded && harness.control.loadedAudioSet != nil)
+            #expect(calls.withLock { $0 } == 0 && harness.control.calls.isEmpty)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            let urls = harness.control.linkAttemptedURLs
+            harness.control.loadedAudioSet = nil
+            try await harness.input.storage.retryCleanup()
+            #expect(!urls.isEmpty && urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        }
+
         @Test func sameMetadataDifferentGenuineBindingCannotReadOrSeekAndDismissReleasesSlotOwner() async throws {
             let harness = try await setup()
             #expect(harness.model.generate(for: harness.input.key))
@@ -424,13 +466,33 @@
             #expect(harness.control.loadedAudioSet === input.binding)
         }
 
-        @Test func dismissalDropsTextButDoesNotUnlinkThePlayersLazySource() async throws {
+        @Test(arguments: ["cancel", "sessionEnd"])
+        func completedDismissalKeepsReopenTextUntilExplicitRetirement(retirement: String) async throws {
             let harness = try await setup()
             #expect(harness.model.generate(for: harness.input.key))
             await harness.model.waitForAttempt()
             weak var binding = harness.control.loadedAudioSet
             let urls = try #require(binding).entries.map(\.url)
+            let generation = harness.model.generation
+            let ids = harness.model.paragraphIDs(for: harness.input.key)
+            #expect(ids.count == 1)
             harness.model.dismiss(for: harness.input.key)
+            let other = MediaKey(serverConnectionID: harness.input.key.serverConnectionID, libraryItemId: "other")
+            #expect(harness.model.transcript(for: other) == nil)
+            harness.model.dismiss(for: other)
+            #expect(harness.model.generation == generation && !harness.model.isBusy)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Genuine captured audio"]
+            )
+            #expect(harness.model.paragraphIDs(for: harness.input.key) == ids)
+            #expect(harness.model.currentParagraph(for: harness.input.key) == ids.first)
+            #expect(harness.control.calls.isEmpty && harness.control.currentTime == 7.5)
+            #expect(!harness.control.isPlaybackRequested && binding != nil)
+            if retirement == "cancel" {
+                harness.model.cancel()
+            } else {
+                await harness.model.sessionWillEnd(.signOut)
+            }
             #expect(harness.model.transcript(for: harness.input.key) == nil && binding != nil)
             try await harness.input.storage.retryCleanup()
             #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })

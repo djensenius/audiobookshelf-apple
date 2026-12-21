@@ -121,13 +121,15 @@ struct TranscriptView: View {
             Text(verbatim: L10n.string("MessageTranscriptSessionOnly"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Button {
-                model.generate(for: key)
-            } label: {
-                Text(verbatim: L10n.string("ButtonTranscriptGenerate"))
+            if model.transcript(for: key) == nil {
+                Button {
+                    model.generate(for: key)
+                } label: {
+                    Text(verbatim: L10n.string("ButtonTranscriptGenerate"))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.isAvailable || model.isBusy)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(!model.isAvailable || model.isBusy)
             if !model.isAvailable {
                 Text(verbatim: L10n.string("MessageTranscriptUnavailable"))
                     .font(.caption)
