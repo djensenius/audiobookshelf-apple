@@ -889,20 +889,47 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         return info
     }
 
+    enum ACLObservation {
+        case missing(error: Int32)
+        case firstEntry(result: Int32, error: Int32)
+    }
+
+    /// Observation policy only, not a filesystem substitute or capability constructor.
+    static func requireEmptyACL(_ observation: ACLObservation) throws {
+        switch observation {
+        case .missing(let error):
+            if error == ENOENT { return }
+            // Intentionally changes macOS unsupported-volume errors from unsafe to unsupported.
+            // UNIX03 Darwin has distinct ENOTSUP (45) and EOPNOTSUPP (102).
+            if error == ENOTSUP || error == EOPNOTSUPP || error == ENOSYS {
+                throw AudioSnapshotError.unsupportedPlatform
+            }
+        case .firstEntry(let result, let error):
+            if result == -1 && error == EINVAL { return }
+        }
+        throw AudioSnapshotError.unsafeSource
+    }
+
     private static func checkACL(_ fd: Int32) throws {
-        #if os(macOS)
-            guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
-                // Darwin represents an absent extended ACL as NULL/ENOENT on supported filesystems.
-                guard errno == ENOENT else { throw AudioSnapshotError.unsafeSource }
-                return
-            }
-            defer { acl_free(UnsafeMutableRawPointer(acl)) }
-            var entry: acl_entry_t?
-            guard acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == -1, errno == EINVAL else {
-                throw AudioSnapshotError.unsafeSource
-            }
+        #if os(macOS) || os(iOS)
+            try requireEmptyACL(observeACL(fd))
         #else
             throw AudioSnapshotError.unsupportedPlatform
         #endif
     }
+
+    #if os(macOS) || os(iOS)
+        private static func observeACL(_ fd: Int32) -> ACLObservation {
+            errno = 0
+            let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED)
+            let queryError = errno
+            guard let acl else { return .missing(error: queryError) }
+            defer { acl_free(UnsafeMutableRawPointer(acl)) }
+            var entry: acl_entry_t?
+            errno = 0
+            let result = acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry)
+            let entryError = errno
+            return .firstEntry(result: result, error: entryError)
+        }
+    #endif
 }
