@@ -40,6 +40,7 @@ struct AudiobookshelfApp: App {
             )
             .environment(\.downloads, downloads)
             .environment(settings)
+            .environment(environment.transcription)
             .environment(\.windowRoute, $windowRoute)
             .environment(\.downloadedEbookFile, downloadedEbookFile)
             .environment(\.ebookCredentials, ebookCredentials)
@@ -77,6 +78,7 @@ struct AudiobookshelfApp: App {
         // activation. Without a store there's no stack; the registry's engine, if any, is still
         // deactivated as before.
         .onChange(of: scenePhase, initial: true) { _, phase in
+            environment.transcription.handle(scenePhase: SessionScenePhase(phase))
             if let downloads = environment.downloads {
                 downloads.lifecycle.handle(scenePhase: SessionScenePhase(phase))
             } else if phase == .background {

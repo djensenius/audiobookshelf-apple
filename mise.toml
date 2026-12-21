@@ -110,7 +110,14 @@ run = "xcodebuild build -project Audiobookshelf.xcodeproj -scheme Audiobookshelf
 description = "Run AudiobookshelfKit package tests"
 depends = ["test:kit:retention-crash"]
 env = { DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode.app/Contents/Developer') }}" }
-run = "swift test --package-path Packages/AudiobookshelfKit --scratch-path .build/swiftpm"
+run = """
+status=0
+swift test --package-path Packages/AudiobookshelfKit --scratch-path .build/swiftpm -j 2 --disable-automatic-resolution --skip AudioSnapshotStorageTests || status=$?
+storage_status=0
+swift test --package-path Packages/AudiobookshelfKit --scratch-path .build/swiftpm -j 2 --disable-automatic-resolution --filter AudioSnapshotStorageTests || storage_status=$?
+if [ "$status" -ne 0 ]; then exit "$status"; fi
+exit "$storage_status"
+"""
 
 [tasks."test:kit:retention-crash"]
 description = "Test generated retention journal and catalog process crashes and reopen (no simulator)"
