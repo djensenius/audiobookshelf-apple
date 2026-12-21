@@ -62,7 +62,7 @@ package actor AudioSnapshotStorage {
     private var capturing = false
 
     /// Exact source origin only; ownership precedes all disposable-cache work.
-    /// No installation/admission is enabled; iOS protected creation remains unsupported.
+    /// Native iOS attempts retain runtime origin/ACL/protection refusal; not hardware attestation.
     package init(locations: DownloadLocations) throws {
         namespace = try AudioSnapshotNamespace(locations: locations)
         capacity = VolumeStorageCapacity(locations: locations)
@@ -321,15 +321,20 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     init(
         locations: DownloadLocations, fixture: AudioSnapshotFixtureRoots? = nil, hooks: Hooks = .init()
     ) throws {
-        #if !os(macOS)
-            // Refuse BEFORE resolving even a generated Data URL or touching any fixture path.
+        #if !os(macOS) && !os(iOS)
             throw AudioSnapshotError.unsupportedPlatform
         #else
+            #if os(iOS)
+                // Refuse BEFORE resolving even a generated Data URL or touching any fixture path.
+                guard fixture == nil, AudioSourceRoot.isNativeIOSAttemptSupported else {
+                    throw AudioSnapshotError.unsupportedPlatform
+                }
+            #endif
             self.hooks = hooks
             self.locations = locations
             let roots = try AudioSnapshotRoots(locations: locations, fixture: fixture)
-            // Preserve absolute source-open error operations before descriptor-relative binding.
-            let source = try Self.openDirectory(locations.downloadsRoot)
+            // iOS opens relative to qualified Support, never through a raw /var alias.
+            let source = try roots.openSourceDirectory(locations.downloadsRoot)
             var transferred = false
             defer { if !transferred { close(source) } }
             try roots.validateSource(locations, sourceFD: source)
@@ -736,7 +741,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     func verifySourceRoot(_ url: URL) throws {
-        let fd = try Self.openDirectory(url)
+        let fd = try roots.openSourceDirectory(url)
         defer { close(fd) }
         var actual = stat()
         var expected = stat()

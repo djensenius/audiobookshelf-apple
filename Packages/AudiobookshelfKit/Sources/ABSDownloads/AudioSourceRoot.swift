@@ -73,6 +73,44 @@ public final class AudioSourceRoot: Sendable {
         #endif
     }
 
+    /// Attempt eligibility only: no filesystem, protection or installed-Speech attestation.
+    /// Physical behavior remains unverified until experimental TestFlight evaluation.
+    package static var isNativeIOSAttemptSupported: Bool {
+        do {
+            try requireNativeIOSApplication()
+            return true
+        } catch { return false }
+    }
+
+    private static func requireNativeIOSApplication() throws {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+            #if targetEnvironment(simulator)
+                let isSimulator = true
+            #else
+                let isSimulator = false
+            #endif
+            // Keep the native qualification body typechecked in simulator compilations too.
+            let process = ProcessInfo.processInfo
+            guard !isSimulator, !process.isiOSAppOnVision, !process.isiOSAppOnMac,
+                !process.isMacCatalystApp
+            else { throw AudioSnapshotError.unsupportedPlatform }
+            let bundle = Bundle.main
+            try requireIOSApplicationBundle(
+                url: bundle.bundleURL, identifier: bundle.bundleIdentifier, info: bundle.infoDictionary ?? [:])
+        #else
+            throw AudioSnapshotError.unsupportedPlatform
+        #endif
+    }
+
+    /// Observation policy only. Supplied metadata cannot mint an origin or enable an attempt.
+    static func requireIOSApplicationBundle(url: URL, identifier: String?, info: [String: Any]) throws {
+        guard url.isFileURL, url.pathExtension == "app", let identifier, !identifier.isEmpty,
+            info["NSExtension"] == nil,
+            info["CFBundlePackageType"] as? String == "APPL",
+            info["CFBundleSupportedPlatforms"] as? [String] == ["iPhoneOS"]
+        else { throw AudioSnapshotError.unsupportedPlatform }
+    }
+
     #if os(iOS) && !targetEnvironment(macCatalyst)
         private static func freshIOSPaths() throws -> AudioSourceRootPaths {
             try .ios(
@@ -81,22 +119,7 @@ public final class AudioSourceRoot: Sendable {
         }
 
         private static func qualifyIOSOrigin() throws -> AudioSourceRoot {
-            #if targetEnvironment(simulator)
-                let isSimulator = true
-            #else
-                let isSimulator = false
-            #endif
-            let process = ProcessInfo.processInfo
-            guard !isSimulator, !process.isiOSAppOnVision, !process.isiOSAppOnMac,
-                !process.isMacCatalystApp
-            else { throw AudioSnapshotError.unsupportedPlatform }
-            let bundle = Bundle.main
-            guard bundle.bundleURL.pathExtension == "app",
-                let bundleID = bundle.bundleIdentifier, !bundleID.isEmpty,
-                bundle.object(forInfoDictionaryKey: "NSExtension") == nil,
-                bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL",
-                bundle.object(forInfoDictionaryKey: "CFBundleSupportedPlatforms") as? [String] == ["iPhoneOS"]
-            else { throw AudioSnapshotError.unsupportedPlatform }
+            try requireNativeIOSApplication()
             // Cooperative platform assumption: an installed signed native app's OS sandbox and
             // private-directory APIs. Bundle/path/UID checks are NOT independent attestation.
             let paths = try freshIOSPaths()
@@ -148,10 +171,14 @@ public final class AudioSourceRoot: Sendable {
     /// Reopen with kernel-enforced no-symlink traversal; compare the name to the pinned descriptor.
     /// All filesystem work stays outside namespace/provider leaf mutexes.
     func validate(locations: DownloadLocations) throws {
+        try validateDownloadsURL(locations.downloadsRoot)
+    }
+
+    fileprivate func validateDownloadsURL(_ downloadsURL: URL) throws {
         if let origin { try origin.validateIdentity() }
         try validateIdentity()
         if let paths {
-            guard paths.acceptsDownloads(locations.downloadsRoot) else { throw AudioSnapshotError.unsafeNamespace }
+            guard paths.acceptsDownloads(downloadsURL) else { throw AudioSnapshotError.unsafeNamespace }
             let downloads = try privateRelativeDownloads(supportFD: fd)
             defer { close(downloads) }
             try validateIdentity()
@@ -159,9 +186,9 @@ public final class AudioSourceRoot: Sendable {
             close(reopened)
             return
         }
-        guard Self.equalPath(locations.downloadsRoot, url.appending(path: "Downloads", directoryHint: .isDirectory))
+        guard Self.equalPath(downloadsURL, url.appending(path: "Downloads", directoryHint: .isDirectory))
         else { throw AudioSnapshotError.unsafeNamespace }
-        let downloads = try AudioSnapshotNamespace.openDirectory(locations.downloadsRoot)
+        let downloads = try AudioSnapshotNamespace.openDirectory(downloadsURL)
         defer { close(downloads) }
         let source = try AudioSnapshotNamespace.checkDirectory(downloads)
         let root = try AudioSnapshotNamespace.checkDirectory(fd, privateAccess: origin != nil)
@@ -638,6 +665,10 @@ struct AudioSnapshotRoots: Sendable {
     private let selection: Selection
 
     init(locations: DownloadLocations, fixture: AudioSnapshotFixtureRoots?) throws {
+        #if os(iOS)
+            // Mirrors and paired test capabilities must never reach native-iOS filesystem work.
+            guard fixture == nil else { throw AudioSnapshotError.unsupportedPlatform }
+        #endif
         switch fixture {
         case nil: selection = .production(try AudioSourceRoot.qualify(locations: locations))
         case .some(.structuralFixture(let data)):
@@ -704,11 +735,32 @@ struct AudioSnapshotRoots: Sendable {
         return try body(scope)
     }
 
+    /// Independently owned FD. Only a qualified OS-root association may accept the /var alias.
+    func openSourceDirectory(_ downloadsURL: URL) throws -> Int32 {
+        #if os(iOS)
+            guard case .production(let root) = selection else { throw AudioSnapshotError.unsupportedPlatform }
+            try root.validateDownloadsURL(downloadsURL)
+            return try withValidatedScope { scope in
+                try scope.withSupportDescriptor { support in
+                    try privateRelativeDownloads(supportFD: support)
+                }
+            }
+        #else
+            // Preserve macOS traversal and its original absolute-open error operations.
+            return try AudioSnapshotNamespace.openDirectory(downloadsURL)
+        #endif
+    }
+
     func validateSource(_ locations: DownloadLocations, sourceFD: Int32) throws {
-        let expected = supportURL.appending(path: "Downloads")
-        guard locations.downloadsRoot.isFileURL,
-            locations.downloadsRoot.path.utf8.elementsEqual(expected.path.utf8)
-        else { throw AudioSnapshotError.unsafeNamespace }
+        #if os(iOS)
+            guard case .production(let root) = selection else { throw AudioSnapshotError.unsupportedPlatform }
+            try root.validateDownloadsURL(locations.downloadsRoot)
+        #else
+            let expected = supportURL.appending(path: "Downloads")
+            guard locations.downloadsRoot.isFileURL,
+                locations.downloadsRoot.path.utf8.elementsEqual(expected.path.utf8)
+            else { throw AudioSnapshotError.unsafeNamespace }
+        #endif
         try withValidatedScope { scope in
             try scope.validateSource(sourceFD: sourceFD)
         }

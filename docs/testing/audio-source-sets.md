@@ -1,5 +1,17 @@
 # Local audio snapshot producer — layer A (#896)
 
+## Current proposed source — #948 experimental native-iOS attempts
+
+Explicit Generate may attempt native iOS only after actual process/bundle eligibility; simulator,
+Catalyst, iOS-on-Mac/Vision, extensions and iOS fixtures refuse. Private OS-root association,
+descriptor ancestry/identity, local-volume/ACL and Class-C protected full-copy checks still decide
+issuance and may refuse typed; eligibility/isAvailable is not attestation. Ownership precedes Caches.
+Physical origin/protection/Speech behavior is **UNVERIFIED until TestFlight feedback**; real-device
+evaluation is entirely TestFlight, not a direct-device prerequisite. macOS remains clone-only.
+The foundation sections/results below are historical; their old refusals/failures are not rewritten as passes.
+
+## Historical foundation scope
+
 This is the **non-enabling storage prerequisite** in the approved #895 split.
 #897 must bind the real local session/player and deletion/start exclusion; #898
 must supply original account/reader admission, mapping and installation receipts.
@@ -8,7 +20,7 @@ player and deletion fence). Ordinary playback, downloads,
 reader behavior and completed transcripts are unchanged. This is not full #895,
 #826/#831, Speech, alignment, or a user-visible synchronized-playback feature.
 
-## Current #926 proposal: v2 placement, still non-enabling
+## Historical #926 proposal: v2 placement, still non-enabling
 
 The current source moves disposable inputs to **`Library/Caches/AudioSourceSets-v2/<UUID>/<0...127>`**.
 `Application Support/AudioSourceSetOwnership-v2/.owner` is empty durable metadata only:
@@ -55,8 +67,8 @@ The snapshot-only backup setter/readback is retired WITH Caches placement and th
 Caches/private-mode/common-device assertion; stronger source0400/clone0400 remains. Standard
 Caches policy does not promise every-copy backup exclusion, confidentiality or physical erasure.
 Ordinary `DownloadLocations` backup/protection setters, downloads, completed transcripts and
-capacity/headroom policy are unchanged. macOS remains clone-only; iOS refuses before path
-access, with protected-copy policy still OWNER-PENDING. No Speech consumer-drain registry exists.
+capacity/headroom policy are unchanged. macOS remains clone-only; historical #926 refused iOS
+before path access. Current #948 eligibility is described above. No Speech consumer-drain registry exists.
 
 **Evidence boundary:** #927 is based on the independently accepted integrated #926 source
 `a8ad6a2635e6d30b8fa459152088d645050e8d24` (qualified on main `2b220daf`). Its new hosted
@@ -172,7 +184,7 @@ These identity checks assume cooperating owners, not adversarial atomic path-swa
 Capture rechecks qualified ancestry, Downloads identity, namespace attributes and the
 named durable ownership inode, independently of the disposable cache tree. No chmod, ACL removal, directory relocation or
 repair of existing user directories is performed. An unknown/unsupported configuration fails
-closed for snapshots, not for ordinary downloads/playback. iOS remains unsupported.
+closed for snapshots, not for ordinary downloads/playback. At this #905 stage, iOS was unsupported.
 
 `AppDownloads.qualifyAudioSourceRoot()` is an explicit read-only **source capability** probe
 over that actual stack's locations; it neither replaces its manager/shared store nor starts/stops
@@ -289,7 +301,7 @@ All slices remain non-enabling, including after relocation. Cache currency is a 
 operation/use-boundary check under cooperative-owner/APFS clone assumptions, not an atomic
 integrity guarantee against hostile swaps or inode reuse. A lazy URL open after the final check
 can read replacement bytes; open handles can drain after deletion. No immediate stop, erasure
-or reclamation guarantee follows. iOS snapshot protection remains unsupported.
+or reclamation guarantee follows. At this foundation stage, iOS snapshot protection was unsupported.
 
 Source-named test coverage and remaining execution:
 
@@ -462,8 +474,8 @@ slot, then promote the candidate. A retained revoked old owner deliberately retu
 - macOS only: qualified Caches placement/private ancestry is established BEFORE audio
   creation and checked against the owned set directory around cloning. Every
   clone is opened and checked before publication. No post-clone repair is called
-  protected creation. **iOS is explicitly unsupported/fail-closed**, pending
-  validated creation-time protection. Mac/generated tests cannot validate signed
+  protected creation. **This foundation explicitly refused iOS**, pending creation-time protection;
+  #948 now proposes qualified experimental attempts. Mac/generated tests cannot validate signed
   device data protection, FileVault, locked playback, kill/power-loss behavior,
   physical erasure, or backup-system behavior. Foundation locality uses a path, NOT an
   FD-atomic API. Pinned identity brackets its query; cooperating owners must not rename/
@@ -862,11 +874,11 @@ A-only review remain required; B/C cannot infer production enablement from these
 local checks. Exact commands, failures and log locations are in the continuation
 report/PR evidence.
 
-## Layer B (#897): real player binding and deletion/start exclusion
+## Historical layer B (#897): real player binding and deletion/start exclusion
 
 **Still not enabled.** No production code captures or admits a set (#898 supplies the origin-bound
 admission), so the manager-owned provider answers "none admitted" and ordinary downloaded files
-play unchanged, on every platform. iOS keeps refusing the snapshot namespace.
+play unchanged, on every platform. That Layer B foundation refused iOS snapshots.
 
 - **One owner.** `DownloadManager` owns the one `AudioSourceSets` (its locations, shared
   `LocalItemStore`, one lazily installed namespace; no second origin per root).
