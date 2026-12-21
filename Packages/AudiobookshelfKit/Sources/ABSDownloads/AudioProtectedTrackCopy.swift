@@ -15,7 +15,7 @@ protocol AudioProtectedTrackFileSystem {
 }
 
 #if os(iOS) && !targetEnvironment(macCatalyst)
-    struct FoundationAudioProtectedTrackFileSystem: AudioProtectedTrackFileSystem {
+    struct FoundationAudioProtectedTrackFileSystem: AudioProtectedTrackFileSystem, Sendable {
         func createEmpty(at url: URL) throws {
             try Data().write(
                 to: url,
@@ -31,15 +31,13 @@ protocol AudioProtectedTrackFileSystem {
     }
 #endif
 
-/// Unwired mechanism, NOT iOS origin/ACL qualification. The caller must exclusively own a
-/// stable parent/path throughout creation, copying and finish, and retain recorded creation
-/// facts for cleanup. A growing creation identity is NOT a sealed snapshot identity.
-/// Before any live caller: size-agnostic creating-slot ownership plus resealing, real iOS
-/// origin/ACL qualification, a shared publish/store/delete lease across managers, counted
-/// consumer drain ACKs, cheap revocation probes, capacity reservation and device qualification
-/// remain hard integration gates. The existing macOS clone path is unchanged; no fallback.
-/// Never call inside LocalItemStore.captureLocalAudio's perform closure, a holdingItem body,
-/// on the store executor or on MainActor. No cancellation can interrupt a blocked syscall.
+/// Protected leaf mechanism, NOT iOS origin/ACL qualification. The caller exclusively owns a
+/// stable parent/path throughout creation/copy/finish and records creation facts for cleanup.
+/// A growing creation identity is NOT a sealed snapshot identity. The installed storage's
+/// explicit protected-copy path supplies the creator lifetime and reseals each finished leaf;
+/// production iOS namespace construction still refuses unsupported origin/ACL qualification.
+/// Never call inside a LocalItemStore perform closure, holdingItem body or on MainActor.
+/// No cancellation can interrupt a blocked syscall.
 enum AudioProtectedTrackCopy {
     static func create(
         parentFD: Int32, parentURL: URL, device: dev_t, leaf: Int,

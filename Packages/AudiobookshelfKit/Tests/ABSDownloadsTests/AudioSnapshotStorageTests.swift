@@ -1,4 +1,5 @@
 import ABSCore
+import ABSPlayback
 import Darwin
 import Foundation
 import Synchronization
@@ -62,11 +63,12 @@ import Testing
 
         private func storage(
             _ fixture: ManagerFixture, bytes: Int64 = Int64.max,
-            hooks: AudioSnapshotNamespace.Hooks = .init()
+            hooks: AudioSnapshotNamespace.Hooks = .init(),
+            creationMode: AudioSnapshotCreationMode = .clone
         ) throws -> AudioSnapshotStorage {
             try AudioSnapshotStorage(
                 locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots,
-                capacity: Capacity(bytes: bytes), hooks: hooks)
+                capacity: Capacity(bytes: bytes), hooks: hooks, creationMode: creationMode)
         }
 
         private func capture(
@@ -101,6 +103,279 @@ import Testing
             return try await manager.issueTranscriptionInput(
                 key: fixture.key(LibraryItemFixtures.book()),
                 serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+        }
+
+        /// Generated host files exercise sequencing, never physical iOS protection enforcement.
+        private struct CopyFileSystem: AudioProtectedTrackFileSystem, Sendable {
+            var created: @Sendable (URL) throws -> Void = { _ in }
+            var observed: @Sendable (URL) throws -> Void = { _ in }
+            func createEmpty(at url: URL) throws {
+                let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw AudioSnapshotError.system("generated empty leaf", errno) }
+                close(fd)
+                try created(url)
+            }
+            func protectionClass(at url: URL) throws -> FileProtectionType? {
+                try observed(url)
+                return .completeUntilFirstUserAuthentication
+            }
+        }
+
+        private func prepareCopy(_ fixture: ManagerFixture) async throws -> LocalLibraryItemDTO {
+            let item = try await prepare(fixture)
+            for (index, file) in item.files.filter({ $0.kind == .audio }).enumerated() {
+                try Data(repeating: UInt8(index + 1), count: AudioBoundedTrackCopy.bufferSize * 2 + 19)
+                    .write(to: fixture.locations.fileURL(forRelativePath: file.relativePath))
+            }
+            return item
+        }
+
+        /// Real ordinary local session resolution, without opening a decoder or using Speech.
+        private func ordinaryURLs(_ fixture: ManagerFixture, manager: DownloadManager) async throws -> [URL] {
+            let service = LocalPlaybackSessionService(
+                serverConnectionID: fixture.connectionID, items: fixture.localItems,
+                progress: LocalProgressStore(modelContainer: fixture.container),
+                fileURL: { try fixture.locations.fileURL(forRelativePath: $0) },
+                audioSets: manager.audioSetProvider)
+            let session = try await service.startSession(
+                itemID: LibraryItemFixtures.book().id, episodeID: nil, forceTranscode: false)
+            let resolved = try await service.resolveStream(for: session)
+            #expect(resolved.audioSet == nil)
+            try await service.closeSession(id: session.id, report: nil)
+            return resolved.urls
+        }
+
+        @Test(arguments: ["pending", "dto", "admission"])
+        func protectedCopySuspensionLeavesStoreFreeAndFinalTurnRejectsOriginalChange(_ change: String) async throws {
+            let fixture = try await makeFixture()
+            let item = try await prepareCopy(fixture)
+            let manager = fixture.makeManager()
+            let entered = SpeechBarrier()
+            let resume = SpeechBarrier()
+            let finished = Mutex<Set<String>>([])
+            let fs = CopyFileSystem(observed: { url in
+                if (try Data(contentsOf: url)).count > 0 { _ = finished.withLock { $0.insert(url.lastPathComponent) } }
+            })
+            let storage = try storage(
+                fixture,
+                hooks: .init(beforeProtectedCopy: {
+                    await entered.release()
+                    await resume.wait()
+                }), creationMode: .protectedCopy(fs))
+            let task = Task { try await issueSpeech(fixture, storage: storage, manager: manager) }
+            await entered.wait()
+            let ordinary = try await ordinaryURLs(fixture, manager: manager)
+            #expect(ordinary.count == 3)
+            #expect(try await fixture.localItems.item(id: item.id) == item)
+            switch change {
+            case "pending":
+                let file = try #require(item.files.first { $0.kind == .audio })
+                let part = DownloadPartDTO(
+                    kind: .audio, serverPath: "/generated", filename: file.filename, mimeType: file.mimeType,
+                    expectedBytes: file.size, destinationRelativePath: file.relativePath)
+                let record = DownloadRecordDTO(
+                    key: fixture.key(LibraryItemFixtures.book()), mediaType: .book, title: item.title,
+                    relativeDirectory: item.relativeDirectory, media: item.media, parts: [part])
+                _ = try await fixture.store.upsertRecord(record)
+            case "dto":
+                #expect(
+                    try await fixture.localItems.updateCover(
+                        itemID: item.id, relativePath: nil, updatedAt: nil))
+            default:
+                let closure = manager.sourceGate.beginClosing(fixture.key(LibraryItemFixtures.book()))
+                closure.finish()  // New admissions would pass; the frozen original must not.
+            }
+            await resume.release()
+            switch change {
+            case "pending":
+                await #expect(throws: LocalItemStore.StoreError.audioReplacementPending) { try await task.value }
+            case "dto":
+                await #expect(throws: AudioSnapshotError.invalidMetadata) { try await task.value }
+            default:
+                await #expect(throws: AudioSnapshotError.busy) { try await task.value }
+            }
+            if change != "admission" { #expect(finished.withLock { $0 } == ["0", "1", "2"]) }
+            #expect(try snapshotDirectories(fixture).isEmpty)
+            for url in ordinary { #expect((try Data(contentsOf: url)).count > AudioBoundedTrackCopy.bufferSize) }
+        }
+
+        @Test func protectedCopyOpensAllFDsBeforeFirstLeafAndRejectsPublishedReplacement() async throws {
+            let fixture = try await makeFixture()
+            let item = try await prepareCopy(fixture)
+            let manager = fixture.makeManager()
+            let last = try #require(item.files.filter { $0.kind == .audio }.last)
+            let destination = try fixture.locations.fileURL(forRelativePath: last.relativePath)
+            let original = try Data(contentsOf: destination)
+            let replacement = Data(repeating: 9, count: original.count)
+            let copiedLast = Mutex<Data?>(nil)
+            let fs = CopyFileSystem(
+                created: { url in
+                    if url.lastPathComponent == "0" {
+                        let incoming = fixture.locations.incomingRoot
+                        try FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
+                        let staged = incoming.appending(path: "\(UUID().uuidString).\(UUID().uuidString)")
+                        try replacement.write(to: staged)
+                        try DownloadLocations.publishFresh(staged: staged, to: destination)
+                    }
+                },
+                observed: { url in
+                    if url.lastPathComponent == "2", (try Data(contentsOf: url)).count > 0 {
+                        let bytes = try Data(contentsOf: url)
+                        copiedLast.withLock { $0 = bytes }
+                    }
+                })
+            let storage = try storage(fixture, creationMode: .protectedCopy(fs))
+            await #expect(throws: AudioSnapshotError.unsafeSource) {
+                try await issueSpeech(fixture, storage: storage, manager: manager)
+            }
+            // Third source was replaced before first leaf bytes, yet its pinned OLD FD was copied.
+            #expect(copiedLast.withLock { $0 } == original)
+            #expect(try Data(contentsOf: destination) == replacement)
+            #expect(try snapshotDirectories(fixture).isEmpty)
+            #expect(try await fixture.localItems.item(id: item.id) == item)
+            #expect(try await ordinaryURLs(fixture, manager: manager).count == 3)
+        }
+
+        @Test func protectedCopyResealsEveryTrackAndSpeechHoldStillRequiresJoinedNonceACK() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepareCopy(fixture)
+            let manager = fixture.makeManager()
+            let storage = try storage(fixture, creationMode: .protectedCopy(CopyFileSystem()))
+            let owner = try await issueSpeech(fixture, storage: storage, manager: manager)
+            let urls = owner.binding.entries.map(\.url)
+            #expect(owner.binding.entries.map(\.sourceIndex) == [0, 1, 2])
+            for (index, url) in urls.enumerated() {
+                #expect(
+                    try Data(contentsOf: url)
+                        == Data(
+                            repeating: UInt8(index + 1), count: AudioBoundedTrackCopy.bufferSize * 2 + 19))
+            }
+            try owner.verifyRetainedInput()  // No size-0 seal or terminal currency latch survived.
+            let entered = SpeechBarrier()
+            let join = SpeechBarrier()
+            let running = Task {
+                try await owner.withSpeechUsage { _, signal in
+                    await entered.release()
+                    await join.wait()
+                    signal.finish()
+                }
+            }
+            await entered.wait()
+            let closure = manager.sourceGate.beginClosing(owner.binding.key)
+            defer { closure.finish() }
+            let revoked = try #require(manager.audioSets.closeAdmissions(for: closure))
+            revoked.authorizeUnlink(after: await manager.sourceGate.stopPlayback(for: closure))
+            await owner.abandonBeforeStart()  // Issued ACK cannot release a running hold.
+            try await storage.retryCleanup()
+            for url in urls { #expect(FileManager.default.fileExists(atPath: url.path)) }
+            await join.release()
+            try await running.value
+            for url in urls { #expect(!FileManager.default.fileExists(atPath: url.path)) }
+            #expect(try await ordinaryURLs(fixture, manager: manager).count == 3)
+        }
+
+        @Test(.serialized, arguments: ["cancel", "eof", "enospc", "replacement", "revoke"])
+        func protectedCopyPartialFailureKeepsPlaybackAndCleansOnlyAfterWriterReturns(_ failure: String) async throws {
+            let fixture = try await makeFixture()
+            let item = try await prepareCopy(fixture)
+            let manager = fixture.makeManager()
+            let (entered, signal) = AsyncStream<Void>.makeStream()
+            let release = DispatchSemaphore(value: 0)
+            let armed = Mutex(true)
+            let written = Mutex(0)
+            let storage = try storage(
+                fixture,
+                creationMode: .protectedCopy(
+                    CopyFileSystem(),
+                    io: {
+                        var quota = false
+                        return AudioTrackCopyIO(
+                            read: { fd, buffer, count, offset in
+                                if offset >= AudioBoundedTrackCopy.bufferSize,
+                                    armed.withLock({ value in
+                                        let first = value; value = false; return first
+                                    })
+                                {
+                                    signal.yield(())
+                                    guard release.wait(timeout: .now() + 10) == .success else {
+                                        errno = ETIMEDOUT; return -1
+                                    }
+                                    if failure == "eof" || failure == "replacement" { return 0 }
+                                    quota = failure == "enospc"
+                                }
+                                return pread(fd, buffer, count, offset)
+                            },
+                            write: { fd, buffer, count, offset in
+                                if quota { errno = ENOSPC; return -1 }
+                                let progress = pwrite(fd, buffer, count, offset)
+                                if progress > 0 { written.withLock { $0 += progress } }
+                                return progress
+                            })
+                    }))
+            let task = Task {
+                defer { signal.finish() }
+                return try await issueSpeech(fixture, storage: storage, manager: manager)
+            }
+            guard await entered.first(where: { _ in true }) != nil else {
+                _ = try await task.value
+                Issue.record("Copy did not reach partial-growth checkpoint")
+                return
+            }
+            let directory = try #require(try snapshotDirectories(fixture).first)
+            let partial = try #require(fixture.snapshotLayout).namespace.appending(path: directory).appending(path: "0")
+            #expect((try Data(contentsOf: partial)).count == AudioBoundedTrackCopy.bufferSize)
+            try await storage.retryCleanup()
+            #expect(FileManager.default.fileExists(atPath: partial.path))  // Creator still owns its writer.
+            let ordinary = try await ordinaryURLs(fixture, manager: manager)
+            #expect(ordinary.count == 3)
+            for (index, url) in ordinary.enumerated() {
+                #expect(
+                    try Data(contentsOf: url)
+                        == Data(
+                            repeating: UInt8(index + 1), count: AudioBoundedTrackCopy.bufferSize * 2 + 19))
+            }
+            let displaced = try #require(fixture.snapshotLayout).scratch.appending(path: "owned-partial")
+            if failure == "replacement" {
+                try FileManager.default.moveItem(at: partial, to: displaced)
+                try Data("foreign replacement".utf8).write(to: partial)
+            }
+            if failure == "revoke" {
+                // Real deletion closes admissions, obtains its matching stop ACK and tries reap.
+                // Returning BEFORE releasing the writer also proves its item hold was released.
+                #expect(try await manager.deleteLocalItem(id: item.id))
+                #expect(try await fixture.localItems.item(id: item.id) == nil)
+                for url in ordinary { #expect(!FileManager.default.fileExists(atPath: url.path)) }
+                try await storage.retryCleanup()
+                #expect((try Data(contentsOf: partial)).count == AudioBoundedTrackCopy.bufferSize)
+            }
+            if failure == "cancel" { task.cancel() }
+            release.signal()
+            switch failure {
+            case "cancel": await #expect(throws: CancellationError.self) { try await task.value }
+            case "eof", "replacement":
+                await #expect(throws: AudioTrackCopyError.unexpectedEOF) { try await task.value }
+            case "revoke": await #expect(throws: AudioSnapshotError.busy) { try await task.value }
+            default: await #expect(throws: AudioSnapshotError.capacityUnavailable) { try await task.value }
+            }
+            if failure == "replacement" {
+                #expect(try Data(contentsOf: partial) == Data("foreign replacement".utf8))
+                await #expect(throws: AudioSnapshotError.unsafeNamespace) { try await storage.retryCleanup() }
+                // Only restore our known displaced inode; cleanup never adopts the foreign name.
+                try FileManager.default.removeItem(at: partial)
+                try FileManager.default.moveItem(at: displaced, to: partial)
+                try await storage.retryCleanup()
+            }
+            #expect(try snapshotDirectories(fixture).isEmpty)
+            if failure == "revoke" {
+                #expect(written.withLock { $0 } == AudioBoundedTrackCopy.bufferSize)
+                _ = try await prepareCopy(fixture)  // Fresh fixture download, never a resurrected admission.
+            } else {
+                #expect(try await fixture.localItems.item(id: item.id) == item)
+            }
+            if failure == "enospc" { #expect(try await ordinaryURLs(fixture, manager: manager).count == 3) }
+            let next = try await issueSpeech(fixture, storage: storage, manager: manager)
+            try next.verifyRetainedInput()  // A fresh explicit request works after exact owned-partial cleanup.
+            await next.abandonBeforeStart()
         }
 
         @Test func speechIssuerRejectsForeignStorageAndExposesStablePrivateBinding() async throws {
