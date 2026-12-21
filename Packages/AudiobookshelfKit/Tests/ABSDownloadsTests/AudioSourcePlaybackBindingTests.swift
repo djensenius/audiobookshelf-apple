@@ -316,17 +316,34 @@ import Testing
             let (coordinator, engine, remote) = env.playback.coordinator(
                 preferringLocal: true, recoveryWait: { delay in waits.withLock { $0.append(delay) } })
             defer { coordinator.stop() }
-            await coordinator.play(itemID: item.libraryItemId)
+            let held = StubGate()
+            defer { held.open() }
+            env.playback.held.sessionGate.withLock { $0 = held }
+            let start = Task { @MainActor in await coordinator.play(itemID: item.libraryItemId, startTime: 1) }
+            do {
+                try #require(await env.playback.eventually { env.playback.held.sessionArrived.withLock { $0 } })
+                try #require(coordinator.phase == .starting)
+                coordinator.pause()
+            } catch {
+                coordinator.stop()
+                held.open()
+                await start.value
+                throw error
+            }
+            held.open()
+            await start.value
             try #require(await env.playback.untilLoaded(coordinator))
-            coordinator.pause()
             try #require(coordinator.phase == .loaded)
             try #require(await env.playback.eventually { engine.state == .paused })
             try #require(engine.pendingSeekTarget == nil && coordinator.error == nil)
+            try #require(await env.playback.eventually { abs(engine.currentTime - 1) < 0.1 })
             let session = try #require(coordinator.session)
             try #require(session.playMethod == .local)
             try #require(await remote.inner.owns(sessionID: session.id))
             try #require(await remote.inner.sessionStatus(id: session.id) == .alive)
-            try #require(coordinator.phase == .loaded && engine.state == .paused && coordinator.error == nil)
+            try #require(coordinator.phase == .loaded)
+            try #require(engine.state == .paused)
+            try #require(coordinator.error == nil)
             env.playback.manager.audioSets.withdraw(set.key)
             if loss != .none { try lose(set, in: env, kind: .lastClone, replacement: loss == .replaced) }
             engine.onEvent?(networkFailure())
