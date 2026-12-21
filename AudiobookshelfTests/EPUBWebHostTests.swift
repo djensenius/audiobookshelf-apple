@@ -1270,6 +1270,239 @@ private final class ReaderPage {
         #expect(try await scrolled() == width)
     }
 
+    // Intent seam fixtures use real epub.js in WKWebView with the EXISTING offscreen timer shim.
+    // They prove command snapshots/unknown renderer events, NOT foreground settle or audio seeking.
+    private let commandFixtureCFI = "epubcfi(/6/2!/4/2/1:0)"  // Native constant for generated TinyEPUB only.
+
+    private func correlatedOpen(
+        on page: ReaderPage, ledger: inout EPUBCommandLedger, location: String? = nil
+    ) async throws -> EPUBRelocation {
+        let settings = try EPUBSettingsJSON(jsonObject: Data(#"{"themeRules":{},"spread":"none"}"#.utf8))
+        let command = EPUBBridgeCommand.open(
+            url: URL(string: "absreader://book/tiny.epub")!, location: location,
+            locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#, settings: settings)
+        let purpose: EPUBCommandPurpose = location == nil ? .open : .restore
+        let context = ledger.record(command, purpose: purpose)
+        try await page.controller.send(command.jsonData(context: context))
+        let result = try await commandRelocation(on: page, context: context)
+        let requiredLedgerVerification = ledger.verify(result)
+        let verified = try #require(requiredLedgerVerification)
+        #expect(verified.context == context && verified.context.purpose == purpose)
+        #expect(verified.explicitTargetCFI == nil)
+        return result
+    }
+
+    private func commandRelocation(
+        on page: ReaderPage, context: EPUBCommandContext
+    ) async throws -> EPUBRelocation {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while true {
+            try Task.checkCancellation()
+            if let event = page.events.last(where: {
+                let correlation = $0["correlation"] as? [String: Any]
+                let metadata = correlation?["context"] as? [String: Any]
+                return $0["type"] as? String == "commandLocationResult"
+                    && metadata?["commandID"] as? String == context.commandID.uuidString
+            }) {
+                let data = try JSONSerialization.data(withJSONObject: event)
+                guard case .commandLocationResult(let result) = try EPUBBridgeEvent.decode(data) else {
+                    throw FixtureTimeout.javascript
+                }
+                return result
+            }
+            guard ContinuousClock.now < deadline else { throw FixtureTimeout.javascript }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func realCommandSnapshotsKeepEqualCFIsDistinctWithoutImplyingPlayback() async throws
+    {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated intent fixture.</p>"))
+        defer { page.controller.close() }
+        var ledger = EPUBCommandLedger()
+        let opening = try await correlatedOpen(on: page, ledger: &ledger)
+        #expect(opening.startCfi == commandFixtureCFI)
+        var ids: Set<UUID> = []
+        for purpose in [EPUBCommandPurpose.userNavigation, .userNavigation, .follow, .bookNavigation] {
+            let command = EPUBBridgeCommand.display(target: commandFixtureCFI)
+            let context = ledger.record(
+                command, purpose: purpose, userInitiated: purpose == .userNavigation, targetOrigin: .nativeGenerated)
+            ids.insert(context.commandID)
+            try await page.controller.send(command.jsonData(context: context))
+            let event = try await commandRelocation(on: page, context: context)
+            #expect(event.startCfi == opening.startCfi)
+            let requiredLedgerVerification = ledger.verify(event)
+            let verified = try #require(requiredLedgerVerification)
+            #expect(verified.context == context && verified.context.purpose == purpose)
+            #expect(verified.explicitTargetCFI == (purpose == .userNavigation ? commandFixtureCFI : nil))
+        }
+        #expect(ids.count == 4)
+        _ = try await correlatedOpen(on: page, ledger: &ledger, location: commandFixtureCFI)
+        // No playback controller or seek is wired to these results (including open/follow/restore).
+    }
+
+    @Test(.timeLimit(.minutes(1))) func syntheticProgrammaticScrollAndRealLayoutRemainUnknown() async throws {
+        let body = (0..<80).map { "<p>Generated paragraph \($0). No authored scripts or book input.</p>" }.joined()
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: body))
+        defer { page.controller.close() }
+        var ledger = EPUBCommandLedger()
+        _ = try await correlatedOpen(on: page, ledger: &ledger)
+        let firstEvent = page.events.count
+        _ = try await page.evaluateBounded(
+            """
+            const shown = window.realRendition, scroller = shown.manager.container
+            scroller.scrollLeft += shown._layout.delta
+            scroller.dispatchEvent(new Event('scroll')) // Explicit offscreen fixture convention; NOT trusted proof.
+            await new Promise(resolve => {
+              const done = () => { shown.off('relocated', done); resolve() }
+              shown.on('relocated', done); shown.reportLocation()
+            })
+            return 'synthetic-scroll'
+            """)
+        let settings = try EPUBSettingsJSON(jsonObject: Data(#"{"themeRules":{},"fontScale":120}"#.utf8))
+        let command = EPUBBridgeCommand.applySettings(settings)
+        let context = ledger.record(command, purpose: .settings)
+        try await page.controller.send(command.jsonData(context: context))
+        let snapshot = try await commandRelocation(on: page, context: context)
+        let requiredLedgerVerification = ledger.verify(snapshot)
+        let verified = try #require(requiredLedgerVerification)
+        #expect(verified.context == context && verified.context.purpose == .settings)
+        #expect(verified.explicitTargetCFI == nil)
+        _ = try await page.evaluateBounded(
+            """
+            const shown = window.realRendition
+            await new Promise(resolve => {
+              const done = () => { shown.off('relocated', done); resolve() }
+              shown.on('relocated', done); shown.resize(900, 600)
+            })
+            return 'resized'
+            """)
+        let events = page.events.dropFirst(firstEvent)
+        #expect(events.contains { $0["type"] as? String == "relocated" })
+        var responses = 0
+        for event in events {  // Inspect ALL events, not just ones already labelled unknown.
+            let correlation = event["correlation"] as? [String: Any]
+            #expect(correlation?["cause"] as? String != "explicitTarget")
+            if event["type"] as? String == "commandLocationResult" {
+                responses += 1
+                let metadata = correlation?["context"] as? [String: Any]
+                #expect(metadata?["commandID"] as? String == context.commandID.uuidString)
+            } else if event["type"] as? String == "relocated" {
+                #expect(correlation == nil)
+                #expect(!(event["startCfi"] as? String ?? "").isEmpty)
+            }
+        }
+        #expect(responses == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func queuedRealFollowCannotBorrowNewerExplicitTargetIdentity() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated queue fixture.</p>"))
+        defer { page.controller.close() }
+        var ledger = EPUBCommandLedger()
+        let opening = try await correlatedOpen(on: page, ledger: &ledger)
+        #expect(opening.startCfi == commandFixtureCFI)
+        let command = EPUBBridgeCommand.display(target: commandFixtureCFI)
+        let follow = ledger.record(command, purpose: .follow)
+        let user = ledger.record(
+            command, purpose: .userNavigation, userInitiated: true, targetOrigin: .nativeGenerated)
+        let oldJSON = String(decoding: try command.jsonData(context: follow), as: UTF8.self)
+        let newJSON = String(decoding: try command.jsonData(context: user), as: UTF8.self)
+        _ = try await page.evaluateBounded(
+            """
+            const older = window.absReader.handle(\(oldJSON))
+            const newer = window.absReader.handle(\(newJSON))
+            await Promise.all([older, newer])
+            return 'complete'
+            """)
+        let result = try await commandRelocation(on: page, context: user)
+        let requiredLedgerVerification = ledger.verify(result)
+        let verified = try #require(requiredLedgerVerification)
+        #expect(verified.context == user && verified.context.purpose == .userNavigation)
+        #expect(verified.explicitTargetCFI == commandFixtureCFI)
+        #expect(
+            !page.events.contains {
+                let correlation = $0["correlation"] as? [String: Any]
+                let metadata = correlation?["context"] as? [String: Any]
+                return metadata?["commandID"] as? String == follow.commandID.uuidString
+            })
+    }
+
+    @Test(.timeLimit(.minutes(1))) func rejectedOpenDoesNotCoupleGenerationsOrBlockSettingsBehindNext() async throws {
+        let page = try await realEPUBJSPage(book: TinyEPUB.data(chapterBody: "<p>Generated recovery fixture.</p>"))
+        defer { page.controller.close() }
+        var ledger = EPUBCommandLedger()
+        let settings = try EPUBSettingsJSON(jsonObject: Data(#"{"themeRules":{}}"#.utf8))
+        let invalid = EPUBBridgeCommand.open(
+            url: URL(string: "https://invalid.example/book.epub")!, location: nil, locations: nil, settings: settings)
+        let rejected = ledger.record(invalid, purpose: .open)
+        do {
+            try await page.controller.send(invalid.jsonData(context: rejected))
+            Issue.record("Expected rejection before renderer generation advances")
+        } catch {}
+        let recovered = try await correlatedOpen(on: page, ledger: &ledger)
+        #expect(recovered.correlation?.context.openGeneration == 2)  // Helper required actual verified response.
+        let next = ledger.record(.next, purpose: .userNavigation)
+        let nextJSON = String(decoding: try EPUBBridgeCommand.next.jsonData(context: next), as: UTF8.self)
+        _ = try await page.evaluateBounded(
+            """
+            window.realRendition.next = () => new Promise(() => {})
+            window.absReader.handle(\(nextJSON)).catch(() => {})
+            return 'next-pending'
+            """)
+        let command = EPUBBridgeCommand.applySettings(settings)
+        let context = ledger.record(command, purpose: .settings)
+        try await page.controller.send(command.jsonData(context: context))
+        let snapshot = try await commandRelocation(on: page, context: context)
+        let requiredLedgerVerification = ledger.verify(snapshot)
+        let result = try #require(requiredLedgerVerification)
+        #expect(result.context == context && result.context.purpose == .settings)
+        #expect(result.explicitTargetCFI == nil)
+    }
+
+    @Test func commandSnapshotsDoNotWriteTheSessionsOrdinaryReadingPlace() throws {
+        struct NoBook: EbookFileFetching {
+            func downloadEbook(itemID: String, fileIno: String?, to destination: URL, maxBytes: Int) async throws {
+                throw URLError(.fileDoesNotExist)
+            }
+        }
+        let request = EbookFileRequest(
+            connectionID: UUID(), itemID: "fixture", fileIno: "1", fileExtension: "epub", version: "1")
+        let loader = EbookFileLoader(directory: FileManager.default.temporaryDirectory, fetcher: NoBook())
+        let model = ReaderContainerModel(
+            request: request, kind: .epub, loader: loader, progress: nil, serverProgress: nil)
+        let session = EPUBReaderSession(
+            model: model, fileURL: URL(filePath: "/nonexistent/fixture.epub"),
+            payload: ReaderSettingsPayload(settings: ReaderSettings(), resolvedAppearance: .light))
+        defer { session.close() }
+        var ledger = EPUBCommandLedger()
+        _ = ledger.record(
+            .open(
+                url: URL(string: "absreader://book/fixture.epub")!, location: nil, locations: nil,
+                settings: try EPUBSettingsJSON(jsonObject: Data("{}".utf8))), purpose: .open)
+        let context = ledger.record(.next, purpose: .userNavigation)
+        func event(_ type: String, cfi: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "type": type, "startCfi": cfi, "endCfi": cfi, "progress": 0.4,
+                "href": "fixture.xhtml", "atStart": false, "atEnd": false,
+                "correlation": [
+                    "context": try JSONSerialization.jsonObject(with: JSONEncoder().encode(context)),
+                    "openGeneration": context.openGeneration, "cause": "commandResult",
+                ],
+            ])
+        }
+        // Even structurally valid response metadata cannot masquerade as an opening relocation.
+        let snapshot = try event("commandLocationResult", cfi: commandFixtureCFI)
+        guard case .commandLocationResult = try EPUBBridgeEvent.decode(snapshot) else {
+            throw FixtureTimeout.javascript
+        }
+        session.controller.onEvent(snapshot)
+        #expect(model.location == nil && session.contents.currentHref == nil)
+        session.controller.onEvent(try event("relocated", cfi: commandFixtureCFI))
+        #expect(model.location == .cfi(commandFixtureCFI))
+        session.controller.onEvent(try event("commandLocationResult", cfi: "epubcfi(/6/2!/4/2/1:4)"))
+        #expect(model.location == .cfi(commandFixtureCFI))
+    }
+
     /// A reader page whose epub.js renders on timers rather than animation frames, which WebKit runs
     /// none of for a page that isn't on screen, as in the test host. Its rendition, once a book is
     /// opened, is `window.realRendition`, and the reader's `resize` calls on it `window.realResizes`.

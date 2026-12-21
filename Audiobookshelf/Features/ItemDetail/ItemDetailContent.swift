@@ -199,7 +199,11 @@ struct ItemDetailContent: View {
                 .frame(minWidth: 300, minHeight: 200)
             }
         }
-        .modifier(ReaderPresenter(itemID: model.itemID, title: details.title, file: model.readerEbookFile))
+        .modifier(
+            ReaderPresenter(
+                libraryID: model.item?.libraryId, itemID: model.itemID, title: details.title,
+                file: model.readerEbookFile)
+        )
         #if os(iOS)
             .fullScreenCover(isPresented: $showsFullscreenCover) { fullscreenCover }
         #else

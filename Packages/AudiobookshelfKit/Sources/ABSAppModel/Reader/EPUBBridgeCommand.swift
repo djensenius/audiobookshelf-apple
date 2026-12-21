@@ -38,7 +38,7 @@ public enum EPUBBridgeCommandError: Error, Sendable, Equatable {
 
 /// A command to the EPUB reader page (Swift → JS), per the bridge contract and ADR 0008 §1.
 ///
-/// The app passes ``jsonData()`` as an object to `window.absReader.handle(command)`.
+/// The app passes ``jsonData(context:)`` as an object to `window.absReader.handle(command)`.
 public enum EPUBBridgeCommand: Sendable, Hashable {
     /// Opens a book. `url` is an `absreader://book/…` URL. `location` is a CFI already checked to
     /// start with `epubcfi`, or `nil` for the start. `locations` is a cached
@@ -51,9 +51,13 @@ public enum EPUBBridgeCommand: Sendable, Hashable {
     case applySettings(EPUBSettingsJSON)
 
     /// The command as a JSON object with a `type` and the contract's fields. A `nil` `location` or
-    /// `locations` is left out.
-    public func jsonData() throws -> Data {
-        try JSONSerialization.data(withJSONObject: jsonObject, options: [.sortedKeys, .withoutEscapingSlashes])
+    /// `locations` is left out. Optional metadata does not change the command's value/equality.
+    public func jsonData(context: EPUBCommandContext? = nil) throws -> Data {
+        var object = jsonObject
+        if let context {
+            object["context"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(context))
+        }
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     private var jsonObject: [String: Any] {
@@ -72,6 +76,107 @@ public enum EPUBBridgeCommand: Sendable, Hashable {
         case .applySettings(let settings):
             return ["type": "applySettings", "settings": settings.object]
         }
+    }
+}
+
+/// Correlation plumbing only, NOT a live EPUB/transcript pair or permission to seek.
+/// Actual open bytes/manifest/frame and the transcript's validSlot/input.binding are not joined.
+public enum EPUBCommandPurpose: String, Sendable, Hashable, Codable {
+    case open, restore, follow, settings, userNavigation, bookNavigation
+}
+
+/// Labels the ORIGINAL native target data, not its string shape or a web-authored assertion.
+/// Book links (including literal CFI links) are unqualified. No production matched-CFI route exists yet.
+public enum EPUBCommandTargetOrigin: Sendable, Equatable {
+    case unqualified, nativeGenerated
+}
+
+/// Native-minted operation identity, not a permission token. Equal commands get different IDs.
+public struct EPUBCommandContext: Sendable, Hashable, Codable {
+    public let commandID: UUID
+    public let openID: UUID
+    public let openGeneration: Int
+    public let purpose: EPUBCommandPurpose
+    fileprivate init(openID: UUID, openGeneration: Int, purpose: EPUBCommandPurpose) {
+        commandID = UUID()
+        self.openID = openID
+        self.openGeneration = openGeneration
+        self.purpose = purpose
+    }
+}
+
+/// A verified echo of the current ORIGINAL native operation. Explicit target intent and coarse
+/// containing-page placement are separate from correlation and from each other; neither is
+/// settled scrolling/reading proof, byte attestation, or inverse-seek authority.
+public struct EPUBVerifiedCommandResult: Sendable, Equatable {
+    public let context: EPUBCommandContext
+    public let explicitTargetCFI: String?
+    /// Set only when the current frame verified DOM/viewport containment of a native-generated
+    /// user-navigation node-start target whose containing page starts at an earlier CFI.
+    public let containingPageTargetCFI: String?
+    fileprivate init(
+        context: EPUBCommandContext, explicitTargetCFI: String?, containingPageTargetCFI: String? = nil
+    ) {
+        self.context = context
+        self.explicitTargetCFI = explicitTargetCFI
+        self.containingPageTargetCFI = containingPageTargetCFI
+    }
+}
+
+/// One reader's bounded ledger: one open identity and at most one current command, never a registry.
+/// The owner records BEFORE enqueue, and supplies userInitiated only at a native action boundary.
+public struct EPUBCommandLedger: Sendable {
+    private var openID = UUID()
+    private var generation = 0
+    private var current:
+        (
+            command: EPUBBridgeCommand, context: EPUBCommandContext,
+            userInitiated: Bool, targetOrigin: EPUBCommandTargetOrigin
+        )?
+
+    public init() {}
+
+    public mutating func record(
+        _ command: EPUBBridgeCommand, purpose: EPUBCommandPurpose, userInitiated: Bool = false,
+        targetOrigin: EPUBCommandTargetOrigin = .unqualified
+    ) -> EPUBCommandContext {
+        if case .open = command {
+            openID = UUID()
+            generation += 1
+        }
+        let context = EPUBCommandContext(openID: openID, openGeneration: generation, purpose: purpose)
+        current = (command, context, userInitiated, targetOrigin)
+        return context
+    }
+
+    public mutating func invalidate() { current = nil }
+
+    public func isCurrent(_ context: EPUBCommandContext) -> Bool { current?.context == context }
+
+    /// Only commandLocationResult is verified here, never an ordinary renderer relocation.
+    /// Missing/malformed/old metadata never changes ordinary saved-place handling. A matched echo
+    /// is consumed once; a late older echo cannot confer intent on a newer, even equal, command.
+    public mutating func verify(_ relocation: EPUBRelocation) -> EPUBVerifiedCommandResult? {
+        guard generation > 0, let original = current, let echo = relocation.correlation,
+            echo.context == original.context, echo.openGeneration == generation,
+            echo.cause == .commandResult || echo.cause == .explicitTarget || echo.cause == .containingPageTarget
+        else { return nil }
+        current = nil
+        var target: String?
+        var containingTarget: String?
+        if original.userInitiated, original.targetOrigin == .nativeGenerated,
+            original.context.purpose == .userNavigation,
+            case .display(let requested) = original.command, requested.hasPrefix("epubcfi("),
+            echo.target == requested
+        {
+            if echo.cause == .explicitTarget, relocation.startCfi == requested {
+                target = requested
+            } else if echo.cause == .containingPageTarget {
+                containingTarget = requested
+            }
+        }
+        return EPUBVerifiedCommandResult(
+            context: original.context, explicitTargetCFI: target, containingPageTargetCFI: containingTarget)
     }
 }
 

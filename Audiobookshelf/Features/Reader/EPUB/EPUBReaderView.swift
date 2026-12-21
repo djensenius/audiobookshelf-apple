@@ -13,6 +13,9 @@ struct EPUBReaderView: View {
     let model: ReaderContainerModel
     let fileURL: URL
     let payload: ReaderSettingsPayload
+    var libraryID: String? = nil
+    var title: String = ""
+    @Environment(SessionTranscriptModel.self) private var transcription: SessionTranscriptModel?
     @State private var session: EPUBReaderSession?
 
     var body: some View {
@@ -78,6 +81,59 @@ struct EPUBReaderView: View {
                                 if session.preparedSectionText != nil {
                                     ScrollView {
                                         LazyVStack(alignment: .leading, spacing: ABSSpacing.medium) {
+                                            let matchedCues = session.currentMatchedCues
+                                            if !matchedCues.isEmpty {
+                                                HStack {
+                                                    Text(verbatim: L10n.string("HeaderReaderLinkedPassages")).font(
+                                                        .headline)
+                                                    Spacer()
+                                                    Button(L10n.string("ButtonReaderRevokeCurrentPair")) {
+                                                        session.revokeCurrentPair()
+                                                    }
+                                                    .disabled(session.isNavigatingAlignedCue)
+                                                }
+                                                Text(verbatim: L10n.string("MessageReaderLinkedCoarseNavigation"))
+                                                    .font(.caption).foregroundStyle(.secondary)
+                                                ForEach(matchedCues) { cue in
+                                                    Button {
+                                                        Task { await session.navigateToAlignedCue(cue.cueIndex) }
+                                                    } label: {
+                                                        VStack(alignment: .leading, spacing: ABSSpacing.xSmall) {
+                                                            Text(verbatim: cue.text)
+                                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                            Text(
+                                                                verbatim: L10n.string(
+                                                                    "ButtonReaderJumpToMatchedPassage")
+                                                            )
+                                                            .font(.caption).foregroundStyle(.secondary)
+                                                        }
+                                                        .padding(ABSSpacing.small)
+                                                        .background(
+                                                            ABSColor.secondarySurface,
+                                                            in: .rect(cornerRadius: ABSRadius.small))
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                    .disabled(session.isNavigatingAlignedCue)
+                                                }
+                                            } else if let candidate = session.pairCandidate {
+                                                if let refusal = session.alignmentRefusal {
+                                                    Text(verbatim: L10n.string(refusal.messageKey))
+                                                        .font(.callout).foregroundStyle(.secondary)
+                                                }
+                                                Text(
+                                                    verbatim: L10n.string(
+                                                        "MessageReaderPairConfirmation",
+                                                        candidate.ebookTitle, candidate.audioTitle)
+                                                )
+                                                .font(.callout).foregroundStyle(.secondary)
+                                                Button(L10n.string("ButtonReaderConfirmCurrentPair")) {
+                                                    session.confirmCurrentPair(expectedPair: candidate.pair)
+                                                }
+                                                .buttonStyle(.borderedProminent)
+                                            } else if session.hasUnpairableSessionTranscript {
+                                                Text(verbatim: L10n.string("MessageReaderLinkedMissingIdentity"))
+                                                    .font(.callout).foregroundStyle(.secondary)
+                                            }
                                             ForEach(
                                                 Array(session.preparedSectionParagraphs.enumerated()), id: \.offset
                                             ) { _, text in
@@ -100,7 +156,9 @@ struct EPUBReaderView: View {
         }
         .onAppear {
             if session?.isClosed ?? true {
-                session = EPUBReaderSession(model: model, fileURL: fileURL, payload: payload)
+                session = EPUBReaderSession(
+                    model: model, fileURL: fileURL, payload: payload,
+                    transcription: transcription, libraryID: libraryID, bookTitle: title)
             }
         }
         // Dismissed, or replaced on an account switch (`ReaderContent`'s identity): as the
@@ -180,6 +238,14 @@ final class EPUBReaderSession {
     @ObservationIgnored private var preparedText: ReaderProvisionalText?
     @ObservationIgnored private var preparationCFI: String?
     @ObservationIgnored private var preparedParagraphs: [String] = []
+    @ObservationIgnored private var preparedSegments: [EPUBSectionAlignmentMap.PreparedSegment] = []
+    @ObservationIgnored private var preparedReceipt: EPUBSectionAlignmentMap.PreparedReceipt?
+    @ObservationIgnored private let transcription: SessionTranscriptModel?
+    @ObservationIgnored private let libraryID: String?
+    @ObservationIgnored private let bookTitle: String
+    private(set) var alignmentMap: EPUBSectionAlignmentMap?
+    private(set) var alignmentRefusal: EPUBSectionAlignmentMap.Refusal?
+    private(set) var isNavigatingAlignedCue = false
 
     var preparedSectionParagraphs: [String] {
         preparedSectionText == nil ? [] : preparedParagraphs
@@ -205,6 +271,11 @@ final class EPUBReaderSession {
     @ObservationIgnored private let model: ReaderContainerModel
     @ObservationIgnored private var payload: ReaderSettingsPayload
     @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var isOpening = false
+    @ObservationIgnored private var commandLedger = EPUBCommandLedger()
+    /// Transient seam only: unknown renderer relocation clears it. Explicit aligned navigation
+    /// revalidates the live frame and all captured origins synchronously before recording here.
+    private(set) var commandResult: EPUBVerifiedCommandResult?
     /// A contents entry chosen before the book opened, shown once it has.
     @ObservationIgnored private(set) var pendingDestination: EPUBBridgeCommand?
     /// Whether the next `relocated` is where the book rendered on opening rather than a turn.
@@ -215,9 +286,15 @@ final class EPUBReaderSession {
     private static let bookURL = URL(string: "\(EPUBSchemeHandler.scheme)://book/book.epub")!
     private static let log = Logger(subsystem: "org.davidjensenius.Audiobookshelf", category: "EPUBReader")
 
-    init(model: ReaderContainerModel, fileURL: URL, payload: ReaderSettingsPayload) {
+    init(
+        model: ReaderContainerModel, fileURL: URL, payload: ReaderSettingsPayload,
+        transcription: SessionTranscriptModel? = nil, libraryID: String? = nil, bookTitle: String = ""
+    ) {
         self.model = model
         self.payload = payload
+        self.transcription = transcription
+        self.libraryID = libraryID
+        self.bookTitle = bookTitle
         let request = model.request
         // With the file's version, so a file edited in place (same ino) gets new locations, as it
         // gets a new cached copy.
@@ -235,13 +312,15 @@ final class EPUBReaderSession {
         cancelPreparation()
         sheet = nil
         isOpen = false
+        commandLedger.invalidate()
+        commandResult = nil
         controller.close()
     }
 
-    func turn(_ command: EPUBBridgeCommand) {
+    func turn(_ command: EPUBBridgeCommand, userInitiated: Bool = true) {
         guard isOpen else { return }
         cancelPreparation(showStatus: isPreparing)
-        send(command)
+        send(command, purpose: .userNavigation, userInitiated: userInitiated)
     }
 
     /// Turns toward the screen's left or right edge, in the book's page direction.
@@ -259,14 +338,14 @@ final class EPUBReaderSession {
             pendingDestination = command
             return
         }
-        send(command)
+        send(command, purpose: .bookNavigation)
     }
 
     func apply(_ payload: ReaderSettingsPayload) {
         cancelPreparation(showStatus: isPreparing)
         self.payload = payload
         guard isOpen, let settings = try? EPUBSettingsJSON(encoding: payload) else { return }
-        send(.applySettings(settings))
+        send(.applySettings(settings), purpose: .settings)
     }
 
     /// Called only by the explicit, explained consent action. Capture original source + CFI ONCE.
@@ -317,7 +396,10 @@ final class EPUBReaderSession {
                 return
             }
             preparationStatus = result.status
-            if let text = result.validatedText {
+            if let text = result.validatedText, let segments = result.segments,
+                let requestID = result.requestID, let rendererEpoch = result.rendererEpoch,
+                let openGeneration = result.openGeneration
+            {
                 guard let admitted = model.admitProvisionalText(text, from: origin) else {
                     controller.invalidatePreparedSection()
                     preparationStatus = .sourceDenied
@@ -326,8 +408,115 @@ final class EPUBReaderSession {
                 }
                 preparedText = admitted
                 preparedParagraphs = result.paragraphs
+                preparedSegments = segments.map {
+                    EPUBSectionAlignmentMap.PreparedSegment(
+                        text: $0.text, start: $0.start, end: $0.end, cfi: $0.cfi, paragraph: $0.paragraph)
+                }
+                preparedReceipt = EPUBSectionAlignmentMap.PreparedReceipt(
+                    requestID: requestID, rendererEpoch: rendererEpoch,
+                    openGeneration: openGeneration, locationCFI: cfi)
             }
             isPreparationPresented = true
+        }
+    }
+
+    var pairCandidate: EPUBSectionAlignmentMap.PairCandidate? {
+        guard preparationStatus == .prepared, preparedSectionText != nil, preparedReceipt != nil,
+            !preparedSegments.isEmpty, let origin = preparationOrigin, let transcription,
+            let capture = transcription.captureCurrentSlot()
+        else { return nil }
+        return EPUBSectionAlignmentMap.pairCandidate(
+            origin: origin, readerModel: model, ebookLibraryID: libraryID,
+            ebookTitle: bookTitle, transcriptModel: transcription, capture: capture)
+    }
+
+    var hasUnpairableSessionTranscript: Bool {
+        guard preparationStatus == .prepared, preparedSectionText != nil, preparedReceipt != nil,
+            !preparedSegments.isEmpty, let capture = transcription?.captureCurrentSlot(),
+            capture.key.episodeId == nil, capture.key.serverConnectionID == model.request.connectionID
+        else { return false }
+        return pairCandidate == nil && currentMatchedCues.isEmpty
+    }
+
+    var currentMatchedCues: [EPUBSectionAlignmentMap.MatchedCue] {
+        alignmentMap?.matchedCues(
+            transcriptModel: transcription, readerModel: model, currentReceipt: preparedReceipt) ?? []
+    }
+
+    private func clearAlignmentMap() {
+        alignmentMap?.withdraw()
+        alignmentMap = nil
+        alignmentRefusal = nil
+    }
+
+    /// Explicit current-pair confirmation inside the preparation sheet (`.unverifiable`, session-only).
+    /// Binds to the exact `expectedPair` shown to the user before invoking `EPUBPairing`.
+    func confirmCurrentPair(expectedPair: EPUBPairIdentity) {
+        clearAlignmentMap()
+        guard preparationStatus == .prepared, preparedSectionText != nil,
+            let origin = preparationOrigin, let receipt = preparedReceipt, !preparedSegments.isEmpty,
+            let transcription, let capture = transcription.captureCurrentSlot()
+        else { alignmentRefusal = .unavailable; return }
+        switch EPUBSectionAlignmentMap.confirmAndBuild(
+            origin: origin, readerModel: model, ebookLibraryID: libraryID, ebookTitle: bookTitle,
+            expectedPair: expectedPair, transcriptModel: transcription, capture: capture,
+            receipt: receipt, segments: preparedSegments)
+        {
+        case .ready(let map): alignmentMap = map
+        case .refused(let refusal): alignmentRefusal = refusal
+        }
+    }
+
+    func revokeCurrentPair() {
+        alignmentMap?.revoke()
+        clearAlignmentMap()
+    }
+
+    /// Explicit transcript-cue -> same-section coarse EPUB node-start navigation action.
+    /// Revalidates all captured origins before and after live-frame resolution, withdraws the old
+    /// map handle, leaves audio playback untouched, and never retries or falls back.
+    @discardableResult
+    func navigateToAlignedCue(_ cueIndex: Int) async -> Bool {
+        // Isolated re-entry guard: a second tap must not clear the map owned by an in-flight navigation.
+        guard !isNavigatingAlignedCue else { return false }
+        guard isOpen, !isClosed, let expectedMap = alignmentMap,
+            let target = expectedMap.verifiedTarget(
+                forCueIndex: cueIndex, transcriptModel: transcription, readerModel: model,
+                currentReceipt: preparedReceipt)
+        else { clearAlignmentMap(); return false }
+        let expectedIntent = preparationIntent
+        isNavigatingAlignedCue = true
+        defer { isNavigatingAlignedCue = false }
+        guard
+            let resolution = try? await controller.resolvePreparedNodeStartCFI(
+                receipt: target.receipt, segmentCFI: target.segmentCFI)
+        else { clearAlignmentMap(); return false }
+        guard case .ok(let startCfi) = resolution else {
+            clearAlignmentMap()
+            if resolution == .stale, preparationIntent == expectedIntent { cancelPreparation() }
+            return false
+        }
+        guard isOpen, !isClosed, preparationIntent == expectedIntent, alignmentMap === expectedMap,
+            expectedMap.verifiedTarget(
+                forCueIndex: cueIndex, transcriptModel: transcription, readerModel: model,
+                currentReceipt: preparedReceipt) == target
+        else {
+            expectedMap.withdraw()
+            if alignmentMap === expectedMap { clearAlignmentMap() }
+            return false
+        }
+        cancelPreparation()
+        let command = EPUBBridgeCommand.display(target: startCfi)
+        let context = commandLedger.record(
+            command, purpose: .userNavigation, userInitiated: true, targetOrigin: .nativeGenerated)
+        commandResult = nil
+        do {
+            try await controller.send(command.jsonData(context: context))
+            return true
+        } catch {
+            if commandLedger.isCurrent(context) { commandResult = nil }
+            Self.log.error("Reader aligned navigation failed: \(Log.redacted(error), privacy: .public)")
+            return false
         }
     }
 
@@ -341,6 +530,9 @@ final class EPUBReaderSession {
         isPreparationPresented = showStatus
         preparedText = nil
         preparedParagraphs = []
+        preparedSegments = []
+        preparedReceipt = nil
+        clearAlignmentMap()
         preparationCFI = nil
         preparationOrigin = nil
     }
@@ -351,13 +543,19 @@ final class EPUBReaderSession {
             // The table of contents is decoded off the main actor (below).
             event = try EPUBBridgeEvent.decode(data, skipping: ["toc"])
         } catch {
+            commandResult = nil
             Self.log.error("Undecodable reader event: \(Log.redacted(error), privacy: .public)")
             return
         }
         switch event {
         case .ready:
             Task { await open() }
+        case .commandLocationResult(let snapshot):
+            commandResult = commandLedger.verify(snapshot)
+        case .unknown("commandLocationResult"):
+            commandResult = nil
         case .relocated(let relocation):
+            commandResult = nil
             // Always preserve ordinary reading progress; only the derived intent is invalidated.
             if let cfi = preparationCFI, !cfi.utf8.elementsEqual(relocation.startCfi.utf8) {
                 cancelPreparation(showStatus: isPreparing)
@@ -374,12 +572,17 @@ final class EPUBReaderSession {
             let key = locationsKey
             Task { await ReaderCaches.locations.store(locations, for: key) }
         case .tap(let x, _):
+            commandResult = nil
+            commandLedger.invalidate()
+            clearAlignmentMap()
             if let command = EPUBBridgeCommand.pageTurn(forTapAt: x, rightToLeft: isRightToLeft) {
-                turn(command)
+                // A web tap echo is not itself a positively qualified native user action.
+                turn(command, userInitiated: false)
             } else {
                 model.toggleChrome()
             }
         case .error(let message, let phase):
+            commandResult = nil
             Self.log.error(
                 "Reader \(Log.redact(phase ?? "?"), privacy: .public) failed: \(Log.redact(message), privacy: .public)")
             if phase == "open" { failed = true }
@@ -396,15 +599,20 @@ final class EPUBReaderSession {
     }
 
     private func open() async {
-        guard !isOpen, !isClosed else { return }
+        guard !isOpen, !isOpening, !isClosed else { return }
+        isOpening = true
+        defer { isOpening = false }
         let locations = await ReaderCaches.locations.locations(for: locationsKey)
+        guard !isClosed else { return }
         let location: String? = if case .cfi(let cfi) = model.resumePoint.location { cfi } else { nil }
         let opening = payload
         do {
             let settings = try EPUBSettingsJSON(encoding: opening)
-            try await controller.send(
-                EPUBBridgeCommand.open(url: Self.bookURL, location: location, locations: locations, settings: settings)
-                    .jsonData())
+            let command = EPUBBridgeCommand.open(
+                url: Self.bookURL, location: location, locations: locations, settings: settings)
+            let context = commandLedger.record(command, purpose: location == nil ? .open : .restore)
+            commandResult = nil
+            try await controller.send(command.jsonData(context: context))
             guard !isClosed else { return }
             didOpen()
             // Settings changed while the book opened.
@@ -419,15 +627,21 @@ final class EPUBReaderSession {
         isOpen = true
         if let destination = pendingDestination {
             pendingDestination = nil
-            send(destination)
+            send(destination, purpose: .bookNavigation)
         }
     }
 
-    private func send(_ command: EPUBBridgeCommand) {
+    private func send(
+        _ command: EPUBBridgeCommand, purpose: EPUBCommandPurpose, userInitiated: Bool = false
+    ) {
+        // Record synchronously before creating the asynchronous submission task.
+        let context = commandLedger.record(command, purpose: purpose, userInitiated: userInitiated)
+        commandResult = nil
         Task {
             do {
-                try await controller.send(command.jsonData())
+                try await controller.send(command.jsonData(context: context))
             } catch {
+                if commandLedger.isCurrent(context) { commandResult = nil }
                 Self.log.error("Reader command failed: \(Log.redacted(error), privacy: .public)")
             }
         }

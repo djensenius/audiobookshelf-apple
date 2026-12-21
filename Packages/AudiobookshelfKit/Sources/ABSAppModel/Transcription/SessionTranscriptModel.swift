@@ -85,6 +85,25 @@ private final class TranscriptOwnedAttempt: Sendable {
 /// One joined foreground attempt and one account- and source-fenced session-memory slot.
 @MainActor @Observable
 public final class SessionTranscriptModel: SessionParticipant {
+    /// Opaque, immutable capture of one completed session-memory transcript slot.
+    /// Only ``SessionTranscriptModel/captureCurrentSlot()`` issues this value; callers cannot mint
+    /// one. It holds only a weak reference to `LocalAudioSetBinding` so it never extends input
+    /// ownership lifetime. Every use must revalidate via ``SessionTranscriptModel/isCurrent(_:)``.
+    @MainActor
+    public struct CurrentSlotCapture {
+        public let account: SessionIdentity
+        public let key: MediaKey
+        public let audioItemTitle: String
+        public let audioLibraryID: String?
+        public let audioSourceIDs: [String]
+        public let generation: UInt64
+
+        fileprivate let owner: ObjectIdentifier
+        fileprivate let session: Session
+        fileprivate let binding: Binding
+        fileprivate weak var audioSet: LocalAudioSetBinding?
+    }
+
     public struct ParagraphID: Hashable, Sendable {
         public let generation: UInt64
         public let cueIndex: Int
@@ -312,6 +331,55 @@ public final class SessionTranscriptModel: SessionParticipant {
     /// to reuse historical text with a newly bound player or a different arrangement.
     public func transcript(for key: MediaKey) -> TimedTranscript? {
         validSlot(key: key)?.transcript
+    }
+
+    /// Captures the currently valid completed session-memory slot backed by a real issued
+    /// `LocalAudioSetBinding`. Fails closed when no valid slot or genuine audio-source identity exists.
+    public func captureCurrentSlot() -> CurrentSlotCapture? {
+        guard let slot, validSlot(key: slot.binding.key) != nil, let input = slot.input,
+            let admission = slot.admission, production?.isCurrent(admission) == true,
+            playback.loadedAudioSet === input.binding
+        else { return nil }
+        let audioSet = input.binding
+        var seenInos = Set<[UInt8]>()
+        var seenSourceIndices = Set<Int>()
+        for entry in audioSet.entries {
+            guard entry.track.startOffset.isFinite, entry.track.startOffset >= 0,
+                seenSourceIndices.insert(entry.sourceIndex).inserted,
+                let ino = entry.file.serverIno, !ino.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                seenInos.insert(Array(ino.utf8)).inserted
+            else { return nil }
+        }
+        guard !audioSet.entries.isEmpty else { return nil }
+        let ordered = audioSet.entries.sorted {
+            $0.track.startOffset != $1.track.startOffset
+                ? $0.track.startOffset < $1.track.startOffset : $0.sourceIndex < $1.sourceIndex
+        }
+        let sourceIDs = ordered.compactMap(\.file.serverIno)
+        guard sourceIDs.count == ordered.count else { return nil }
+        return CurrentSlotCapture(
+            account: slot.session.identity, key: slot.binding.key, audioItemTitle: audioSet.item.title,
+            audioLibraryID: audioSet.item.libraryId, audioSourceIDs: sourceIDs, generation: slot.generation,
+            owner: ObjectIdentifier(self), session: slot.session, binding: slot.binding, audioSet: audioSet)
+    }
+
+    public func isCurrent(_ capture: CurrentSlotCapture) -> Bool { currentSlot(for: capture) != nil }
+
+    func currentTranscriptAndPlaybackTime(
+        for capture: CurrentSlotCapture
+    ) -> (transcript: TimedTranscript, currentTime: Double)? {
+        guard let slot = currentSlot(for: capture) else { return nil }
+        return (slot.transcript, slot.binding.control.currentTime)
+    }
+
+    private func currentSlot(for capture: CurrentSlotCapture) -> Slot? {
+        guard ObjectIdentifier(self) == capture.owner, let audioSet = capture.audioSet,
+            let slot = validSlot(key: capture.key), slot.session == capture.session,
+            slot.generation == capture.generation, slot.binding === capture.binding,
+            let input = slot.input, input.binding === audioSet, playback.loadedAudioSet === audioSet,
+            let admission = slot.admission, production?.isCurrent(admission) == true
+        else { return nil }
+        return slot
     }
 
     public func currentParagraph(for key: MediaKey) -> ParagraphID? {

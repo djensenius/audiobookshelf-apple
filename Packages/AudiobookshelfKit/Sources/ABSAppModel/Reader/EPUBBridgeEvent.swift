@@ -29,6 +29,17 @@ public struct EPUBTOCItem: Sendable, Hashable, Decodable {
     }
 }
 
+/// An untrusted web echo. Only a current native ledger match verifies correlation.
+public struct EPUBRelocationCorrelation: Sendable, Hashable, Decodable {
+    public enum Cause: String, Sendable, Hashable, Decodable {
+        case unknown, commandResult, explicitTarget, containingPageTarget
+    }
+    public let context: EPUBCommandContext
+    public let openGeneration: Int
+    public let cause: Cause
+    public let target: String?
+}
+
 /// The location the reader page reports after it turns a page (a `relocated` event).
 public struct EPUBRelocation: Sendable, Hashable, Decodable {
     /// `location.start.cfi`: what is saved as `ebookLocation`.
@@ -43,10 +54,12 @@ public struct EPUBRelocation: Sendable, Hashable, Decodable {
     /// `page-progression-direction`), whatever the app's language. A page without the field sends
     /// left to right.
     public var rightToLeft: Bool
+    /// Optional for legacy events. Invalid metadata is discarded, not the ordinary reading place.
+    public var correlation: EPUBRelocationCorrelation?
 
     public init(
         startCfi: String, endCfi: String, progress: Double, href: String? = nil, atStart: Bool = false,
-        atEnd: Bool = false, rightToLeft: Bool = false
+        atEnd: Bool = false, rightToLeft: Bool = false, correlation: EPUBRelocationCorrelation? = nil
     ) {
         self.startCfi = startCfi
         self.endCfi = endCfi
@@ -55,10 +68,11 @@ public struct EPUBRelocation: Sendable, Hashable, Decodable {
         self.atStart = atStart
         self.atEnd = atEnd
         self.rightToLeft = rightToLeft
+        self.correlation = correlation
     }
 
     private enum CodingKeys: String, CodingKey {
-        case startCfi, endCfi, progress, href, atStart, atEnd, rightToLeft
+        case startCfi, endCfi, progress, href, atStart, atEnd, rightToLeft, correlation
     }
 
     public init(from decoder: any Decoder) throws {
@@ -70,7 +84,8 @@ public struct EPUBRelocation: Sendable, Hashable, Decodable {
             href: try container.decodeIfPresent(String.self, forKey: .href),
             atStart: try container.decode(Bool.self, forKey: .atStart),
             atEnd: try container.decode(Bool.self, forKey: .atEnd),
-            rightToLeft: try container.decodeIfPresent(Bool.self, forKey: .rightToLeft) ?? false)
+            rightToLeft: try container.decodeIfPresent(Bool.self, forKey: .rightToLeft) ?? false,
+            correlation: try? container.decode(EPUBRelocationCorrelation.self, forKey: .correlation))
     }
 }
 
@@ -100,6 +115,9 @@ public enum EPUBBridgeEvent: Sendable, Equatable {
     /// The raw `book.locations.save()` JSON string, to keep in ``EPUBLocationsCache``.
     case locationsReady(String)
     case relocated(EPUBRelocation)
+    /// Transient command snapshot, NOT a settled location or an ordinary saved-place update.
+    /// Missing/invalid correlation decodes to unknown; never route this through record/recordOpening.
+    case commandLocationResult(EPUBRelocation)
     /// A tap, as fractions of the viewport, clamped to 0...1.
     case tap(x: Double, y: Double)
     /// `phase` is where it failed, for example `"open"`, `"locations"` or `"display"`.
@@ -147,6 +165,13 @@ public enum EPUBBridgeEvent: Sendable, Equatable {
                 return .locationsReady(try decoder.decode(LocationsReady.self, from: data).locations)
             case "relocated":
                 return .relocated(try decoder.decode(EPUBRelocation.self, from: data))
+            case "commandLocationResult":
+                let result = try decoder.decode(EPUBRelocation.self, from: data)
+                guard let correlation = result.correlation, correlation.openGeneration > 0,
+                    correlation.openGeneration == correlation.context.openGeneration,
+                    correlation.cause != .unknown
+                else { return .unknown(type) }
+                return .commandLocationResult(result)
             case "tap":
                 let tap = try decoder.decode(Tap.self, from: data)
                 return .tap(x: tap.x.clampedToUnit, y: tap.y.clampedToUnit)

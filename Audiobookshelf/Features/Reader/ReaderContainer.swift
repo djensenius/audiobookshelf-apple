@@ -14,6 +14,8 @@ struct ReaderPresentation: Codable, Hashable, Identifiable {
     let itemID: String
     let title: String
     let file: EbookFile
+    /// Genuine server library ID when opened from an item; `nil` for restored windows without it.
+    var libraryID: String? = nil
 
     var id: String { [connectionID.uuidString, itemID, file.ino].joined(separator: "|") }
     var kind: ReaderKind { ReaderKind(file) }
@@ -114,7 +116,9 @@ struct ReaderContainer: View {
         // flush and the release belong to the reader, not to the loading view giving way to it.
         ZStack {
             if let model {
-                ReaderContent(model: model, title: presentation.title, serverURL: serverURL, close: close)
+                ReaderContent(
+                    model: model, title: presentation.title, libraryID: presentation.libraryID,
+                    serverURL: serverURL, close: close)
             } else if isUnavailable {
                 ErrorStateView(title: L10n.string("MessageReaderUnavailable"), systemImage: "book")
                     .overlay(alignment: .topLeading) { ReaderCloseButton(action: close).padding() }
@@ -200,6 +204,7 @@ struct ReaderContainer: View {
 struct ReaderContent: View {
     let model: ReaderContainerModel
     let title: String
+    var libraryID: String? = nil
     let serverURL: URL?
     let close: () -> Void
     @Environment(AppSettings.self) private var settings: AppSettings?
@@ -274,7 +279,8 @@ struct ReaderContent: View {
                 model: model, fileURL: url,
                 payload: ReaderSettingsPayload(
                     settings: settings, resolvedAppearance: colorScheme == .dark ? .dark : .light,
-                    layout: layout))
+                    layout: layout),
+                libraryID: libraryID, title: title)
         case .comic(let url):
             ComicReaderView(
                 fileURL: url, startLocation: model.resumePoint.location, layout: layout,
@@ -501,6 +507,7 @@ extension EnvironmentValues {
 /// on Mac (``ReaderWindow``). It provides ``EnvironmentValues/openReader`` while the item has an
 /// ebook file and the library store has a connection.
 struct ReaderPresenter: ViewModifier {
+    var libraryID: String? = nil
     let itemID: String
     let title: String
     let file: EbookFile?
@@ -526,7 +533,8 @@ struct ReaderPresenter: ViewModifier {
     private func action(_ open: @escaping @MainActor (ReaderPresentation) -> Void) -> OpenReaderAction? {
         guard let file, let key = store?.connectionKey else { return nil }
         return OpenReaderAction(
-            presentation: ReaderPresentation(connectionID: key.connectionID, itemID: itemID, title: title, file: file),
+            presentation: ReaderPresentation(
+                connectionID: key.connectionID, itemID: itemID, title: title, file: file, libraryID: libraryID),
             open: open)
     }
 }
