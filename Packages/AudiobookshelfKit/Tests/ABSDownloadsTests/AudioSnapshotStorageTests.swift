@@ -1884,9 +1884,12 @@ import Testing
             helper.arguments = [
                 "-I", "-S", "-c",
                 """
-                import fcntl, os, sys
+                import fcntl, os, sys, time
+                print('helper-stage body', time.monotonic_ns(), file=sys.stderr, flush=True)
                 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
+                print('helper-stage opened', time.monotonic_ns(), file=sys.stderr, flush=True)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print('helper-stage locked', time.monotonic_ns(), file=sys.stderr, flush=True)
                 st = os.fstat(fd)
                 print(os.getpid(), st.st_dev, st.st_ino, flush=True)
                 if os.read(0, 1) != b'x':
@@ -1897,19 +1900,21 @@ import Testing
             helper.standardInput = input
             helper.standardOutput = output
             helper.standardError = diagnostics
+            var receipt = HelperReceipt(
+                caseName: "legacy", diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
+                redactions: [layout.container.path, NSHomeDirectory()])
             try #require(Array(helper.arguments?.prefix(3) ?? []) == ["-I", "-S", "-c"])
             try helper.run()
             defer {
                 if helper.isRunning { _ = Darwin.kill(helper.processIdentifier, SIGKILL) }
                 do { try helperExit(helper) } catch { Issue.record(error, "Legacy helper cleanup failed") }
+                receipt.recordHelperState(helper)
+                receipt.emit("legacy-cleanup")
                 for pipe in [input, output, diagnostics] {
                     try? pipe.fileHandleForReading.close()
                     try? pipe.fileHandleForWriting.close()
                 }
             }
-            var receipt = HelperReceipt(
-                caseName: "legacy", diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
-                redactions: [layout.container.path, NSHomeDirectory()])
             receipt.runReturned(pid: helper.processIdentifier)
             let line = try await helperBarrier(helper, output.fileHandleForReading.fileDescriptor, receipt: &receipt)
             let fields = line.split(separator: " ")
