@@ -1,31 +1,41 @@
-# Audio snapshot currency (#919, before #920)
+# Audio snapshot currency (#919 foundation, #926 v2 proposal)
 
-This non-enabling prerequisite adds location-independent loss detection to the existing
-`Application Support/AudioSourceSets` namespace. It does **not** relocate audio to Caches,
-add a durable owner anchor, retire strict backup readback, enable snapshot admission, or
-support protected creation on iOS. Ordinary Downloads and standalone `AudioFileSnapshot`
-behavior are unchanged.
+This non-enabling storage source places disposable audio in
+`Library/Caches/AudioSourceSets-v2/<UUID>/<0...127>` and empty durable ownership metadata in
+`Application Support/AudioSourceSetOwnership-v2/.owner` (0700 anchor, 0600 owner).
+The cache namespace has NO `.owner`, at most two UUID sets, and refuses unknown entries.
+Ordinary Downloads, completed transcripts and standalone `AudioFileSnapshot` are unchanged.
+No production installer/admission or protected iOS creation is enabled.
 
-## Known v1 split-owner bug: #920 is mandatory
+## Durable ownership and fresh-constructor limits
 
-The existing constructor still locks `AudioSourceSets/.owner` nonblockingly. Exclusion
-holds **only while the named original namespace and owner inode remain intact**. A retained
-set keeps that original lock, but external removal/replacement of either name allows a fresh
-constructor to lock another inode. That constructor's unchanged abandoned-set reclaimer
-can delete the old owner's live clones. Terminal currency disables the **old instance**;
-it cannot prevent this separate constructor from becoming a second owner.
+The constructor qualifies/binds the exact source, internally acquires the independent BSD
+flock on the durable owner, THEN qualifies/opens Caches, creates the private namespace and
+preflights abandoned sets. Production/structural/paired selections share that algorithm;
+no constructor accepts a caller-minted owner. Source errors may legitimately precede busy.
+Source Support/Downloads binding occurs before ownership through one shared pin-only helper
+for every selector; one freshly validated scope supplies Support, without hidden production-only
+ancestry calls/queries. A descriptor mismatch is unsafeSource (the standalone descriptor API
+keeps its previous contract). Only AFTER ownership are the distinct cache-root/parent pins,
+common device and private policy checked before namespace creation; the opened namespace FD
+is then pinned and checked before any clones.
+With source intact, cache-only namespace/set/clone/Caches loss cannot mask durable busy.
+Retained sets/bindings retain the namespace and lock after their storage actor is released.
 
-This is a known residual bug, not safe fresh-constructor recovery. #920 must close it with
-the reviewed durable anchor **before any production installStorage caller, admission,
-cache relocation, or feature enablement**. No production installation/admission caller
-was present in the parent's ad76 source audit. Future callers must cite #920 completion.
-Same-manager installation always returns the first storage, even after terminal failure.
-Retaining that storage normally retains its lock for the manager/process lifetime.
+Missing/unsafe standard Caches refuses without creation/repair. A failed fresh constructor
+releases its lock and leaves only empty durable anchor metadata; it creates nothing under
+Library. A later EXPLICIT construction may succeed once the OS/frameworks restore Caches.
+Living storage never repairs, retries, clears its latch or silently reinstalls. The manager
+keeps its first storage forever; explicit retirement/readmission is still C1 work.
 
-#920 must test removal/replacement of the owner alone, namespace, and Caches while old
-owners survive: a fresh constructor must return busy **before creating any tree**. Required
-variants are in-process retained owners, the actual helper-held durable lock, and proof
-that old live clones stay intact. Those are **not v1 guarantees or passing #919 tests**.
+A8-prime assumes the durable anchor/owner is never app-unlinked/replaced and only cache
+contents are purged. External durable-name replacement invalidates/latches the old instance
+but cannot guarantee global exclusion against a new owner inode. This is distinct from
+cache-only purge while the durable owner remains held. Restoring old names never unlatches
+storage. No power-loss, hostile same-UID swap or forever inode-uniqueness guarantee follows.
+Legacy Support `AudioSourceSets` is never opened/enumerated/adopted/moved/deleted by v2;
+no migration marker, startup sweep or restored-token authority exists. Source audit of no
+prior installer is not a guarantee about artifacts on disk.
 
 ## Capture and current use
 
@@ -68,7 +78,11 @@ Both `OwnedAudioSnapshotSet.isRevoked` and public `LocalAudioSetBinding.isRevoke
 bounded synchronous filesystem I/O and can latch all slots. They must run **outside ALL
 locks**, including provider, namespace, account and gate locks. An issued-set check scans
 at most 128 expected clones, with per-clone open/stat/ACL work, plus ancestry/owner/set and
-path-based backup-readback checks; reserve may check both slots. No latency or MainActor
+cache-parent/name/root checks; reserve may check both slots. A synchronous validated scope
+queries Data locality once, then checks actual named/pinned ancestry/device/ACL/marker/owner
+facts without another Foundation query. The scope expires on exit and rejects reuse/other
+parent identities. No persistent result/trusted Boolean is stored. Source validation and
+standalone borrowers can perform additional queries. No latency or MainActor
 deadline is qualified. Data is copied under the namespace mutex, then descriptors are checked
 unlocked; a retained directory owner prevents concurrent
 reaping from closing a validation FD. Generations reject stale successful observations.
@@ -78,6 +92,12 @@ revoke the active snapshot. Deliberately revoked/released/unlinked slots are exc
 later per-slot checks; missing names after authorized cleanup are not new global loss.
 
 ## Cleanup and playback authority
+
+A creating slot remains creator-owned across payload/identity recording and temporary FD
+closure, including throwing paths. Reap skips it, but unrelated slots can still clean up; no
+global operation token spans payload work. Revocation denies new use/work; completion then
+permits only the original ACK/final-release cleanup rules. Unrecorded names preserve their
+bounded slot instead of being guessed owned. No asynchronous Speech consumer drain is supplied.
 
 Loss grants **no unlink permission**. Exposed slots still need their exact matching gate
 stop acknowledgment or actual final owner release. Foreign acknowledgments cannot grant
@@ -89,8 +109,14 @@ A created set directory that could not be opened has no proven inode ownership; 
 preserved and blocks admission rather than being reopened and guessed safe to remove.
 The named set inode is rechecked immediately before rmdir, including empty replacements.
 The old owner never unlinks `.owner`, recreates a tree or removes a same-name foreign file.
-Constructor-only abandoned reclaim stays separate and behaviorally unchanged; its v1 lock
-authority has the split-owner limitation above.
+Constructor reclaim preflights ALL <=2 UUID set directories and <=128 numeric regular/euid/
+single-link/ACL-safe file identities before deleting anything, then uses identity-aware
+removal with a final named-set check before rmdir. Layout/noncanonical-name/bounds refusals surface as
+`system("abandoned namespace policy", EINVAL)`; internal file-policy/ACL/hardlink preflight
+failures remain `unsafeSource`. Both refuse/preserve all known and unknown entries before
+deletion; this classification does not settle user-visible UX, which remains C1 work.
+Empty sets/0400 clones are valid. Unknown
+`.owner`/`.DS_Store` or any unexpected leaf refuses unchanged; no permissive numeric sweep remains.
 
 The provider retains admissions that fail final verification specifically with terminal
 `cacheUnavailable`, answering `.revoked` rather than successful absence. Other verification
@@ -132,7 +158,8 @@ Currency regression coverage uses generated package roots and real binding/
 PreferringLocalSessionService/coordinator paths, not production OS paths. Required coverage
 includes source-only loss without snapshot invalidation, current ACL checks, candidate-origin
 all-slot loss, final-admission closure races and concurrent release/reap generation checks.
-Preserve actual-root, intact-owner retention, strict backup-before-clone, helper exit/SIGKILL
+Preserve actual-root, intact-owner retention, Caches/private-mode/common-device-before-clone
+with stronger0400 source mode, helper exit/SIGKILL
 and all seven helper barrier regressions. Owner-replacement detection uses the terminal
 cacheUnavailable contract while retaining inode/name/no-unlink preservation assertions.
 Qualification requires independent source review and the applicable repository gates; test
@@ -141,7 +168,13 @@ source or this contract document alone is not executable evidence.
 The actual signed-host strict v1 backup readback **FAILED** at
 `0259b19a4aa31c88bf3ee1ff80813f3318641b02`; its preserved evidence is not reinterpreted.
 The independent PR906 origin-only partial is not storage qualification and #905 stays open.
-Package tests cannot establish actual signed-host storage eligibility. #920 requires early
-and final actual signed-host paired marked Support/Caches fixture and durable fixture-lock
-qualification, plus its ownership matrix. No Caches
-host fixture or production fixed-name host construction is added here.
+Package tests cannot establish actual signed-host storage eligibility. Earlier actual-origin
+and four paired-primitive passes are prerequisites, NOT this constructor/capture qualification.
+#926 is an unformatted, uncompiled, unexecuted source proposal. **#927 final actual signed-host
+paired constructor/generated capture/real binding lease/all-object-release/pinned teardown is
+PENDING**; #905/#920 remain OPEN until both accepted. No fixed production names may be written
+by that fixture. This does not deliver transcription/TestFlight/EPUB or enable admission.
+iOS remains unsupported-before-path-access; protected-copy policy awaits the owner. Snapshot-
+only backup readback retires with actual Caches placement; ordinary backup/protection setters
+and genuine capacity/privacy declarations are unchanged. Caches is disposable, not a promise
+of confidentiality, every-copy backup exclusion, erasure or OS purge timing.

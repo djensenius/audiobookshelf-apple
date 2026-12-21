@@ -41,6 +41,8 @@ struct AudioSnapshotCapture: Sendable {
         item: LocalLibraryItemDTO, key: MediaKey, namespace: AudioSnapshotNamespace,
         directory: AudioSnapshotNamespace.Directory, capacity: Int64
     ) throws -> Self {
+        // Registered at reserve; defer precedes payload-FD defers so every FD closes first.
+        defer { namespace.finishCreating(directory) }
         let audio = item.files.filter { $0.kind == .audio && exact($0.episodeId, key.episodeId) }
         let tracks: [LocalMediaSnapshot.AudioTrack]
         let chapters: [LocalMediaSnapshot.Chapter]

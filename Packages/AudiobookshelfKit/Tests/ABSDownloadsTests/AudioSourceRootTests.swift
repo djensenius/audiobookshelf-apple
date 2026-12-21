@@ -234,6 +234,49 @@ import Testing
             }
         }
 
+        @Test func validationScopeExpiresAndRejectsAnotherParentEvenWithIdenticalPins() throws {
+            try withRoot { root in
+                let paths = try mirror(root)
+                let locations = DownloadLocations(root: paths.support)
+                let selected = try AudioSnapshotRoots(
+                    locations: locations, fixture: .structuralFixture(dataDirectory: paths.data))
+                let wrong = try AudioSnapshotRoots(
+                    locations: locations, fixture: .structuralFixture(dataDirectory: paths.data))
+                let owner = try selected.acquireOwner()
+                try FileManager.default.createDirectory(
+                    at: paths.library.appending(path: "Caches"), withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700])
+                let destination = try selected.openDestination()
+                var expired: AudioSnapshotValidationScope?
+                try selected.withValidatedScope { scope in
+                    expired = scope  // Deliberate misuse: validity must expire, not rely on comments.
+                    try owner.validate(in: scope)
+                    try destination.withDescriptor(in: scope) { _ in }
+                    try scope.withSupportDescriptor { _ in }
+                }
+                let scope = try #require(expired)
+                #expect(throws: AudioSnapshotError.unsafeNamespace) { try owner.validate(in: scope) }
+                #expect(throws: AudioSnapshotError.unsafeNamespace) { try scope.withSupportDescriptor { _ in } }
+                #expect(throws: AudioSnapshotError.unsafeNamespace) {
+                    try destination.withDescriptor(in: scope) { _ in }
+                }
+                try wrong.withValidatedScope { scope in
+                    #expect(throws: AudioSnapshotError.unsafeNamespace) { try owner.validate(in: scope) }
+                }
+                try selected.withValidatedScope { scope in
+                    try owner.validate(in: scope)
+                    let saved = root.appending(path: "saved-Support")
+                    try FileManager.default.moveItem(at: paths.support, to: saved)
+                    try FileManager.default.createDirectory(
+                        at: paths.support, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                    #expect(throws: AudioSnapshotError.unsafeNamespace) { try owner.validate(in: scope) }
+                    try FileManager.default.removeItem(at: paths.support)
+                    try FileManager.default.moveItem(at: saved, to: paths.support)
+                }
+                try owner.validate()  // Standalone safety remains independently validated.
+            }
+        }
+
         @Test func unsandboxedPackageProcessCannotMintProductionOrigin() throws {
             #expect(throws: AudioSnapshotError.unsupportedPlatform) { try AudioSourceRoot.testOrigin() }
         }

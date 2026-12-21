@@ -28,9 +28,9 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
     /// Creates this manager's snapshot namespace once; later calls return the same storage, never
     /// another origin over the same root, even after terminal storage loss. This is NOT recovery;
     /// explicit retirement/readmission remains #898 work. Throws without protected creation (iOS).
-    /// v1 owner exclusion requires the named namespace/.owner intact. Replacing either permits
-    /// another constructor/lock whose reclaim can delete old live clones. #920 must fix this
-    /// BEFORE any production install caller, admission, cache move or feature enablement.
+    /// The durable Support lock survives cache-only loss; external durable-anchor replacement
+    /// is outside that exclusion guarantee. Terminal storage never reacquires or repairs itself.
+    /// Final actual-host storage/lease qualification (#927) remains required before enablement.
     @discardableResult
     func installStorage() throws -> AudioSnapshotStorage {
         if let existing = storage { return existing }

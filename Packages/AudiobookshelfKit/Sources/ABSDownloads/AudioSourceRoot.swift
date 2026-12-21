@@ -7,10 +7,10 @@ import Security
 /// Production minting is read-only and accepts only the OS-provided private sandbox origin.
 public final class AudioSourceRoot: Sendable {
     let url: URL
-    private let fd: Int32
-    private let origin: AudioSourceRoot?
+    fileprivate let fd: Int32
+    fileprivate let origin: AudioSourceRoot?
     /// Origin borrows its Support FD from this retained owner; a test child owns its own FD.
-    private let ancestry: AudioSourceRootAncestry?
+    fileprivate let ancestry: AudioSourceRootAncestry?
     private let testMarker: (device: dev_t, inode: ino_t)?
 
     private init(
@@ -105,6 +105,11 @@ public final class AudioSourceRoot: Sendable {
 
     private func validateIdentity() throws {
         try ancestry?.validate()
+        try validateIdentityPins()
+    }
+
+    fileprivate func validateIdentityPins() throws {
+        try origin?.validateIdentityPins()
         let named = try AudioSnapshotNamespace.openDirectory(url)
         defer { close(named) }
         let actual = try AudioSnapshotNamespace.checkDirectory(named, privateAccess: origin != nil)
@@ -166,6 +171,12 @@ public final class AudioSourceRoot: Sendable {
     }
 
     func validateTestChild() throws {
+        guard let origin else { throw AudioSnapshotError.unsafeNamespace }
+        try origin.validateIdentity()
+        try validateTestChildPins()
+    }
+
+    fileprivate func validateTestChildPins() throws {
         guard let origin, let testMarker else { throw AudioSnapshotError.unsafeNamespace }
         let name = url.lastPathComponent
         let prefix = "AudioSourceQualification-"
@@ -173,8 +184,7 @@ public final class AudioSourceRoot: Sendable {
             name == prefix + id.uuidString,
             Self.equalPath(url, origin.url.appending(path: name, directoryHint: .isDirectory))
         else { throw AudioSnapshotError.unsafeNamespace }
-        try origin.validateIdentity()
-        try validateIdentity()
+        try validateIdentityPins()
         let child = try AudioSnapshotNamespace.checkDirectory(fd, privateAccess: true)
         guard child.st_mode & 0o7777 == 0o700 else { throw AudioSnapshotError.unsafeNamespace }
         try AudioSnapshotFixtureMarker.validate(
@@ -304,11 +314,15 @@ final class AudioSourceRootAncestry: Sendable {
     }
 
     func validate() throws {
+        try AudioSourceRoot.requireLocalVolume(pinnedFD: dataFD, at: dataDirectory)
+        try validatePins()
+    }
+
+    fileprivate func validatePins() throws {
         // Reopen the named chain, not just the retained descriptors. A safe unchanged Support
         // inode cannot hide a replaced Data/Library parent. No directory contents are read.
         let namedData = try AudioSnapshotNamespace.openDirectory(dataDirectory, searchOnly: true)
         defer { close(namedData) }
-        try AudioSourceRoot.requireLocalVolume(pinnedFD: dataFD, at: dataDirectory)
         let namedLibrary = try Self.openChild("Library", parentFD: namedData, searchOnly: true)
         defer { close(namedLibrary) }
         let namedSupport = try Self.openChild("Application Support", parentFD: namedLibrary, searchOnly: false)
@@ -337,6 +351,10 @@ final class AudioSourceRootAncestry: Sendable {
 
     func validateCaches(_ cachesFD: Int32) throws {
         try validate()
+        try validateCachesPins(cachesFD)
+    }
+
+    fileprivate func validateCachesPins(_ cachesFD: Int32) throws {
         let named = try Self.openChild("Caches", parentFD: libraryFD, searchOnly: false)
         defer { close(named) }
         let current = try AudioSnapshotNamespace.checkDirectory(named)
@@ -366,10 +384,10 @@ final class AudioSourceRootAncestry: Sendable {
 /// Read-only cache authority derives only from the actual source origin, never a mirror.
 /// All owned descriptors close outside consumer/namespace mutexes.
 final class AudioSnapshotCacheRoot: Sendable {
-    private let source: AudioSourceRoot
-    private let ancestry: AudioSourceRootAncestry
-    private let fd: Int32
-    private let origin: AudioSnapshotCacheRoot?
+    fileprivate let source: AudioSourceRoot
+    fileprivate let ancestry: AudioSourceRootAncestry
+    fileprivate let fd: Int32
+    fileprivate let origin: AudioSnapshotCacheRoot?
     private let marker: (device: dev_t, inode: ino_t)?
     let url: URL
 
@@ -395,8 +413,12 @@ final class AudioSnapshotCacheRoot: Sendable {
 
     func validate() throws {
         try source.validateSnapshotAncestry()
+        try validatePins()
+    }
+
+    fileprivate func validatePins() throws {
         if let origin {
-            try origin.validate()
+            try origin.validatePins()
             let pinned = try AudioSnapshotNamespace.checkDirectory(fd, privateAccess: true)
             let parent = try AudioSnapshotNamespace.checkDirectory(origin.fd)
             var named = stat()
@@ -407,13 +429,17 @@ final class AudioSnapshotCacheRoot: Sendable {
                 pinned.st_dev == parent.st_dev
             else { throw AudioSnapshotError.unsafeNamespace }
         } else {
-            try ancestry.validateCaches(fd)
+            try ancestry.validateCachesPins(fd)
         }
     }
 
     func validateTestChild() throws {
-        guard origin != nil, let marker else { throw AudioSnapshotError.unsafeNamespace }
         try validate()
+        try validateMarker()
+    }
+
+    fileprivate func validateMarker() throws {
+        guard origin != nil, let marker else { throw AudioSnapshotError.unsafeNamespace }
         try AudioSnapshotFixtureMarker.validate(
             parentFD: fd, name: ".audio-snapshot-cache-test-root", device: marker.device, inode: marker.inode)
     }
@@ -484,5 +510,212 @@ private enum AudioSnapshotFixtureMarker {
         guard info.st_mode & 0o7777 == 0o600, info.st_size == 0,
             info.st_dev == device, info.st_ino == inode, info.st_dev == parent.st_dev
         else { throw AudioSnapshotError.unsafeNamespace }
+    }
+}
+
+/// Generated mirrors convey no production authority. Resolve them only after the platform guard.
+enum AudioSnapshotFixtureRoots: Sendable {
+    case structuralFixture(dataDirectory: URL)
+    case pairedFixture(source: AudioSourceRoot, cache: AudioSnapshotCacheRoot)
+}
+
+/// Selector arms supply only capabilities and fixed names to the same namespace algorithm.
+struct AudioSnapshotRoots: Sendable {
+    private enum Selection: Sendable {
+        case production(AudioSourceRoot)
+        case structural(AudioSourceRootAncestry, data: URL)
+        case paired(AudioSourceRoot, AudioSnapshotCacheRoot)
+    }
+    private let selection: Selection
+
+    init(locations: DownloadLocations, fixture: AudioSnapshotFixtureRoots?) throws {
+        switch fixture {
+        case nil: selection = .production(try AudioSourceRoot.qualify(locations: locations))
+        case .some(.structuralFixture(let data)):
+            selection = .structural(try AudioSourceRootAncestry(dataDirectory: data), data: data)
+        case .some(.pairedFixture(let source, let cache)):
+            // Immutable association only: no cache path or marker I/O before acquiring ownership.
+            guard let origin = source.origin, cache.origin != nil, cache.source === origin else {
+                throw AudioSnapshotError.unsafeNamespace
+            }
+            selection = .paired(source, cache)
+        }
+    }
+
+    var supportURL: URL {
+        switch selection {
+        case .production(let root), .paired(let root, _): return root.url
+        case .structural(_, let data): return data.appending(path: "Library/Application Support")
+        }
+    }
+
+    var namespaceLeaf: String {
+        switch selection {
+        case .paired: return "snapshots"
+        default: return "AudioSourceSets-v2"
+        }
+    }
+
+    func acquireOwner(
+        observer: (@Sendable (AudioSnapshotOwnerEvent) -> Void)? = nil
+    ) throws -> AudioSnapshotOwnership {
+        switch selection {
+        case .production(let root): return try .production(root: root, observer: observer)
+        case .paired(let root, _): return try .testFixture(root: root, observer: observer)
+        case .structural(let ancestry, _): return try .structuralFixture(ancestry: ancestry, observer: observer)
+        }
+    }
+
+    func openDestination() throws -> AudioSnapshotDestination {
+        switch selection {
+        case .production(let root): return .qualified(try root.qualifySnapshotCacheOrigin())
+        case .paired(_, let cache): return .qualified(cache)
+        case .structural(let ancestry, _):
+            return try .structural(ancestry: ancestry)
+        }
+    }
+
+    func withValidatedScope<T>(_ body: (AudioSnapshotValidationScope) throws -> T) throws -> T {
+        let ancestry: AudioSourceRootAncestry
+        let source: AudioSourceRoot?
+        switch selection {
+        case .production(let root), .paired(let root, _):
+            guard let chain = root.ancestry ?? root.origin?.ancestry else {
+                throw AudioSnapshotError.unsafeNamespace
+            }
+            ancestry = chain
+            source = root
+        case .structural(let chain, _):
+            ancestry = chain
+            source = nil
+        }
+        try ancestry.validate()  // Exactly one fresh locality query in this synchronous scope.
+        let scope = AudioSnapshotValidationScope(ancestry: ancestry, source: source)
+        defer { scope.invalidate() }
+        return try body(scope)
+    }
+
+    func validateSource(_ locations: DownloadLocations, sourceFD: Int32) throws {
+        let expected = supportURL.appending(path: "Downloads")
+        guard locations.downloadsRoot.isFileURL,
+            locations.downloadsRoot.path.utf8.elementsEqual(expected.path.utf8)
+        else { throw AudioSnapshotError.unsafeNamespace }
+        try withValidatedScope { scope in
+            try scope.validateSource(sourceFD: sourceFD)
+        }
+    }
+}
+
+/// Pin-only binding shared by all selectors; the scope supplies the validated Support FD.
+fileprivate func bindSource(supportFD: Int32, sourceFD: Int32) throws {
+    let fd = openat(supportFD, "Downloads", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw AudioSnapshotError.system("open qualified downloads", errno) }
+    defer { close(fd) }
+    let expected = try AudioSnapshotNamespace.checkDirectory(fd)
+    let source = try AudioSnapshotNamespace.checkDirectory(sourceFD)
+    let support = try AudioSnapshotNamespace.checkDirectory(supportFD)
+    guard source.st_dev == support.st_dev, source.st_dev == expected.st_dev,
+        source.st_ino == expected.st_ino
+    else { throw AudioSnapshotError.unsafeSource }
+}
+
+/// Ephemeral composition authority, never retained by a namespace or used after its closure.
+/// Expiry is enforced even if an internal caller captures the object. No filesystem result caches.
+final class AudioSnapshotValidationScope {
+    private let ancestry: AudioSourceRootAncestry
+    private let source: AudioSourceRoot?
+    private var active = true
+
+    fileprivate init(ancestry: AudioSourceRootAncestry, source: AudioSourceRoot?) {
+        self.ancestry = ancestry
+        self.source = source
+    }
+
+    fileprivate func invalidate() { active = false }
+
+    private func validatePins() throws {
+        guard active else { throw AudioSnapshotError.unsafeNamespace }
+        try ancestry.validatePins()
+        if let source {
+            if source.origin != nil { try source.validateTestChildPins() } else { try source.validateIdentityPins() }
+        }
+    }
+
+    func validateSource(sourceFD: Int32) throws {
+        try withSupportDescriptor { supportFD in
+            try bindSource(supportFD: supportFD, sourceFD: sourceFD)
+        }
+    }
+
+    func withSupportDescriptor<T>(_ body: (Int32) throws -> T) throws -> T {
+        try validatePins()
+        if let source { return try body(source.fd) }
+        return try body(ancestry.supportFD)
+    }
+
+    func withSupportDescriptor<T>(root: AudioSourceRoot, _ body: (Int32) throws -> T) throws -> T {
+        guard source === root else { throw AudioSnapshotError.unsafeNamespace }
+        return try withSupportDescriptor(body)
+    }
+
+    func withSupportDescriptor<T>(ancestry: AudioSourceRootAncestry, _ body: (Int32) throws -> T) throws -> T {
+        guard source == nil, self.ancestry === ancestry else { throw AudioSnapshotError.unsafeNamespace }
+        return try withSupportDescriptor(body)
+    }
+
+    fileprivate func withCacheDescriptor<T>(
+        _ cache: AudioSnapshotCacheRoot, _ body: (Int32) throws -> T
+    ) throws -> T {
+        try validatePins()
+        guard cache.ancestry === ancestry, cache.source === (source?.origin ?? source) else {
+            throw AudioSnapshotError.unsafeNamespace
+        }
+        try cache.validatePins()
+        try cache.source.validateSnapshotDevice(AudioSnapshotNamespace.checkDirectory(cache.fd).st_dev)
+        if cache.origin != nil { try cache.validateMarker() }
+        return try body(cache.fd)
+    }
+
+    fileprivate func withCacheDescriptor<T>(
+        ancestry: AudioSourceRootAncestry, fd: Int32, _ body: (Int32) throws -> T
+    ) throws -> T {
+        try validatePins()
+        guard source == nil, self.ancestry === ancestry else { throw AudioSnapshotError.unsafeNamespace }
+        try ancestry.validateCachesPins(fd)
+        return try body(fd)
+    }
+}
+
+/// Structural descriptors are independently owned; qualified descriptors remain capability-owned.
+final class AudioSnapshotDestination: Sendable {
+    private enum Parent: Sendable {
+        case qualified(AudioSnapshotCacheRoot)
+        case structural(AudioSourceRootAncestry, Int32)
+    }
+    private let parent: Parent
+    let url: URL
+
+    private init(parent: Parent, url: URL) {
+        self.parent = parent
+        self.url = url
+    }
+
+    static func qualified(_ cache: AudioSnapshotCacheRoot) -> AudioSnapshotDestination {
+        AudioSnapshotDestination(parent: .qualified(cache), url: cache.url)
+    }
+
+    static func structural(ancestry: AudioSourceRootAncestry) throws -> AudioSnapshotDestination {
+        let fd = try ancestry.openCaches()
+        return AudioSnapshotDestination(parent: .structural(ancestry, fd), url: ancestry.cachesURL)
+    }
+
+    deinit { if case .structural(_, let fd) = parent { close(fd) } }
+
+    func withDescriptor<T>(in scope: AudioSnapshotValidationScope, _ body: (Int32) throws -> T) throws -> T {
+        switch parent {
+        case .qualified(let root): return try scope.withCacheDescriptor(root, body)
+        case .structural(let ancestry, let fd):
+            return try scope.withCacheDescriptor(ancestry: ancestry, fd: fd, body)
+        }
     }
 }
