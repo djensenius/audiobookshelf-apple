@@ -1,6 +1,7 @@
 import ABSCore
 import ABSPlayback
 import Darwin
+import Dispatch
 import Foundation
 import Synchronization
 import Testing
@@ -283,6 +284,11 @@ import Testing
             let release = DispatchSemaphore(value: 0)
             let armed = Mutex(true)
             let written = Mutex(0)
+            let executor = DispatchQueue(
+                label: "protected-copy-partial-failure-\(failure)", qos: .userInitiated, attributes: .concurrent)
+            let onExecutor = DispatchSpecificKey<Bool>()
+            executor.setSpecific(key: onExecutor, value: true)
+            let blockedOnExecutor = Mutex(false)
             let storage = try storage(
                 fixture,
                 creationMode: .protectedCopy(
@@ -296,6 +302,8 @@ import Testing
                                         let first = value; value = false; return first
                                     })
                                 {
+                                    let onCopyQueue = DispatchQueue.getSpecific(key: onExecutor) == true
+                                    blockedOnExecutor.withLock { $0 = onCopyQueue }
                                     signal.yield(())
                                     guard release.wait(timeout: .now() + 10) == .success else {
                                         errno = ETIMEDOUT; return -1
@@ -314,13 +322,27 @@ import Testing
                     }))
             let task = Task {
                 defer { signal.finish() }
-                return try await issueSpeech(fixture, storage: storage, manager: manager)
+                // Keep the synchronous test barrier off Swift's width-limited cooperative pool.
+                return try await withTaskExecutorPreference(executor) {
+                    try await issueSpeech(fixture, storage: storage, manager: manager)
+                }
+            }
+            var released = false
+            func releaseWriter() {
+                guard !released else { return }
+                released = true
+                release.signal()
+            }
+            defer {
+                task.cancel()
+                releaseWriter()
             }
             guard await entered.first(where: { _ in true }) != nil else {
                 _ = try await task.value
                 Issue.record("Copy did not reach partial-growth checkpoint")
                 return
             }
+            #expect(blockedOnExecutor.withLock { $0 })
             let directory = try #require(try snapshotDirectories(fixture).first)
             let partial = try #require(fixture.snapshotLayout).namespace.appending(path: directory).appending(path: "0")
             #expect((try Data(contentsOf: partial)).count == AudioBoundedTrackCopy.bufferSize)
@@ -349,7 +371,7 @@ import Testing
                 #expect((try Data(contentsOf: partial)).count == AudioBoundedTrackCopy.bufferSize)
             }
             if failure == "cancel" { task.cancel() }
-            release.signal()
+            releaseWriter()
             switch failure {
             case "cancel": await #expect(throws: CancellationError.self) { try await task.value }
             case "eof", "replacement":
