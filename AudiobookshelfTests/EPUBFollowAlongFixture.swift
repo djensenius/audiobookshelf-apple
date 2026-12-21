@@ -384,7 +384,9 @@ final class EPUBFollowAlongFixture {
         const raf = window.requestAnimationFrame
         const nativeRAF = typeof raf === 'function' && Function.prototype.toString.call(raf).includes('[native code]')
         if (!nativeRAF || document.hidden !== false || document.visibilityState !== 'visible') {
-          throw Error('Native foreground animation scheduler required')
+          throw Error('Native foreground animation scheduler required: ' + JSON.stringify({
+            nativeRAF, hidden: document.hidden, visibilityState: document.visibilityState
+          }))
         }
         let revision = 0, active = null, captured = null, anchors = [], highlighted = null, markElement = null
         let liveEpoch = null

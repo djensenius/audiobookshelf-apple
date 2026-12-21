@@ -1952,7 +1952,34 @@ import Testing
             defer { withExtendedLifetime(fixture) {} }
             _ = try await prepare(fixture)
             let layout = try #require(fixture.snapshotLayout)
-            var actor: AudioSnapshotStorage? = try storage(fixture)
+            let (events, sink) = AsyncStream.makeStream(
+                of: AudioSnapshotOwnerEvent.self, bufferingPolicy: .bufferingOldest(16))
+            defer { sink.finish() }
+            let log = Mutex((stage: "initial-ctor", events: [AudioSnapshotOwnerEvent](), truncated: false))
+            let hooks = AudioSnapshotNamespace.Hooks(ownerEvent: { event in
+                log.withLock { value in
+                    if value.events.count < 16 { value.events.append(event) } else { value.truncated = true }
+                }
+                sink.yield(event)
+            })
+            var incomplete = true
+            defer {
+                let snapshot = log.withLock { $0 }
+                #expect(!snapshot.truncated)
+                if incomplete || snapshot.truncated {
+                    print(
+                        "[snapshot-owner-drain] parent=\(parent) stage=\(snapshot.stage) truncated=\(snapshot.truncated)"
+                    )
+                    for event in snapshot.events { print("\(event)") }
+                }
+            }
+            var actor: AudioSnapshotStorage? = try storage(fixture, hooks: hooks)
+            var iterator = events.makeAsyncIterator()
+            guard case .acquired(let original)? = await iterator.next() else {
+                Issue.record("Missing initial owner acquisition")
+                return
+            }
+            log.withLock { $0.stage = "initial-capture" }
             var set: OwnedAudioSnapshotSet? = try await capture(#require(actor), fixture)
             weak var oldActor = actor
             weak var oldSet = set
@@ -1969,18 +1996,39 @@ import Testing
             let pins = try urls.map(ownerIdentity)
             let bytes = try urls.map { try Data(contentsOf: $0) }
             #expect(set?.isRevoked == true)
-            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture, hooks: hooks) }
             actor = nil
             #expect(oldActor == nil)
-            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture, hooks: hooks) }
             set = nil
             try #require(oldSet == nil)
+            log.withLock { $0.stage = "owner-drain" }
+            var namespaceEnded = false
+            var ownerClosed = false
+            while let event = await iterator.next() {
+                switch event {
+                case .namespaceDeinit(let id):
+                    try #require(id == original && !namespaceEnded)
+                    namespaceEnded = true
+                case .closed(let id, let ownerClose, let anchorClose):
+                    try #require(id == original && namespaceEnded && ownerClose == 0 && anchorClose == 0)
+                    ownerClosed = true
+                case .busy: break
+                case .acquired:
+                    Issue.record("Unexpected owner acquisition before drain")
+                    return
+                }
+                if ownerClosed { break }
+            }
+            try #require(ownerClosed)
             if parent {
                 // The fixture, not living storage, stands in for OS/framework restoration.
                 try FileManager.default.createDirectory(
                     at: layout.caches, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
-            let fresh = try storage(fixture)
+            log.withLock { $0.stage = "fresh-ctor" }
+            let fresh = try storage(fixture, hooks: hooks)
+            log.withLock { $0.stage = "fresh-capture" }
             let current = try await capture(fresh, fixture)
             #expect(current.id != oldID && !current.isRevoked)
             #expect(try directoryIdentity(layout.namespace) != oldNamespace)
@@ -1989,6 +2037,7 @@ import Testing
             #expect(try urls.map(ownerIdentity) == pins)
             #expect(try urls.map { try Data(contentsOf: $0) } == bytes)
             #expect(try FileManager.default.contentsOfDirectory(atPath: savedSet.path).sorted() == files)
+            incomplete = false
         }
 
         @Test func structuralDataCannotBindAnotherLocationsTree() async throws {
@@ -2145,9 +2194,12 @@ import Testing
             helper.arguments = [
                 "-I", "-S", "-c",
                 """
-                import fcntl, os, sys
+                import fcntl, os, sys, time
+                print('helper-stage body', time.monotonic_ns(), file=sys.stderr, flush=True)
                 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
+                print('helper-stage opened', time.monotonic_ns(), file=sys.stderr, flush=True)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print('helper-stage locked', time.monotonic_ns(), file=sys.stderr, flush=True)
                 st = os.fstat(fd)
                 print(os.getpid(), st.st_dev, st.st_ino, flush=True)
                 if os.read(0, 1) != b'x':
@@ -2158,19 +2210,21 @@ import Testing
             helper.standardInput = input
             helper.standardOutput = output
             helper.standardError = diagnostics
+            var receipt = HelperReceipt(
+                caseName: "legacy", diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
+                redactions: [layout.container.path, NSHomeDirectory()])
             try #require(Array(helper.arguments?.prefix(3) ?? []) == ["-I", "-S", "-c"])
             try helper.run()
             defer {
                 if helper.isRunning { _ = Darwin.kill(helper.processIdentifier, SIGKILL) }
                 do { try helperExit(helper) } catch { Issue.record(error, "Legacy helper cleanup failed") }
+                receipt.recordHelperState(helper)
+                receipt.emit("legacy-cleanup")
                 for pipe in [input, output, diagnostics] {
                     try? pipe.fileHandleForReading.close()
                     try? pipe.fileHandleForWriting.close()
                 }
             }
-            var receipt = HelperReceipt(
-                caseName: "legacy", diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
-                redactions: [layout.container.path, NSHomeDirectory()])
             receipt.runReturned(pid: helper.processIdentifier)
             let line = try await helperBarrier(helper, output.fileHandleForReading.fileDescriptor, receipt: &receipt)
             let fields = line.split(separator: " ")
