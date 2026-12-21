@@ -42,6 +42,109 @@ private func dropSession(of playback: FakePlaybackControl) {
 
 @MainActor
 @Suite struct CurrentPlaybackTests {
+    /// A proxy-only dispatch probe. It never hands its inert, always-revoked argument to a
+    /// coordinator, session service or engine, and cannot qualify any playback input.
+    @MainActor @Observable final class SuspendedLinkControl: PlayerPlaybackControlling {
+        let state = FakePlaybackControl()
+        var loadedAudioSet: LocalAudioSetBinding?
+        private(set) var links: [LocalAudioSetBinding] = []
+        private var completion: CheckedContinuation<Bool, Never>?
+        private var arrival: CheckedContinuation<Void, Never>?
+        var phase: PlaybackCoordinator.Phase { state.phase }
+        var mediaKey: MediaKey? { state.mediaKey }
+        var pendingPlayKey: MediaKey? { state.pendingPlayKey }
+        var session: PlaybackSession? { state.session }
+        var restoredRecord: LastPlayedRecord? { state.restoredRecord }
+        var error: PlaybackCoordinatorError? { state.error }
+        var startGeneration: Int { state.startGeneration }
+        var playRequestCount: Int { state.playRequestCount }
+        var playbackIntentRevision: Int { state.playbackIntentRevision }
+        var startPlayRequest: Int? { state.startPlayRequest }
+        var currentTime: Double { state.currentTime }
+        var duration: Double { state.duration }
+        var rate: Double { state.rate }
+        var isPlaying: Bool { state.isPlaying }
+        var isStartingPlayback: Bool { state.isStartingPlayback }
+        var isAtEnd: Bool { state.isAtEnd }
+        var isBuffering: Bool { state.isBuffering }
+        var isPlaybackRequested: Bool { state.isPlaybackRequested }
+        var isWaitingForNetwork: Bool { state.isWaitingForNetwork }
+        var isRecovering: Bool { state.isRecovering }
+        var timeline: PlaybackTimeline? { state.timeline }
+        var chapterIndex: Int? { state.chapterIndex }
+        var chapter: Chapter? { state.chapter }
+        var chapterRange: TimelineRange? { state.chapterRange }
+        var chapterElapsed: Double? { state.chapterElapsed }
+        var chapterRemaining: Double? { state.chapterRemaining }
+        func linkAudioSet(_ binding: LocalAudioSetBinding) async -> Bool {
+            links.append(binding)
+            return await withCheckedContinuation {
+                completion = $0
+                arrival?.resume(); arrival = nil
+            }
+        }
+        func waitUntilLink() async {
+            if completion == nil { await withCheckedContinuation { arrival = $0 } }
+        }
+        func finish() { completion?.resume(returning: true); completion = nil }
+        func resume(rewindingBy seconds: Double?) async { await state.resume(rewindingBy: seconds) }
+        func pause() { state.pause() }
+        func seek(to time: Double) async -> Double? { await state.seek(to: time) }
+        func jump(by offset: Double) async -> Double? { await state.jump(by: offset) }
+        func jumpOutcome(by offset: Double) async -> JumpOutcome { await state.jumpOutcome(by: offset) }
+        func setRate(_ rate: Double) { state.setRate(rate) }
+        func stop(reason: PlaybackStopReason) { state.stop(reason: reason) }
+        func confirmMeteredStreaming() async { await state.confirmMeteredStreaming() }
+        func declineMeteredStreaming() { state.declineMeteredStreaming() }
+        func streamInsteadOfDownload() async { await state.streamInsteadOfDownload() }
+    }
+
+    private final class InertBindingOwner: Sendable {}
+    enum LinkRebind: CaseIterable, Sendable { case unchanged, replacement, sameInstance }
+
+    @Test(arguments: LinkRebind.allCases)
+    func linkDispatchUsesCapturedControlAndEpochAndObservesLoadedSource(rebind: LinkRebind) async {
+        let current = CurrentPlayback()
+        let key = FakePlaybackControl.key()
+        let item = LocalLibraryItemDTO(
+            id: UUID(), serverConnectionID: key.serverConnectionID, serverAddress: "https://abs.example.com",
+            serverUserId: "proxy-test", libraryItemId: key.libraryItemId, mediaType: .book, title: "Inert",
+            relativeDirectory: "unused", addedAt: .distantPast, updatedAt: .distantPast,
+            media: LocalMediaSnapshot(metadata: .init(title: "Inert")))
+        // ONLY an opaque reference for forwarding tests, never genuine audio authority.
+        let inert = LocalAudioSetBinding(
+            id: UUID(), key: key, item: item, entries: [], owner: InertBindingOwner(), isRevoked: { true })
+        #expect(inert.isRevoked)
+        #expect(current.loadedAudioSet == nil)
+        #expect(await current.linkAudioSet(inert) == false)
+        let legacy: any PlayerPlaybackControlling = FakePlaybackControl()
+        current.bind(legacy)
+        #expect(current.loadedAudioSet == nil)
+        #expect(await current.linkAudioSet(inert) == false)
+        let first = SuspendedLinkControl()
+        let replacement = SuspendedLinkControl()
+        #expect(invalidates({ _ = current.loadedAudioSet }, when: { current.bind(first) }))
+        #expect(invalidates({ _ = current.loadedAudioSet }, when: { first.loadedAudioSet = inert }))
+        #expect(current.loadedAudioSet === inert)
+        let linked = Task { @MainActor in await current.linkAudioSet(inert) }
+        await first.waitUntilLink()
+        switch rebind {
+        case .unchanged: break
+        case .replacement:
+            #expect(invalidates({ _ = current.loadedAudioSet }, when: { current.bind(replacement) }))
+            #expect(current.loadedAudioSet == nil)
+            #expect(!invalidates({ _ = current.loadedAudioSet }, when: { first.loadedAudioSet = nil }))
+            #expect(invalidates({ _ = current.loadedAudioSet }, when: { replacement.loadedAudioSet = inert }))
+        case .sameInstance: current.bind(first)
+        }
+        first.finish()
+        #expect(await linked.value == (rebind == .unchanged))
+        #expect(first.links.count == 1 && first.links.first === inert)
+        #expect(replacement.links.isEmpty && replacement.state.calls.isEmpty)
+        current.bind(nil)
+        #expect(current.loadedAudioSet == nil)
+    }
+
     @Test func unboundIsIdleAndIgnoresCommands() async {
         let current = CurrentPlayback()
 

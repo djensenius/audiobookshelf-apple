@@ -40,11 +40,20 @@ final class ScopePlayback: PlayerPlaybackControlling {
     var isWaitingForNetwork: Bool { coordinator.isWaitingForNetwork }
     var isRecovering: Bool { coordinator.isRecovering }
     var timeline: PlaybackTimeline? { coordinator.timeline }
+    var loadedAudioSet: LocalAudioSetBinding? {
+        scope != nil && !coordinator.isRetired ? coordinator.loadedAudioSet : nil
+    }
     var chapterIndex: Int? { coordinator.chapterIndex }
     var chapter: Chapter? { coordinator.chapter }
     var chapterRange: TimelineRange? { coordinator.chapterRange }
     var chapterElapsed: Double? { coordinator.chapterElapsed }
     var chapterRemaining: Double? { coordinator.chapterRemaining }
+
+    @discardableResult func linkAudioSet(_ binding: LocalAudioSetBinding) async -> Bool {
+        // Retirement synchronously retires the coordinator; never act through an orphaned scope.
+        guard let scope, !coordinator.isRetired else { return false }
+        return await scope.coordinator.linkAudioSet(binding)
+    }
 
     func resume(rewindingBy seconds: Double?) async {
         if let scope {

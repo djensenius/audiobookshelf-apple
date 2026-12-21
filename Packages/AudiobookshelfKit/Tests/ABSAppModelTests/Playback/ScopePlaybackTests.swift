@@ -1,11 +1,15 @@
 import ABSCore
 import ABSData
+import AVFoundation
+import Darwin
 import Foundation
 import Observation
+import SwiftData
 import Testing
 
 @testable import ABSAPI
 @testable import ABSAppModel
+@testable import ABSDownloads
 @testable import ABSPlayback
 
 /// An engine that loads at once, paused, and plays when asked.
@@ -146,7 +150,7 @@ private struct ScopeHarness {
         var all: [InstantEngine] = []
     }
 
-    init() throws {
+    init(sessions: (@MainActor (UUID) -> any PlaybackSessionService)? = nil) throws {
         let queueStore = UserDefaultsPlaybackQueueStore(
             defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         self.queueStore = queueStore
@@ -168,7 +172,8 @@ private struct ScopeHarness {
                 let engine = InstantEngine()
                 engines.all.append(engine)
                 let coordinator = PlaybackCoordinator(
-                    engine: engine, sessions: server, progressStore: writer, settings: settings,
+                    engine: engine, sessions: sessions?(request.connectionID) ?? server, progressStore: writer,
+                    settings: settings,
                     policy: policy,
                     lastPlayedStore: LastPlayed(
                         LastPlayedRecord(
@@ -246,6 +251,140 @@ private struct ScopeHarness {
         #expect(playback.mediaKey == coordinator.mediaKey && playback.session?.id == "s-a")
         #expect(harness.primary.count == 1)
     }
+
+    #if os(macOS)
+        /// Capture uses a real manager/store but never schedules a network download.
+        private struct SnapshotDownloadEngine: DownloadEngineControlling {
+            var updates: AsyncStream<DownloadUpdate> { AsyncStream { $0.finish() } }
+            var progress: AsyncStream<DownloadProgress> { AsyncStream { $0.finish() } }
+            func start(partIDs: [UUID]) async {}
+            func stop(partIDs: [UUID], keepingResumeData: Bool) async {}
+            func attachSurvivingTransfers() async -> Bool { false }
+            func pause(recordID: UUID) async throws -> Bool { false }
+            func resume(recordID: UUID) async throws -> Bool { false }
+            func resume(recordID: UUID, unlessQuiescedSince generation: Int) async throws -> Bool { false }
+            func quiesceGeneration() async -> Int { 0 }
+            func hasQuiesced(connectionID: UUID, since generation: Int) async -> Bool { false }
+        }
+        private struct SnapshotCapacity: StorageCapacityProviding {
+            func availableCapacity() async throws -> Int64 { .max }
+        }
+
+        @Test func currentPlaybackThroughScopeLinksAndObservesAGenuineCapturedSource() async throws {
+            // Same temporary structural layout as the download snapshot fixtures, local to this
+            // test target. Only the real capture/admit producer creates playback authority.
+            let canonical = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+            defer { free(canonical) }
+            let root = URL(filePath: String(cString: canonical), directoryHint: .isDirectory).appending(
+                path: "scope-audio-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let data = root.appending(path: "Data")
+            let library = data.appending(path: "Library")
+            let support = library.appending(path: "Application Support")
+            for directory in [root, data, library, support, library.appending(path: "Caches")] {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            }
+            let locations = DownloadLocations(root: support)
+            try locations.prepare()
+            let generated = root.appending(path: "generated.wav")
+            let audio = try AVAudioFile(
+                forWriting: generated,
+                settings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 8000.0,
+                    AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+                ])
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 480_000))
+            buffer.frameLength = buffer.frameCapacity
+            for channel in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
+                if let bytes = channel.mData { memset(bytes, 0, Int(channel.mDataByteSize)) }
+            }
+            try audio.write(from: buffer)
+            audio.close()
+            let size = try Data(contentsOf: generated).count
+            let metadata = FileMetadata(filename: "one.wav", ext: ".wav", path: "/books/one.wav", size: size)
+            let book = LibraryItem(
+                id: "a", libraryId: "lib", mediaType: .book,
+                media: .book(
+                    Book(
+                        id: "book-a", libraryItemId: "a", metadata: BookMetadata(title: "Generated"),
+                        audioFiles: [
+                            AudioFile(index: 1, ino: "one", metadata: metadata, duration: 60, mimeType: "audio/wav")
+                        ],
+                        tracks: [
+                            AudioTrack(
+                                index: 1, startOffset: 0, duration: 60,
+                                contentUrl: "/api/items/a/file/one", mimeType: "audio/wav", metadata: metadata)
+                        ])))
+            let container = try DataStack(location: .inMemory).container
+            container.mainContext.insert(
+                ServerConnectionRecord(
+                    id: identityA.connectionID, address: "https://abs.example.com", userId: identityA.userID,
+                    username: "reader", authMethod: .local))
+            try container.mainContext.save()
+            let downloads = DownloadStore(modelContainer: container)
+            let items = LocalItemStore(sharingWith: downloads)
+            let progress = LocalProgressStore(modelContainer: container)
+            var record = try DownloadPlanner(locations: locations).plan(
+                item: book, episodeID: nil, connectionID: identityA.connectionID, existingCoverPath: nil)
+            for index in record.parts.indices {
+                record.parts[index].state = .completed
+                record.parts[index].bytesWritten = record.parts[index].expectedBytes
+            }
+            let item = try await items.upsertFromDownload(record)
+            let file = try #require(item.files.first)
+            let destination = try locations.fileURL(forRelativePath: file.relativePath)
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: generated, to: destination)
+            let manager = DownloadManager(
+                store: downloads, localItems: items, engine: SnapshotDownloadEngine(),
+                locations: locations, capacity: SnapshotCapacity())
+            let storage = try AudioSnapshotStorage(
+                locations: locations, fixture: .structuralFixture(dataDirectory: data), capacity: SnapshotCapacity())
+            manager.audioSets.install(storage)
+            let local = LocalPlaybackSessionService(
+                serverConnectionID: identityA.connectionID, items: items, progress: progress,
+                fileURL: { try locations.fileURL(forRelativePath: $0) }, audioSets: manager.audioSetProvider)
+            let harness = try ScopeHarness(sessions: { connection in
+                if connection == identityA.connectionID { return local }
+                return BookServer(serverConnectionID: connection)
+            })
+            try await harness.started()
+            defer { harness.current.stop(reason: .user) }
+            let playback = try #require(harness.current.current as? ScopePlayback)
+            let coordinator = playback.coordinator
+            let key = try #require(coordinator.mediaKey)
+            let set = try await storage.capture(
+                using: manager, key: key,
+                serverAddress: "https://abs.example.com", serverUserID: identityA.userID)
+            try manager.audioSets.admit(set)
+            guard case .admitted(let binding) = manager.audioSetProvider.admittedSet(for: set.key) else {
+                throw AudioSnapshotError.busy
+            }
+            manager.audioSets.withdraw(set.key)
+            try #require(!binding.isRevoked && binding.entries.count == 1)
+            let unloadedGeneration = coordinator.startGeneration
+            #expect(harness.current.loadedAudioSet == nil)
+            #expect(await harness.current.linkAudioSet(binding) == false)
+            #expect(coordinator.startGeneration == unloadedGeneration)
+            await harness.current.resume(rewindingBy: nil)
+            harness.current.pause()
+            #expect(harness.current.loadedAudioSet == nil && coordinator.phase == .loaded)
+            #expect(await harness.current.linkAudioSet(binding))
+            #expect(coordinator.loadedAudioSet === binding)
+            #expect(playback.loadedAudioSet === binding && harness.current.loadedAudioSet === binding)
+            #expect(!harness.current.isPlaybackRequested && harness.current.currentTime == 42)
+            try await harness.lifecycle.switchAccount(to: identityB.connectionID)
+            try #require(!binding.isRevoked)
+            let retiredGeneration = coordinator.startGeneration
+            #expect(playback.loadedAudioSet == nil && harness.current.loadedAudioSet == nil)
+            #expect(await playback.linkAudioSet(binding) == false)
+            #expect(coordinator.startGeneration == retiredGeneration && harness.primary.count == 1)
+            await harness.lifecycle.signOut()
+        }
+    #endif
 
     // MARK: Queue
 

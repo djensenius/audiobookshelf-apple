@@ -41,12 +41,16 @@ public protocol PlayerPlaybackControlling: AnyObject, Observable {
     var isRecovering: Bool { get }
     /// The loaded timeline; `nil` unless media is loaded.
     var timeline: PlaybackTimeline? { get }
+    /// The exact issued binding loaded by playback, never inferred from matching metadata.
+    var loadedAudioSet: LocalAudioSetBinding? { get }
     var chapterIndex: Int? { get }
     var chapter: Chapter? { get }
     var chapterRange: TimelineRange? { get }
     var chapterElapsed: Double? { get }
     var chapterRemaining: Double? { get }
 
+    /// Explicit user action; adopts the issued source at the current position and play intent.
+    @discardableResult func linkAudioSet(_ binding: LocalAudioSetBinding) async -> Bool
     func resume(rewindingBy seconds: Double?) async
     func pause()
     @discardableResult func seek(to time: Double) async -> Double?
@@ -68,6 +72,10 @@ public protocol PlayerPlaybackControlling: AnyObject, Observable {
 }
 
 extension PlayerPlaybackControlling {
+    /// Older controls and previews cannot claim authority over a bound audio source.
+    public var loadedAudioSet: LocalAudioSetBinding? { nil }
+    public func linkAudioSet(_ binding: LocalAudioSetBinding) async -> Bool { false }
+
     /// Fakes and previews stream nothing, so there is nothing to reset.
     public func handleStreamReset(sessionID: String) {}
 }

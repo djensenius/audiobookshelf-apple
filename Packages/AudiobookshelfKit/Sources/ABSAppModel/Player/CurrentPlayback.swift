@@ -60,11 +60,20 @@ public final class CurrentPlayback: PlayerPlaybackControlling {
     public var isWaitingForNetwork: Bool { bound?.isWaitingForNetwork ?? false }
     public var isRecovering: Bool { bound?.isRecovering ?? false }
     public var timeline: PlaybackTimeline? { bound?.timeline }
+    public var loadedAudioSet: LocalAudioSetBinding? { bound?.loadedAudioSet }
     public var chapterIndex: Int? { bound?.chapterIndex }
     public var chapter: Chapter? { bound?.chapter }
     public var chapterRange: TimelineRange? { bound?.chapterRange }
     public var chapterElapsed: Double? { bound?.chapterElapsed }
     public var chapterRemaining: Double? { bound?.chapterRemaining }
+
+    @discardableResult
+    public func linkAudioSet(_ binding: LocalAudioSetBinding) async -> Bool {
+        guard let control = bound else { return false }
+        let epoch = bindingGeneration
+        let linked = await control.linkAudioSet(binding)
+        return linked && bindingGeneration == epoch && current === control
+    }
 
     public func resume(rewindingBy seconds: Double?) async {
         await current?.resume(rewindingBy: seconds)
