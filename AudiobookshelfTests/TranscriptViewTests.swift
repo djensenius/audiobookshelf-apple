@@ -45,7 +45,13 @@
                     backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = hosting
-                defer { window.close() }
+                let previousWindow = NSApplication.shared.keyWindow
+                defer {
+                    window.close()
+                    previousWindow?.makeKey()
+                }
+                // Exercise sheet presentation from a visible host, not just an offscreen AX tree.
+                window.makeKeyAndOrderFront(nil)
 
                 @MainActor func element(_ key: String, in root: NSView) async throws -> NSObject {
                     let label = L10n.string(key)
@@ -66,6 +72,8 @@
                 }
 
                 let entry = try await element("ButtonSessionTranscript", in: hosting)
+                try #require(window.isVisible)
+                try #require(hosting.window === window)
                 let opened = try call("accessibilityPerformPress", on: entry)
                 #expect(opened)
                 for _ in 0..<300 {
