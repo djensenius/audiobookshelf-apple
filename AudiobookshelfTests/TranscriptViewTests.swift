@@ -11,10 +11,11 @@
     @testable import ABSAppModel
     @testable import Audiobookshelf
 
+    // Share serialized foreground-window ownership with the native browser-rAF tests.
     @MainActor
-    @Suite(.timeLimit(.minutes(1)))
-    struct TranscriptViewTests {
-        @Test func itemDetailOpensUnavailableTranscriptWithoutMovingPlaybackAndDismisses() async throws {
+    extension EPUBFollowAlongTests {
+        @Test(.timeLimit(.minutes(1)))
+        func itemDetailOpensUnavailableTranscriptWithoutMovingPlaybackAndDismisses() async throws {
             try await AccessibilityTree.with {
                 let item = ItemDetailPreviewData.book
                 let detail = ItemDetailModel(
@@ -63,6 +64,16 @@
                     return try #require(AccessibilityTree.element(labelled: label, in: root))
                 }
 
+                @MainActor func staticText(_ key: String, in root: NSView) async throws -> NSObject {
+                    let text = L10n.string(key)
+                    for _ in 0..<300 {
+                        root.layoutSubtreeIfNeeded()
+                        if let element = AccessibilityTree.staticText(matching: text, in: root) { return element }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    return try #require(AccessibilityTree.staticText(matching: text, in: root))
+                }
+
                 @MainActor func call(_ name: String, on element: NSObject) throws -> Bool {
                     let selector = NSSelectorFromString(name)
                     try #require(element.responds(to: selector))
@@ -85,9 +96,9 @@
                 let generate = try await element("ButtonTranscriptGenerate", in: content)
                 let enabled = try call("isAccessibilityEnabled", on: generate)
                 #expect(!enabled)
-                _ = try await element("MessageTranscriptUnavailable", in: content)
+                _ = try await staticText("MessageTranscriptUnavailable", in: content)
                 #expect(L10n.string("MessageTranscriptUnavailable") == "Not available in this build")
-                _ = try await element("MessageTranscriptSessionOnly", in: content)
+                _ = try await staticText("MessageTranscriptSessionOnly", in: content)
                 #expect(!positionChanged.withLock { $0 })
                 #expect(control.currentTime == 1234)
                 #expect(!control.isPlaybackRequested)
