@@ -1,5 +1,6 @@
 import ABSCore
 import ABSData
+import ABSDownloads
 import ABSPlayback
 import Foundation
 import Observation
@@ -10,6 +11,15 @@ private final class TranscriptCancellationMailbox: Sendable {
     enum Request: Sendable { case cancel, finish }
     let events = AsyncStream<Request>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private let firstRequest = Mutex<Request?>(nil)
+
+    func checkCancellation() throws {
+        let cancelled = firstRequest.withLock { request in
+            if case .cancel? = request { return true }
+            return false
+        }
+        if cancelled { throw CancellationError() }
+        try Task.checkCancellation()
+    }
 
     func request(_ request: Request) {
         let accepted = firstRequest.withLock { first in
@@ -25,22 +35,27 @@ private final class TranscriptCancellationMailbox: Sendable {
 
 /// All joins touching the engine or its arbitrary cancellation handlers stay off MainActor.
 private final class TranscriptOwnedAttempt: Sendable {
-    typealias Outcome = Result<TimedTranscript, any Error>
+    typealias Outcome = Result<SessionTranscriptModel.Completed, any Error>
     let mailbox: TranscriptCancellationMailbox
     let completion: AsyncStream<Outcome>
     let worker: Task<Outcome, Never>
     let listener: Task<Void, Never>
     let drain: Task<Void, Never>
 
-    init(engine: @escaping SessionTranscriptModel.Engine, timeline: PlaybackTimeline) {
+    init(
+        testingDidCancel: (@Sendable () -> Void)? = nil,
+        operation:
+            @escaping @Sendable (
+                @escaping @Sendable () throws -> Void
+            ) async throws -> SessionTranscriptModel.Completed
+    ) {
         let mailbox = TranscriptCancellationMailbox()
         self.mailbox = mailbox
         let completed = AsyncStream<Outcome>.makeStream(bufferingPolicy: .bufferingNewest(1))
         completion = completed.stream
         let worker = Task.detached { () -> Outcome in
             do {
-                var buffer = try await engine(timeline)
-                return .success(try buffer.finish(timeline: timeline))
+                return .success(try await operation({ try mailbox.checkCancellation() }))
             } catch {
                 return .failure(error)
             }
@@ -48,7 +63,11 @@ private final class TranscriptOwnedAttempt: Sendable {
         self.worker = worker
         let listener = Task.detached {
             for await request in mailbox.events.stream {
-                if case .cancel = request { worker.cancel() }
+                if case .cancel = request {
+                    worker.cancel()
+                    // Test-only ACK after arbitrary handlers return; off-main and outside locks.
+                    testingDidCancel?()
+                }
             }
         }
         self.listener = listener
@@ -63,9 +82,7 @@ private final class TranscriptOwnedAttempt: Sendable {
     }
 }
 
-/// One foreground attempt and one session-memory slot. Production has no engine in this slice.
-/// Lifecycle fencing is NOT credential admission: enabling Generate requires AccountManager
-/// admission, a live player-source binding and an admitted private input owner first.
+/// One joined foreground attempt and one account- and source-fenced session-memory slot.
 @MainActor @Observable
 public final class SessionTranscriptModel: SessionParticipant {
     public struct ParagraphID: Hashable, Sendable {
@@ -82,22 +99,42 @@ public final class SessionTranscriptModel: SessionParticipant {
     public private(set) var generation: UInt64 = 0
     public private(set) var isBusy = false
     public private(set) var failed = false
-    public var isAvailable: Bool { engine != nil }
+    public private(set) var limitationReached = false
+    public private(set) var unavailable: SpeechAssetStatus?
+    public var isAvailable: Bool { engine != nil || production?.isSupported == true }
 
     typealias Engine = @Sendable (PlaybackTimeline) async throws -> SessionTranscriptBuffer
 
-    private struct Session: Equatable {
+    struct Session: Equatable, Sendable {
         let identity: SessionIdentity
         let id: UInt64
         let activation = UUID()
     }
 
-    private struct Binding {
+    @MainActor final class Binding {
         let control: any PlayerPlaybackControlling
         let bindingGeneration: Int
         let startGeneration: Int
         let key: MediaKey
         let timeline: PlaybackTimeline
+
+        init(
+            control: any PlayerPlaybackControlling, bindingGeneration: Int, startGeneration: Int,
+            key: MediaKey, timeline: PlaybackTimeline
+        ) {
+            self.control = control
+            self.bindingGeneration = bindingGeneration
+            self.startGeneration = startGeneration
+            self.key = key
+            self.timeline = timeline
+        }
+    }
+
+    struct Completed: Sendable {
+        let transcript: TimedTranscript
+        let binding: Binding
+        let input: TranscriptionInputOwner?
+        let admission: SessionTranscriptGeneration.Admission?
     }
 
     private struct Slot {
@@ -106,25 +143,52 @@ public final class SessionTranscriptModel: SessionParticipant {
         let generation: UInt64
         let transcript: TimedTranscript
         let paragraphIDs: [ParagraphID]
+        let input: TranscriptionInputOwner?
+        let admission: SessionTranscriptGeneration.Admission?
     }
 
-    private let playback: CurrentPlayback
+    let playback: CurrentPlayback
     private let engine: Engine?
-    private var session: Session?
+    let production: SessionTranscriptGeneration?
+    var session: Session?
     private var slot: Slot?
+    private var attemptKey: MediaKey?
     private var lastSought: ParagraphID?
+    @ObservationIgnored private var testingDidCancelAttempt: (@Sendable () -> Void)?
     @ObservationIgnored private var attempt: TranscriptOwnedAttempt?
     @ObservationIgnored private var join: Task<Void, Never>?
 
-    /// No production caller can supply generated text or enable transcription yet.
+    /// Engine-free for previews, fixtures and hosts without account/download services.
     public init(playback: CurrentPlayback) {
         self.playback = playback
         engine = nil
+        production = nil
     }
 
     init(playback: CurrentPlayback, engine: @escaping Engine) {
         self.playback = playback
         self.engine = engine
+        production = nil
+    }
+
+    /// Trusted composition only: callers cannot inject generated text or source authority.
+    public init(
+        playback: CurrentPlayback, accounts: AccountManager, lifecycle: SessionLifecycle,
+        downloads: DownloadManager
+    ) {
+        self.playback = playback
+        engine = nil
+        production = SessionTranscriptGeneration(accounts: accounts, lifecycle: lifecycle, downloads: downloads)
+    }
+
+    init(
+        playback: CurrentPlayback, production: SessionTranscriptGeneration,
+        testingDidCancelAttempt: (@Sendable () -> Void)? = nil
+    ) {
+        self.playback = playback
+        engine = nil
+        self.production = production
+        self.testingDidCancelAttempt = testingDidCancelAttempt
     }
 
     public func sessionDidStart(_ context: SessionContext) async {
@@ -148,42 +212,98 @@ public final class SessionTranscriptModel: SessionParticipant {
         slot = nil
         lastSought = nil
         failed = false
+        unavailable = nil
+        limitationReached = false
         // Never touch engine Task status locks on MainActor, including via await registration.
         attempt?.mailbox.request(.cancel)
     }
 
     @discardableResult public func generate(for key: MediaKey) -> Bool {
-        guard let engine, !isBusy, let session,
+        guard isAvailable, !isBusy, let session,
             session.identity.connectionID == key.serverConnectionID,
             let binding = capture(key: key)
         else { return false }
+        // Capture the ORIGINAL proof synchronously, before reserving or suspending.
+        let admission = production?.capture(identity: session.identity, sessionID: session.id)
+        guard production == nil || admission != nil else { return false }
         cancel()
         let token = generation
         isBusy = true
-        let attempt = TranscriptOwnedAttempt(engine: engine, timeline: binding.timeline)
+        attemptKey = key
+        let timeline = binding.timeline
+        let engine = engine
+        let production = production
+        let attempt = TranscriptOwnedAttempt(testingDidCancel: testingDidCancelAttempt) {
+            [weak self] checkCancellation in
+            if let engine {
+                var buffer = try await engine(timeline)
+                let index = try buffer.finish(timeline: timeline)
+                return Completed(transcript: index, binding: binding, input: nil, admission: nil)
+            }
+            guard let production, let admission, let self else { throw CancellationError() }
+            let prepared = try await self.prepare(
+                production: production, admission: admission, session: session, token: token, original: binding,
+                checkCancellation: checkCancellation)
+            do {
+                try checkCancellation()
+                try admission.checkPermission()
+                let index = try await prepared.adapter.transcribe(prepared.input)
+                return Completed(
+                    transcript: index, binding: prepared.binding, input: prepared.input, admission: admission)
+            } catch {
+                // Safe no-op if the real usage scope already consumed and joined the hold.
+                await prepared.input.abandonBeforeStart()
+                throw error
+            }
+        }
         self.attempt = attempt
         let completion = attempt.completion
         join = Task { [weak self] in
             var events = completion.makeAsyncIterator()
             guard let outcome = await events.next(), let self else { return }
-            if self.generation == token, self.session == session, self.matches(binding) {
+            if self.generation == token, self.session == session,
+                admission.map({ production?.isCurrent($0) == true }) ?? true
+            {
                 switch outcome {
-                case .success(let transcript):
-                    let paragraphIDs = transcript.cues.indices.map {
-                        ParagraphID(generation: token, cueIndex: $0)
+                case .success(let result):
+                    if self.matches(result.binding, input: result.input) {
+                        let paragraphIDs = result.transcript.cues.indices.map {
+                            ParagraphID(generation: token, cueIndex: $0)
+                        }
+                        self.slot = Slot(
+                            session: session, binding: result.binding, generation: token,
+                            transcript: result.transcript, paragraphIDs: paragraphIDs,
+                            input: result.input, admission: result.admission)
                     }
-                    self.slot = Slot(
-                        session: session, binding: binding, generation: token,
-                        transcript: transcript, paragraphIDs: paragraphIDs)
-                case .failure:
-                    self.failed = true
+                case .failure(let error):
+                    if let error = error as? SpeechFileError, case .unavailable(let status) = error {
+                        self.unavailable = status
+                    } else if (error as? SpeechFileError) == .inputLimitExceeded
+                        || (error as? AudioSnapshotError) == .limitExceeded
+                        || (error as? TranscriptValidationError) == .limitExceeded
+                    {
+                        self.limitationReached = true
+                    } else if !(error is CancellationError) {
+                        self.failed = true
+                    }
                 }
             }
             self.attempt = nil
             self.join = nil
             self.isBusy = false
+            self.attemptKey = nil
         }
         return true
+    }
+
+    public func dismiss(for key: MediaKey) {
+        // Attempt identity survives link's .starting phase, when capture(key:) cannot succeed.
+        if isBusy {
+            if attemptKey == key { cancel() }
+            return
+        }
+        // Closing a valid completed presentation keeps the one session-memory slot for reopening.
+        if slot?.binding.key == key, validSlot(key: key) == nil { cancel() }
     }
 
     func waitForAttempt() async { await join?.value }
@@ -232,7 +352,9 @@ public final class SessionTranscriptModel: SessionParticipant {
         else { return }
         let target = slot.transcript.cues[id.cueIndex].start
         // Same MainActor turn as the await; call the CAPTURED control, never the forwarding facade.
-        guard matches(slot.binding) else { return }
+        guard matches(slot.binding, input: slot.input),
+            slot.admission.map({ production?.isCurrent($0) == true }) ?? true
+        else { return }
         lastSought = id
         _ = await slot.binding.control.seek(to: target)
         // Nil means superseded. No retry, playback-intent restoration or separate progress write.
@@ -240,12 +362,13 @@ public final class SessionTranscriptModel: SessionParticipant {
 
     private func validSlot(key: MediaKey) -> Slot? {
         guard let slot, slot.session == session, slot.generation == generation,
-            slot.binding.key == key, matches(slot.binding)
+            slot.binding.key == key, matches(slot.binding, input: slot.input),
+            slot.admission.map({ production?.isCurrent($0) == true }) ?? true
         else { return nil }
         return slot
     }
 
-    private func capture(key: MediaKey) -> Binding? {
+    func capture(key: MediaKey) -> Binding? {
         guard playback.phase == .loaded, playback.mediaKey == key,
             let control = playback.current, let timeline = playback.timeline
         else { return nil }
@@ -254,9 +377,10 @@ public final class SessionTranscriptModel: SessionParticipant {
             startGeneration: playback.startGeneration, key: key, timeline: timeline)
     }
 
-    private func matches(_ binding: Binding) -> Bool {
+    func matches(_ binding: Binding, input: TranscriptionInputOwner? = nil) -> Bool {
         playback.current === binding.control && playback.bindingGeneration == binding.bindingGeneration
             && playback.startGeneration == binding.startGeneration && playback.mediaKey == binding.key
             && playback.timeline == binding.timeline && playback.phase == .loaded
+            && (input.map { playback.loadedAudioSet === $0.binding } ?? true)
     }
 }
