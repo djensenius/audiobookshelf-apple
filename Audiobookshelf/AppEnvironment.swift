@@ -79,6 +79,7 @@ final class AppEnvironment {
     ///   - downloadPreflight: Checks each download's redirects before its task is made.
     ///   - covers: Where the cover pipeline fetches and caches covers.
     ///   - realtime: Whether sessions open the realtime socket; a fixture launch has no server for it.
+    ///   - enableTranscription: Disable real Generate in fixture launches, even with account/download services.
     ///   - refreshActivity: The best-effort system background grant each account's token refresh
     ///     holds (#907); the system's on iOS, `nil` on the Mac. Tests pass a fake.
     init(
@@ -89,7 +90,7 @@ final class AppEnvironment {
         makeDownloadSession: @escaping DownloadSessionFactory = DownloadEngine.backgroundSession(),
         makeForegroundDownloadSession: DownloadSessionFactory? = DownloadEngine.foregroundSession(),
         downloadPreflight: any DownloadRedirectPreflighting = DownloadRedirectPreflight(),
-        covers: CoverSource = .app, realtime: Bool = true,
+        covers: CoverSource = .app, realtime: Bool = true, enableTranscription: Bool = true,
         refreshActivity: (any BackgroundActivity)? = AppPlayback.makeRefreshActivity()
     ) {
         let dataStack: DataStack?
@@ -154,7 +155,9 @@ final class AppEnvironment {
         // Before playback, whose progress reaches the library's cache. The library's item actions
         // share playback's writer, binding and media leases (#368), so those are made first.
         let current = CurrentPlayback()
-        let transcription = Self.makeTranscription(playback: current)
+        let transcription = Self.makeTranscription(
+            playback: current, accounts: accounts, lifecycle: lifecycle, downloads: downloads?.manager,
+            enabled: enableTranscription)
         self.transcription = transcription
         lifecycle.register(transcription, stage: .progressSource)
         let mediaLeases = MediaLeases()

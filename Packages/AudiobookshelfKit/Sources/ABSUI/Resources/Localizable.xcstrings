@@ -194511,247 +194511,498 @@
         "ar" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "be" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "bg" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "bn" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "ca" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "cs" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "el" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "et" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "gu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "he" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "hu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "is" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "lt" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "lv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "sk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "sl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "ta" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated within the session limits. Playback is unchanged."
+            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+          }
+        }
+      }
+    },
+    "MessageTranscriptLimitsReached" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This audio or transcript exceeds the experimental work limits. Nothing was truncated. Audio may be unloaded; reopen the book in the player to listen again."
           }
         }
       }
@@ -195264,247 +195515,1251 @@
         "ar" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "be" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "bg" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "bn" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "ca" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "cs" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "el" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "et" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "gu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "he" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "hu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "is" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "lt" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "lv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "sk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "sl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "ta" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Generated text lasts only this app session. Restarting may require transcription again. Paragraph timing is approximate."
+            "value" : "Generated text lasts only while this view and app session remain open. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Uses your current locale with installed Speech assets only; Apple may manage shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
+          }
+        }
+      }
+    },
+    "MessageTranscriptSpeechDownloading" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are still downloading. Try again after they are installed."
+          }
+        }
+      }
+    },
+    "MessageTranscriptSpeechNotInstalled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech assets for the requested locale are not installed. No installation was requested."
+          }
+        }
+      }
+    },
+    "MessageTranscriptSpeechUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Speech asset readiness could not be confirmed. No installation was requested."
+          }
+        }
+      }
+    },
+    "MessageTranscriptSpeechUnsupported" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "On-device Speech is unavailable for the requested locale or this device."
           }
         }
       }

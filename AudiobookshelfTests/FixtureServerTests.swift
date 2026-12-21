@@ -298,6 +298,8 @@ struct FixtureServerTests {
         try FileManager.default.createDirectory(at: leftover, withIntermediateDirectories: true)
         let environment = FixtureServer.environment()
         #expect(environment.downloads != nil)
+        #expect(environment.accounts != nil)
+        #expect(!environment.transcription.isAvailable)
         #expect(!FileManager.default.fileExists(atPath: leftover.path))
         #expect(FixtureServer.downloadsDirectory.path.hasPrefix(URL.temporaryDirectory.path))
     }

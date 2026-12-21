@@ -1,0 +1,524 @@
+#if os(macOS)
+    import ABSCore
+    import ABSPlayback
+    import AVFoundation
+    import Darwin
+    import Foundation
+    import Observation
+    import Synchronization
+    import Testing
+
+    @testable import ABSAPI
+    @testable import ABSAppModel
+    @testable import ABSData
+    @testable import ABSDownloads
+
+    // Sample synchronously on the caller's thread without hopping executors.
+    private func generateTestIsOnMainThread() -> Bool { Thread.isMainThread }
+
+    private actor GenerateGate {
+        nonisolated let entered = AsyncStream<Void>.makeStream()
+        private var release: CheckedContinuation<Void, Never>?
+        func wait() async {
+            await withCheckedContinuation {
+                release = $0
+                entered.continuation.yield(())
+            }
+        }
+        func open() { release?.resume(); release = nil }
+    }
+
+    @MainActor @Observable
+    private final class GenerateAccounts: AccountSessionSource {
+        let accounts: AccountManager
+        let store: ServerConnectionStore
+        let keychain = InMemoryKeychain()
+        let host = UUID().uuidString.lowercased() + ".generate.test"
+
+        init() throws {
+            store = ServerConnectionStore(modelContainer: try DataStack(location: .inMemory).container)
+            accounts = AccountManager(
+                store: store, keychain: keychain,
+                validator: ServerValidator(sessionConfiguration: { StubURLProtocol.sessionConfiguration() }),
+                sessionConfiguration: { StubURLProtocol.sessionConfiguration() })
+            StubURLProtocol.register(host: host) { request in
+                switch request.url?.path {
+                case "/status":
+                    .json(#"{"app":"audiobookshelf","serverVersion":"2.26.0","isInit":true,"authMethods":["local"]}"#)
+                case "/login", "/api/authorize":
+                    .json(
+                        #"{"user":{"id":"reader","username":"reader","type":"admin","accessToken":"access","refreshToken":"refresh"},"serverSettings":{"version":"2.26.0"}}"#
+                    )
+                default: .json("{}", status: 404)
+                }
+            }
+        }
+
+        func signIn() async throws {
+            let validated = try await ServerValidator(sessionConfiguration: { StubURLProtocol.sessionConfiguration() })
+                .validate(address: "https://" + host)
+            try await accounts.connect(local: validated, username: "reader", password: "fixture")
+        }
+        var phase: AccountSessionPhase {
+            guard let user = accounts.state.user else { return .signedOut }
+            return .active(SessionIdentity(connectionID: user.connectionID, userID: user.userId), isOffline: false)
+        }
+        var client: APIClient? { accounts.client }
+        func readerActivation(for identity: SessionIdentity) -> ReaderAccountActivation? {
+            accounts.readerActivation(for: identity)
+        }
+        func endActivation(of identity: SessionIdentity) { accounts.endActivation(of: identity.connectionID) }
+        func restore() async throws {}
+        func logout() async -> URL? { await accounts.logout() }
+        func `switch`(to id: UUID) async throws { try await accounts.switch(to: id) }
+        func remove(_ id: UUID) async throws -> URL? { try await accounts.remove(id) }
+    }
+
+    /// Real generated audio, shared-store provenance and protected issuer. No fabricated binding.
+    private final class GenerateInput: Sendable {
+        private struct Engine: DownloadEngineControlling {
+            var updates: AsyncStream<DownloadUpdate> { AsyncStream { $0.finish() } }
+            var progress: AsyncStream<DownloadProgress> { AsyncStream { $0.finish() } }
+            func start(partIDs: [UUID]) async {}
+            func stop(partIDs: [UUID], keepingResumeData: Bool) async {}
+            func attachSurvivingTransfers() async -> Bool { false }
+            func pause(recordID: UUID) async throws -> Bool { false }
+            func resume(recordID: UUID) async throws -> Bool { false }
+            func resume(recordID: UUID, unlessQuiescedSince generation: Int) async throws -> Bool { false }
+            func quiesceGeneration() async -> Int { 0 }
+            func hasQuiesced(connectionID: UUID, since generation: Int) async -> Bool { false }
+        }
+        private struct Capacity: StorageCapacityProviding {
+            func availableCapacity() async throws -> Int64 { .max }
+        }
+        let root: URL
+        let manager: DownloadManager
+        let storage: AudioSnapshotStorage
+        let key: MediaKey
+        let address: String
+
+        init(
+            connections: ServerConnectionStore, connection: ServerConnectionDTO,
+            hooks: AudioSnapshotNamespace.Hooks = .init()
+        ) async throws {
+            let canonical = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+            defer { free(canonical) }
+            let root = URL(filePath: String(cString: canonical), directoryHint: .isDirectory)
+                .appending(path: "generate-input-" + UUID().uuidString)
+            var installed = false
+            defer { if !installed { try? FileManager.default.removeItem(at: root) } }
+            let data = root.appending(path: "Data")
+            let library = data.appending(path: "Library")
+            let support = library.appending(path: "Application Support")
+            for directory in [root, data, library, support, library.appending(path: "Caches")] {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            }
+            let locations = DownloadLocations(root: support)
+            try locations.prepare()
+            let audio = root.appending(path: "generated.caf")
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+            buffer.frameLength = 16_000
+            let samples = try #require(buffer.floatChannelData)[0]
+            samples.update(repeating: 0, count: 16_000)
+            do {
+                let file = try AVAudioFile(forWriting: audio, settings: format.settings)
+                try file.write(from: buffer)
+            }
+            let metadata = FileMetadata(
+                filename: "generated.caf", ext: ".caf", path: "/generated.caf", size: try Data(contentsOf: audio).count)
+            let book = LibraryItem(
+                id: "generated", libraryId: "library", mediaType: .book,
+                media: .book(
+                    Book(
+                        id: "book", libraryItemId: "generated", metadata: BookMetadata(title: "Generated"),
+                        audioFiles: [
+                            AudioFile(index: 1, ino: "one", metadata: metadata, duration: 2, mimeType: "audio/x-caf")
+                        ],
+                        tracks: [
+                            AudioTrack(
+                                index: 1, startOffset: 7, duration: 2, contentUrl: "/generated.caf",
+                                mimeType: "audio/x-caf", metadata: metadata)
+                        ])))
+            let downloads = DownloadStore(modelContainer: connections.modelContainer)
+            let items = LocalItemStore(sharingWith: downloads)
+            var record = try DownloadPlanner(locations: locations).plan(
+                item: book, episodeID: nil, connectionID: connection.id, existingCoverPath: nil)
+            for index in record.parts.indices {
+                record.parts[index].state = .completed
+                record.parts[index].bytesWritten = record.parts[index].expectedBytes
+            }
+            let item = try await items.upsertFromDownload(record)
+            let destination = try locations.fileURL(
+                forRelativePath: #require(item.files.first { $0.kind == .audio }).relativePath)
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: audio, to: destination)
+            let manager = DownloadManager(
+                store: downloads, localItems: items, engine: Engine(), locations: locations, capacity: Capacity())
+            let storage = try AudioSnapshotStorage(
+                locations: locations, fixture: .structuralFixture(dataDirectory: data), capacity: Capacity(),
+                hooks: hooks)
+            manager.audioSets.install(storage)
+            self.manager = manager
+            self.storage = storage
+            self.root = root
+            key = MediaKey(serverConnectionID: connection.id, libraryItemId: book.id)
+            address = connection.address
+            installed = true
+        }
+        func issue() async throws -> TranscriptionInputOwner {
+            try await manager.issueTranscriptionInput(key: key, serverAddress: address, serverUserID: "reader")
+        }
+        deinit { try? FileManager.default.removeItem(at: root) }
+    }
+
+    @MainActor @Suite(.timeLimit(.minutes(1)))
+    struct SessionTranscriptGenerationTests {
+        private struct Harness {
+            let source: GenerateAccounts
+            let lifecycle: SessionLifecycle
+            let input: GenerateInput
+            let control: FakePlaybackControl
+            let current: CurrentPlayback
+            let model: SessionTranscriptModel
+        }
+
+        private func setup(
+            hooks: AudioSnapshotNamespace.Hooks = .init(), beforeCredentialRead: (@Sendable () async -> Void)? = nil,
+            didCancel: (@Sendable () -> Void)? = nil, speech: SessionSpeechTranscriber.Stream? = nil
+        ) async throws -> Harness {
+            let source = try GenerateAccounts()
+            try await source.signIn()
+            let input = try await GenerateInput(
+                connections: source.store, connection: #require(source.accounts.activeConnection), hooks: hooks)
+            let lifecycle = SessionLifecycle(source: source)
+            let current = CurrentPlayback()
+            let control = FakePlaybackControl()
+            control.load(FakePlaybackControl.bookSession(), at: 7.5, playing: false)
+            control.mediaKey = input.key
+            control.timeline = PlaybackTimeline(tracks: [AudioTrack(startOffset: 7, duration: 2)], chapters: [])
+            control.linksIssuedAudio = true
+            current.bind(control)
+            let defaultSpeech: SessionSpeechTranscriber.Stream = { url, _, limits, _, sink in
+                #expect(!generateTestIsOnMainThread())
+                #expect(limits.maxFrames == 16_588_800_000 && limits.maxDuration == 86_400)
+                #expect(limits.maxFileBytes == 4 * 1024 * 1024 * 1024)
+                await MainActor.run {
+                    #expect(control.linkCount == 1 && control.startGeneration == 1)
+                    #expect(control.loadedAudioSet?.entries.first?.url == url)
+                }
+                let file = try AVAudioFile(forReading: url)
+                _ = try SpeechFileTranscriber.inputDuration(
+                    frames: file.length, rate: file.processingFormat.sampleRate, limits: limits)
+                try await sink(.init(text: "Genuine captured audio", start: 0, end: 1))
+            }
+            let production = SessionTranscriptGeneration(
+                accounts: source.accounts, lifecycle: lifecycle, downloads: input.manager,
+                testingBeforeCredentialRead: beforeCredentialRead, testingSpeech: speech ?? defaultSpeech)
+            let model = SessionTranscriptModel(
+                playback: current, production: production, testingDidCancelAttempt: didCancel)
+            lifecycle.register(model, stage: .progressSource)
+            await lifecycle.start()
+            return Harness(
+                source: source, lifecycle: lifecycle, input: input, control: control, current: current, model: model)
+        }
+
+        @Test func explicitGenerateLinksBeforeSpeechAndCapturesPostLinkGeneration() async throws {
+            let harness = try await setup()
+            let requests = StubURLProtocol.requests(host: harness.source.host).count
+            let start = harness.current.startGeneration
+            #expect(harness.control.linkCount == 0)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.control.calls.isEmpty)
+            #expect(harness.model.generate(for: harness.input.key))
+            #expect(harness.model.isBusy)
+            #expect(!harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            #expect(harness.current.startGeneration == start + 1)
+            #expect(harness.control.linkCount == 1)
+            #expect(harness.current.loadedAudioSet != nil)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Genuine captured audio"]
+            )
+            #expect(harness.model.transcript(for: harness.input.key)?.cues.first?.start == 7)
+            #expect(harness.control.currentTime == 7.5 && !harness.control.isPlaybackRequested)
+            let id = try #require(harness.model.paragraphID(at: 0, for: harness.input.key))
+            await harness.model.userRead(id, for: harness.input.key)
+            #expect(harness.control.calls == [.seek(7)])
+            #expect(!harness.control.isPlaybackRequested)
+            #expect(StubURLProtocol.requests(host: harness.source.host).count == requests)
+        }
+
+        @Test func credentialAwaitRetainsOriginalActivationEvenWhenLifecycleStillLooksReady() async throws {
+            let gate = GenerateGate()
+            let harness = try await setup(beforeCredentialRead: { await gate.wait() })
+            let ready = try #require(harness.lifecycle.readerContentReadiness?.session)
+            let activation = try #require(ready.readerActivation)
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            // Real account epoch revocation, before a coalesced lifecycle transition reconciles.
+            harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
+            #expect(harness.lifecycle.isReady(identity: ready.identity, sessionID: ready.sessionID))
+            #expect(!activation.isCurrent)
+            #expect(harness.source.accounts.readerActivation(for: ready.identity) != activation)
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy && !harness.model.failed)
+            #expect(harness.control.linkCount == 0 && harness.control.calls.isEmpty)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            // No input owner/hold was acquired by stale account admission.
+            let input = try await harness.input.issue()
+            await input.abandonBeforeStart()
+        }
+
+        @Test func credentialAwaitCannotUpgradeToARealSameAccountReauthentication() async throws {
+            let gate = GenerateGate()
+            let harness = try await setup(beforeCredentialRead: { await gate.wait() })
+            let ready = try #require(harness.lifecycle.readerContentReadiness?.session)
+            let original = try #require(ready.readerActivation)
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            // Actual AccountManager sign-in replaces the credential instance under the held read.
+            // The stub even reuses token strings, so token equality cannot be our authority.
+            try await harness.source.signIn()
+            #expect(harness.source.accounts.activeConnection?.id == ready.identity.connectionID)
+            #expect(!original.isCurrent)
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy && harness.control.linkCount == 0)
+            #expect(harness.model.transcript(for: harness.input.key) == nil && harness.control.calls.isEmpty)
+        }
+
+        @Test func credentialReadUsesOnlyExistingTokenWithoutNetworkOrVaultMutation() async throws {
+            let gate = GenerateGate()
+            let harness = try await setup(beforeCredentialRead: { await gate.wait() })
+            let vault = CredentialVault(keychain: harness.source.keychain)
+            let before = try vault.credentials(for: harness.input.key.serverConnectionID)
+            let requests = StubURLProtocol.requests(host: harness.source.host).count
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            #expect(harness.control.linkCount == 0 && harness.model.isBusy)
+            await gate.open()
+            await harness.model.waitForAttempt()
+            let after = try vault.credentials(for: harness.input.key.serverConnectionID)
+            #expect(before.session == after.session && before.sessionInstanceID == after.sessionInstanceID)
+            #expect(before.customHeaders == after.customHeaders)
+            #expect(StubURLProtocol.requests(host: harness.source.host).count == requests)
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+        }
+
+        @Test func cancellationDuringRealIssueJoinsBeforeNextAttemptAndNeverLinks() async throws {
+            let gate = GenerateGate()
+            let calls = Mutex(0)
+            var hooks = AudioSnapshotNamespace.Hooks()
+            hooks.beforeCapture = { await gate.wait() }
+            let harness = try await setup(hooks: hooks, speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            harness.model.handle(scenePhase: .background)
+            #expect(harness.model.isBusy)
+            #expect(!harness.model.generate(for: harness.input.key))
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy && harness.control.linkCount == 0)
+            #expect(calls.withLock { $0 } == 0 && harness.control.calls.isEmpty)
+            // Second actual capture is possible only after the first creator/cleanup joined.
+            #expect(harness.model.generate(for: harness.input.key))
+            _ = await entered.next()
+            harness.model.cancel()
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy)
+        }
+
+        // Cancel-sensitive orchestration fake, NOT a real-coordinator runtime qualification.
+        @Test(arguments: ["cancel", "dismiss", "background", "pause", "stop", "activation", "rebind"])
+        func staleDuringExplicitLinkAbandonsBeforeSpeech(change: String) async throws {
+            let gate = GenerateGate()
+            let calls = Mutex(0)
+            let cancelled = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let harness = try await setup(
+                didCancel: {
+                    cancelled.continuation.yield(Thread.isMainThread)
+                    cancelled.continuation.finish()
+                }, speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
+            harness.control.isPlaying = true
+            harness.control.isPlaybackRequested = true
+            harness.control.linkHold = { await gate.wait() }
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            switch change {
+            case "cancel": harness.model.cancel()
+            case "dismiss": harness.model.dismiss(for: harness.input.key)
+            case "background": harness.model.handle(scenePhase: .background)
+            case "pause":
+                harness.model.cancel()
+                harness.control.pause()
+            case "stop":
+                harness.model.cancel()
+                harness.control.stop(reason: .user)
+            case "activation": harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
+            default: harness.current.bind(harness.control)
+            }
+            if ["cancel", "dismiss", "background", "pause", "stop"].contains(change) {
+                var acknowledgments = cancelled.stream.makeAsyncIterator()
+                // Actual worker.cancel() returned while the link is STILL held. No sleep/poll.
+                let handlerWasMain = await acknowledgments.next()
+                #expect(handlerWasMain == false)
+            }
+            #expect(harness.model.isBusy)
+            #expect(!harness.model.generate(for: harness.input.key))
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.control.linkTaskWasCancelled)
+            #expect(calls.withLock { $0 } == 0)
+            #expect(!harness.model.isBusy && harness.model.transcript(for: harness.input.key) == nil)
+            if change == "stop" {
+                #expect(harness.control.phase == .idle && harness.control.loadedAudioSet == nil)
+                #expect(!harness.control.isPlaybackRequested && harness.control.calls == [.stop(.user)])
+            } else {
+                #expect(harness.control.phase == .loaded && harness.control.loadedAudioSet != nil)
+                #expect(harness.control.isPlaybackRequested == (change != "pause"))
+                #expect(harness.control.isPlaying == (change != "pause"))
+                #expect(harness.control.currentTime == 7.5)
+                #expect(harness.control.calls == (change == "pause" ? [.pause] : []))
+            }
+            // The player may retain the binding, but never a never-started Speech hold.
+            let urls = harness.control.linkAttemptedURLs
+            harness.control.loadedAudioSet = nil
+            try await harness.input.storage.retryCleanup()
+            #expect(!urls.isEmpty && urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            let next = try await harness.input.issue()
+            await next.abandonBeforeStart()
+        }
+
+        @Test func sameMetadataDifferentGenuineBindingCannotReadOrSeekAndDismissReleasesSlotOwner() async throws {
+            let harness = try await setup()
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            let id = try #require(harness.model.paragraphID(at: 0, for: harness.input.key))
+            weak var original = harness.control.loadedAudioSet
+            let other = try await GenerateInput(
+                connections: harness.source.store, connection: #require(harness.source.accounts.activeConnection))
+            let input = try await other.issue()
+            await input.abandonBeforeStart()
+            #expect(input.binding.key == harness.control.loadedAudioSet?.key)
+            #expect(input.binding.entries.map(\.track) == harness.control.loadedAudioSet?.entries.map(\.track))
+            harness.control.loadedAudioSet = input.binding
+            #expect(original != nil)  // The completed slot still owns its ORIGINAL issued input.
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.model.currentParagraph(for: harness.input.key) == nil)
+            #expect(harness.model.paragraphIDs(for: harness.input.key).isEmpty)
+            await harness.model.userRead(id, for: harness.input.key)
+            #expect(harness.control.calls.isEmpty)
+            harness.model.dismiss(for: harness.input.key)
+            #expect(original == nil)
+            #expect(harness.control.loadedAudioSet === input.binding)
+        }
+
+        @Test func dismissalDropsTextButDoesNotUnlinkThePlayersLazySource() async throws {
+            let harness = try await setup()
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            weak var binding = harness.control.loadedAudioSet
+            let urls = try #require(binding).entries.map(\.url)
+            harness.model.dismiss(for: harness.input.key)
+            #expect(harness.model.transcript(for: harness.input.key) == nil && binding != nil)
+            try await harness.input.storage.retryCleanup()
+            #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            harness.control.loadedAudioSet = nil
+            #expect(binding == nil)
+            try await harness.input.storage.retryCleanup()
+            #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        }
+
+        @Test func linkFailureHasNoSpeechSeekOrOrdinaryFallback() async throws {
+            let calls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
+            harness.control.linkFails = true
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            #expect(harness.control.phase == .unloaded)
+            #expect(harness.model.failed && !harness.model.isBusy)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(calls.withLock { $0 } == 0 && harness.control.calls.isEmpty)
+            let next = try await harness.input.issue()
+            await next.abandonBeforeStart()
+        }
+
+        @Test(arguments: [SpeechAssetStatus.unsupported, .supported, .downloading, .unknown])
+        func unavailableSpeechRemainsTypedAndNeverPublishes(status: SpeechAssetStatus) async throws {
+            let harness = try await setup(speech: { _, _, _, _, _ in throw SpeechFileError.unavailable(status) })
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            #expect(harness.model.unavailable == status && !harness.model.failed)
+            #expect(!harness.model.isBusy && harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.control.calls.isEmpty)
+        }
+
+        @Test func completedTextAndSeekRejectOriginalAccountActivationRevocation() async throws {
+            let harness = try await setup()
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            let id = try #require(harness.model.paragraphID(at: 0, for: harness.input.key))
+            harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.model.currentParagraph(for: harness.input.key) == nil)
+            #expect(harness.model.paragraphIDs(for: harness.input.key).isEmpty)
+            await harness.model.userRead(id, for: harness.input.key)
+            #expect(harness.control.calls.isEmpty && harness.control.currentTime == 7.5)
+        }
+
+        @Test(arguments: ["file", "snapshot", "transcript"])
+        func limitRefusalIsTypedAndNeverReturnsPartialText(kind: String) async throws {
+            // Error classification only: the Speech-boundary injection is NOT a large-file capture test.
+            let harness = try await setup(speech: { _, _, _, _, _ in
+                switch kind {
+                case "snapshot": throw AudioSnapshotError.limitExceeded
+                case "transcript": throw TranscriptValidationError.limitExceeded
+                default: throw SpeechFileError.inputLimitExceeded
+                }
+            })
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            #expect(harness.model.limitationReached && !harness.model.failed)
+            #expect(!harness.model.isBusy && harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.control.calls.isEmpty)
+            let urls = try #require(harness.control.loadedAudioSet).entries.map(\.url)
+            harness.control.loadedAudioSet = nil
+            try await harness.input.storage.retryCleanup()
+            #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        }
+
+        @Test(arguments: ["activation", "rebind", "dismiss"])
+        func ignoredSpeechBoundaryCannotPublishAfterAwait(change: String) async throws {
+            let gate = GenerateGate()
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                await gate.wait()
+                try await sink(.init(text: "late", start: 0, end: 1))
+            })
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            switch change {
+            case "activation": harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
+            case "rebind": harness.current.bind(harness.control)
+            default: harness.model.dismiss(for: harness.input.key)
+            }
+            #expect(harness.model.isBusy)
+            #expect(!harness.model.generate(for: harness.input.key))
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy && !harness.model.failed)
+            #expect(harness.model.transcript(for: harness.input.key) == nil && harness.control.calls.isEmpty)
+        }
+    }
+#endif

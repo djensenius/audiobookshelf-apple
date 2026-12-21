@@ -1,9 +1,15 @@
 import ABSAppModel
+import ABSDownloads
 
 extension AppEnvironment {
-    static func makeTranscription(playback: CurrentPlayback) -> SessionTranscriptModel {
-        // Deliberately engine-free, including fixture launches. Real Generate must first acquire
-        // account admission, an actual player-source binding and a protected, bounded input copy.
-        SessionTranscriptModel(playback: playback)
+    static func makeTranscription(
+        playback: CurrentPlayback, accounts: AccountManager? = nil,
+        lifecycle: SessionLifecycle? = nil, downloads: DownloadManager? = nil, enabled: Bool = true
+    ) -> SessionTranscriptModel {
+        guard enabled, let accounts, let lifecycle, let downloads else {
+            return SessionTranscriptModel(playback: playback)
+        }
+        return SessionTranscriptModel(
+            playback: playback, accounts: accounts, lifecycle: lifecycle, downloads: downloads)
     }
 }

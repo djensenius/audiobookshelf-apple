@@ -1,0 +1,186 @@
+import ABSCore
+import ABSData
+import ABSDownloads
+import ABSPlayback
+import Foundation
+
+/// Module-owned admission and real input/Speech composition. No caller-supplied text in production.
+@MainActor
+final class SessionTranscriptGeneration {
+    struct Admission: Sendable {
+        let ready: ReadySession
+        let activation: ReaderAccountActivation
+        let address: String
+        let userID: String
+        let locale: Locale
+
+        /// Mutex-only activation check, plus the worker's cancellation flag. No account I/O here.
+        func checkPermission() throws {
+            try Task.checkCancellation()
+            guard activation.isCurrent else { throw CancellationError() }
+        }
+    }
+
+    private let accounts: AccountManager
+    private let lifecycle: SessionLifecycle
+    let downloads: DownloadManager
+    private let testingBeforeCredentialRead: (@Sendable () async -> Void)?
+    private let testingSpeech: SessionSpeechTranscriber.Stream?
+
+    var isSupported: Bool {
+        #if os(macOS)
+            true
+        #else
+            // The existing protected issuer is not qualified on iOS. Never remove its guard here.
+            false
+        #endif
+    }
+
+    init(accounts: AccountManager, lifecycle: SessionLifecycle, downloads: DownloadManager) {
+        self.accounts = accounts
+        self.lifecycle = lifecycle
+        self.downloads = downloads
+        testingSpeech = nil
+        testingBeforeCredentialRead = nil
+    }
+
+    /// Test-only Speech boundary; all credential admission, capture, ownership and linking stay real.
+    init(
+        accounts: AccountManager, lifecycle: SessionLifecycle, downloads: DownloadManager,
+        testingBeforeCredentialRead: (@Sendable () async -> Void)? = nil,
+        testingSpeech: @escaping SessionSpeechTranscriber.Stream
+    ) {
+        self.accounts = accounts
+        self.lifecycle = lifecycle
+        self.downloads = downloads
+        self.testingSpeech = testingSpeech
+        self.testingBeforeCredentialRead = testingBeforeCredentialRead
+    }
+
+    func capture(identity: SessionIdentity, sessionID: UInt64) -> Admission? {
+        guard let ready = lifecycle.readerContentReadiness?.session,
+            ready.identity.connectionID == identity.connectionID,
+            ready.identity.userID.utf8.elementsEqual(identity.userID.utf8), ready.sessionID == sessionID,
+            let activation = ready.readerActivation, activation.isCurrent,
+            let connection = accounts.activeConnection, connection.id == identity.connectionID,
+            connection.userId.utf8.elementsEqual(identity.userID.utf8)
+        else { return nil }
+        return Admission(
+            ready: ready, activation: activation, address: connection.address,
+            userID: connection.userId, locale: Locale.current)
+    }
+
+    func isCurrent(_ admission: Admission) -> Bool {
+        guard admission.activation.isCurrent,
+            lifecycle.isReady(identity: admission.ready.identity, sessionID: admission.ready.sessionID),
+            let connection = accounts.activeConnection, connection.id == admission.ready.identity.connectionID,
+            connection.address.utf8.elementsEqual(admission.address.utf8),
+            connection.userId.utf8.elementsEqual(admission.userID.utf8)
+        else { return false }
+        return true
+    }
+
+    func checkCredentials(_ admission: Admission) async throws {
+        try admission.checkPermission()
+        guard isCurrent(admission) else { throw CancellationError() }
+        // Only an existing access token read; never refresh, network or change saved credentials.
+        // The tuple (and bearer) are discarded in this expression, not retained by an attempt.
+        let beforeRead = testingBeforeCredentialRead
+        guard
+            try await accounts.downloadAccess(
+                for: admission.ready.identity.connectionID,
+                read: { client in
+                    if let beforeRead { await beforeRead() }
+                    return await client.currentAccessToken()
+                }) != nil
+        else { throw AccountError.notSignedIn }
+        try admission.checkPermission()
+        guard isCurrent(admission) else { throw CancellationError() }
+    }
+
+    func transcriber(
+        admission: Admission, checkCancellation: @escaping @Sendable () throws -> Void
+    ) -> SessionSpeechTranscriber {
+        let limits = SpeechFileLimits(
+            maxFileBytes: 4 * 1024 * 1024 * 1024, maxFrames: Int64(86_400) * 192_000,
+            maxDuration: 86_400, maxResults: 131_072, maxEvents: 262_145,
+            maxRuns: 65_536, maxTextBytes: 8 * 1024 * 1024)
+        let checkAuthority: @Sendable () throws -> Void = {
+            try checkCancellation()
+            try admission.checkPermission()
+        }
+        if let testingSpeech {
+            return SessionSpeechTranscriber(
+                locale: admission.locale, limits: limits, checkAuthority: checkAuthority,
+                testingStream: testingSpeech)
+        }
+        return SessionSpeechTranscriber(
+            locale: admission.locale, limits: limits, checkAuthority: checkAuthority)
+    }
+}
+
+extension SessionTranscriptModel {
+    struct Prepared: Sendable {
+        let input: TranscriptionInputOwner
+        let binding: Binding
+        let adapter: SessionSpeechTranscriber
+    }
+
+    func prepare(
+        production: SessionTranscriptGeneration, admission: SessionTranscriptGeneration.Admission,
+        session: Session, token: UInt64, original: Binding,
+        checkCancellation: @escaping @Sendable () throws -> Void
+    ) async throws -> Prepared {
+        @MainActor func checkOriginal() throws {
+            try checkCancellation()
+            try admission.checkPermission()
+            guard generation == token, self.session == session, production.isCurrent(admission), matches(original)
+            else { throw CancellationError() }
+        }
+        try checkOriginal()
+        try await production.checkCredentials(admission)
+        try checkOriginal()
+        // DownloadManager's actor owns capture; no UI/account object or callback enters its locks.
+        let input: TranscriptionInputOwner
+        do {
+            input = try await production.downloads.issueTranscriptionInput(
+                key: original.key, serverAddress: admission.address, serverUserID: admission.userID)
+        } catch AudioSnapshotError.unsupportedPlatform {
+            throw SpeechFileError.unavailable(.unsupported)
+        }
+        do {
+            try checkOriginal()
+            // Own and join this unstructured MainActor command: cancelling Speech preparation
+            // must not cancel a playback reload after teardown. New player commands still win.
+            let link = Task { @MainActor in
+                try checkOriginal()  // Recheck admission before a delayed task starts any link.
+                return await self.playback.linkAudioSet(input.binding)
+            }
+            let linked = try await link.value
+            try checkCancellation()
+            try admission.checkPermission()
+            guard generation == token, self.session == session, production.isCurrent(admission),
+                playback.current === original.control, playback.bindingGeneration == original.bindingGeneration,
+                playback.mediaKey == original.key
+            else { throw CancellationError() }
+            guard linked else { throw GenerationError.linkFailed }
+            // A successful explicit link increments startGeneration. Snapshot only AFTER it.
+            guard playback.loadedAudioSet === input.binding, let final = capture(key: original.key),
+                matches(final, input: input)
+            else { throw CancellationError() }
+            return Prepared(
+                input: input, binding: final,
+                adapter: production.transcriber(admission: admission, checkCancellation: checkCancellation))
+        } catch {
+            // Abandonment can do blocking cleanup; join it off-main even on stale/cancelled work.
+            await Self.abandon(input)
+            throw error
+        }
+    }
+
+    private enum GenerationError: Error { case linkFailed }
+
+    nonisolated private static func abandon(_ input: TranscriptionInputOwner) async {
+        await input.abandonBeforeStart()
+    }
+}

@@ -110,6 +110,7 @@ struct TranscriptView: View {
             }
             .absBackground()
         }
+        .onDisappear { model.dismiss(for: key) }
         .frame(minWidth: 300, minHeight: 400)
     }
 
@@ -140,10 +141,28 @@ struct TranscriptView: View {
                     Text(verbatim: L10n.string("ButtonCancel"))
                 }
             }
+            if let status = model.unavailable {
+                Text(verbatim: L10n.string(Self.unavailableKey(status)))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            if model.limitationReached {
+                Text(verbatim: L10n.string("MessageTranscriptLimitsReached"))
+                    .foregroundStyle(.secondary)
+            }
             if model.failed {
                 Text(verbatim: L10n.string("MessageTranscriptGenerationFailed"))
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private static func unavailableKey(_ status: SpeechAssetStatus) -> String {
+        switch status {
+        case .unsupported: "MessageTranscriptSpeechUnsupported"
+        case .supported: "MessageTranscriptSpeechNotInstalled"
+        case .downloading: "MessageTranscriptSpeechDownloading"
+        case .unknown: "MessageTranscriptSpeechUnknown"
         }
     }
 
