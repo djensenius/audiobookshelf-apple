@@ -7,9 +7,9 @@ import Testing
 
 /// Real session/model/controller, generated EPUB and the real activation fence. No injected
 /// permission API in production. AccountManager's actual expiry/switch producers have separate tests.
-@Suite(.serialized, .timeLimit(.minutes(2)))
+// Share the serialized foreground-window owner and its two-minute bound.
 @MainActor
-struct EPUBReaderSessionPreparationTests {
+extension EPUBFollowAlongTests {
     private struct Fetcher: EbookFileFetching {
         let bytes: Data
         func downloadEbook(itemID: String, fileIno: String?, to destination: URL, maxBytes: Int) async throws {
@@ -99,7 +99,7 @@ struct EPUBReaderSessionPreparationTests {
         }
 
         func hold() async throws {
-            _ = try await fixture.js(EPUBSectionPreparationTests.holdRealPreparation)
+            _ = try await fixture.js(EPUBFollowAlongTests.holdRealPreparation)
             session.prepareSection()
             for _ in 0..<100 {
                 if try await fixture.js("return { held: !!window.finishPreparation }")["held"] as? Bool == true {

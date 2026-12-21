@@ -53,6 +53,8 @@ final class AppEnvironment {
     let player: PlayerViewModel
     /// Each signed-in account's playback scope and the player's playback (#183).
     let playback: AppPlayback
+    /// Experimental session-memory transcript UI; production generation remains unavailable.
+    let transcription: SessionTranscriptModel
     /// The download stack, or `nil` when the store couldn't be opened. Its lifecycle is
     /// launched here, so a launch without a window (CarPlay, a background wake) has an engine.
     let downloads: AppDownloads?
@@ -152,6 +154,9 @@ final class AppEnvironment {
         // Before playback, whose progress reaches the library's cache. The library's item actions
         // share playback's writer, binding and media leases (#368), so those are made first.
         let current = CurrentPlayback()
+        let transcription = Self.makeTranscription(playback: current)
+        self.transcription = transcription
+        lifecycle.register(transcription, stage: .progressSource)
         let mediaLeases = MediaLeases()
         let library = accounts.map {
             Self.makeLibrary(
