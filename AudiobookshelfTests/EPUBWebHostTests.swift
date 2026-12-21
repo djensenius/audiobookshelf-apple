@@ -1031,81 +1031,6 @@ private final class ReaderPage {
         }
     }
 
-    #if os(macOS)
-        /// With real epub.js, a click on a section's text turns pages or shows the chrome as one in
-        /// the margins does (#684). epub.js's sections are sandboxed without scripts, so WebKit runs
-        /// no listener in them (epub.js's, the page's): the click is the app's recognizer's. Clicks
-        /// go through a window, as the mouse's do. A double-click (a word's selection), in a section
-        /// or in the margins, and a Control-click (the context menu) aren't clicks.
-        @Test(.timeLimit(.minutes(1))) func aClickOnTheBooksTextIsPostedOnce() async throws {
-            let page = try await realEPUBJSPage()
-            let window = NSWindow(
-                contentRect: CGRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.borderless],
-                backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = page.controller.webView
-            window.orderFrontRegardless()
-            defer { window.orderOut(nil) }
-            let opening = Task { try await page.open("tiny", settings: ["margins": 10, "spread": "none"]) }
-            defer { opening.cancel() }
-            try await page.waitForSectionText()
-            let taps = { page.events.compactMap { $0["type"] as? String == "tap" ? $0["x"] as? Double : nil } }
-            func click(x: Double, clicks: Int = 1) async throws {
-                let before = taps().count
-                for clickCount in 1...clicks {
-                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        let event = try #require(
-                            NSEvent.mouseEvent(
-                                with: type, location: CGPoint(x: x, y: 300), modifierFlags: [],
-                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1))
-                        window.sendEvent(event)
-                    }
-                }
-                // A click waits out a double-click's interval before it's a click.
-                for _ in 0..<150 where taps().count == before {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-                // Long enough for a second post, were the click handled twice.
-                try await Task.sleep(for: .milliseconds(200))
-            }
-            #expect(try await page.evaluate("document.elementFromPoint(500, 300).tagName") == #""IFRAME""#)
-
-            // What WebKit does with a click in a section: no listener runs.
-            _ = try await page.evaluate(
-                "\(ReaderPage.section).body.dispatchEvent(new MouseEvent('click', { bubbles: true }))")
-            #expect(taps().isEmpty)
-
-            try await click(x: 500)
-            #expect(taps() == [0.5])
-            try await click(x: 50)
-            #expect(taps() == [0.5, 0.05])
-
-            for x in [500.0, 50] {
-                try await click(x: x, clicks: 2)
-            }
-            #expect(taps() == [0.5, 0.05])
-            // A Control-click isn't tried (sent, it would open the context menu's modal loop).
-            let gestures = page.controller.gestures
-            let control = try #require(
-                NSEvent.mouseEvent(
-                    with: .leftMouseDown, location: CGPoint(x: 500, y: 300), modifierFlags: .control,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-            for recognizer in gestures.recognizers {
-                #expect(!gestures.gestureRecognizer(recognizer, shouldAttemptToRecognizeWith: control))
-            }
-            // The double-clicks selected, in the section and the page. Once that's cleared, a click
-            // is a click again.
-            let selections = "[\(ReaderPage.section).defaultView.getSelection(), window.getSelection()]"
-            #expect(
-                try await page.evaluate("\(selections).map(function (s) { return s.isCollapsed })") == "[false,false]")
-            _ = try await page.evaluate("\(selections).forEach(function (s) { s.removeAllRanges() })")
-            try await click(x: 500)
-            #expect(taps() == [0.5, 0.05, 0.5])
-        }
-    #endif
-
     /// The page's recognizers watch alongside WebKit's own, which still get every touch at once
     /// (selecting text, its menu); on iPadOS, a trackpad's click-drag selects text rather than
     /// swiping. They come off the web view as the reader closes.
@@ -1349,7 +1274,7 @@ private final class ReaderPage {
     /// none of for a page that isn't on screen, as in the test host. Its rendition, once a book is
     /// opened, is `window.realRendition`, and the reader's `resize` calls on it `window.realResizes`.
     /// With `touch`, epub.js finds touch support, as on iPhone and iPad, and swipes to turn pages.
-    private func realEPUBJSPage(
+    fileprivate func realEPUBJSPage(
         touch: Bool = false, book: Data = TinyEPUB.data, loadBook: EPUBSchemeHandler.BookLoader? = nil
     ) async throws -> ReaderPage {
         let page = try await ReaderPage(loadBook: loadBook ?? { _ in book })
@@ -3285,4 +3210,83 @@ private final class ReaderPage {
             try await controller.send(Data("[]".utf8))
         }
     }
+}
+
+// Native event injection shares the reader fixtures' serialized foreground-window owner.
+@MainActor
+extension EPUBFollowAlongTests {
+    #if os(macOS)
+        /// With real epub.js, a click on a section's text turns pages or shows the chrome as one in
+        /// the margins does (#684). epub.js's sections are sandboxed without scripts, so WebKit runs
+        /// no listener in them (epub.js's, the page's): the click is the app's recognizer's. Clicks
+        /// go through a window, as the mouse's do. A double-click (a word's selection), in a section
+        /// or in the margins, and a Control-click (the context menu) aren't clicks.
+        @Test(.timeLimit(.minutes(1))) func aClickOnTheBooksTextIsPostedOnce() async throws {
+            let page = try await EPUBWebHostTests().realEPUBJSPage()
+            let window = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.borderless],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = page.controller.webView
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            let opening = Task { try await page.open("tiny", settings: ["margins": 10, "spread": "none"]) }
+            defer { opening.cancel() }
+            try await page.waitForSectionText()
+            let taps = { page.events.compactMap { $0["type"] as? String == "tap" ? $0["x"] as? Double : nil } }
+            func click(x: Double, clicks: Int = 1) async throws {
+                let before = taps().count
+                for clickCount in 1...clicks {
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let event = try #require(
+                            NSEvent.mouseEvent(
+                                with: type, location: CGPoint(x: x, y: 300), modifierFlags: [],
+                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1))
+                        window.sendEvent(event)
+                    }
+                }
+                // A click waits out a double-click's interval before it's a click.
+                for _ in 0..<150 where taps().count == before {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                // Long enough for a second post, were the click handled twice.
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            #expect(try await page.evaluate("document.elementFromPoint(500, 300).tagName") == #""IFRAME""#)
+
+            // What WebKit does with a click in a section: no listener runs.
+            _ = try await page.evaluate(
+                "\(ReaderPage.section).body.dispatchEvent(new MouseEvent('click', { bubbles: true }))")
+            #expect(taps().isEmpty)
+
+            try await click(x: 500)
+            #expect(taps() == [0.5])
+            try await click(x: 50)
+            #expect(taps() == [0.5, 0.05])
+
+            for x in [500.0, 50] {
+                try await click(x: x, clicks: 2)
+            }
+            #expect(taps() == [0.5, 0.05])
+            // A Control-click isn't tried (sent, it would open the context menu's modal loop).
+            let gestures = page.controller.gestures
+            let control = try #require(
+                NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: CGPoint(x: 500, y: 300), modifierFlags: .control,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            for recognizer in gestures.recognizers {
+                #expect(!gestures.gestureRecognizer(recognizer, shouldAttemptToRecognizeWith: control))
+            }
+            // The double-clicks selected, in the section and the page. Once that's cleared, a click
+            // is a click again.
+            let selections = "[\(ReaderPage.section).defaultView.getSelection(), window.getSelection()]"
+            #expect(
+                try await page.evaluate("\(selections).map(function (s) { return s.isCollapsed })") == "[false,false]")
+            _ = try await page.evaluate("\(selections).forEach(function (s) { s.removeAllRanges() })")
+            try await click(x: 500)
+            #expect(taps() == [0.5, 0.05, 0.5])
+        }
+    #endif
 }
