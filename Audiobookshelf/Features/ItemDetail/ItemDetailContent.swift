@@ -1,5 +1,6 @@
 import ABSAppModel
 import ABSCore
+import ABSData
 import ABSUI
 import SwiftUI
 
@@ -22,6 +23,8 @@ struct ItemDetailContent: View {
     @Environment(\.playItem) private var playItem
     @Environment(\.currentPlayback) private var playback
     @Environment(\.serverID) private var serverID
+    @Environment(SessionTranscriptModel.self) private var transcription: SessionTranscriptModel?
+    @State private var showsTranscript = false
     @State private var showsFullscreenCover = false
     /// Here rather than in ``ItemDetailActions``, which compact and regular width build in
     /// different places, so a size class change mid-start keeps it.
@@ -49,7 +52,7 @@ struct ItemDetailContent: View {
             !isGone && playItem != nil && model.playButton != .unavailable
             ? ItemDetailResumeTarget(playback: playback, serverID: serverID, itemID: model.itemID) : nil
         let playbackSnapshot = ItemDetailPlaybackSnapshot(playback)
-        let actions = ItemDetailActions(
+        let playbackActions = ItemDetailActions(
             model: model, button: button, canPlay: canStart || resumeTarget != nil, canPause: pauseTarget != nil
         ) {
             guard !goneState.isGone(ItemDetailGoneState.Snapshot(model: model)), model.playButton != .unavailable
@@ -71,6 +74,18 @@ struct ItemDetailContent: View {
             // `0` for Play again, so a finished book starts over; `nil` resumes from the server's
             // position.
             play(startTime: ItemDetailPlayPresentation.startTime(for: button), snapshot: playbackSnapshot)
+        }
+        let actions = VStack(alignment: .leading, spacing: ABSSpacing.medium) {
+            playbackActions
+            if model.mediaType == .book, model.hasAudio {
+                Button {
+                    showsTranscript = true
+                } label: {
+                    Label(L10n.string("ButtonSessionTranscript"), systemImage: "text.alignleading")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .disabled(transcription == nil || serverID == nil || isGone)
+            }
         }
         ScrollView {
             VStack(alignment: .leading, spacing: ABSSpacing.large) {
@@ -167,6 +182,21 @@ struct ItemDetailContent: View {
             Button(role: .cancel) {
             } label: {
                 Text(verbatim: L10n.string("ButtonCancel"))
+            }
+        }
+        .sheet(isPresented: $showsTranscript) {
+            if let transcription, let serverID {
+                TranscriptView(
+                    model: transcription,
+                    key: MediaKey(serverConnectionID: serverID, libraryItemId: model.itemID), title: details.title)
+            } else {
+                Button {
+                    showsTranscript = false
+                } label: {
+                    Text(verbatim: L10n.string("ButtonDone"))
+                }
+                .padding()
+                .frame(minWidth: 300, minHeight: 200)
             }
         }
         .modifier(ReaderPresenter(itemID: model.itemID, title: details.title, file: model.readerEbookFile))
