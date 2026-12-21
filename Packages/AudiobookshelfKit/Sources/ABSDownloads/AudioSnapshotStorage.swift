@@ -601,7 +601,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     /// Enumerate before deleting anything, refusing unknown names and oversized namespaces.
-    private static func knownFiles(in fd: Int32) throws -> [String] {
+    static func knownFiles(in fd: Int32) throws -> [String] {
         let scan = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard scan >= 0 else { throw AudioSnapshotError.system("open set listing", errno) }
         guard let stream = fdopendir(scan) else {
