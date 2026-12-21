@@ -102,6 +102,8 @@ public final class PlaybackCoordinator {
     /// The saved playback rate, applied on every load and play.
     public var rate: Double { settings.playbackRate }
     public var timeline: PlaybackTimeline? { phase == .loaded ? engine.timeline : nil }
+    /// The exact issued source loaded by the engine; metadata equality alone grants no authority.
+    public var loadedAudioSet: LocalAudioSetBinding? { phase == .loaded ? currentAudioSet : nil }
     /// Global seconds: while loaded, the engine's confirmed time, or the target of a seek that
     /// hasn't landed (an interrupted one stays pending); else the position play will resume from,
     /// moved by any jumps not yet applied.
@@ -489,6 +491,32 @@ public final class PlaybackCoordinator {
             audioSet: audioSet, originalAdmission: admission, allowStreamingFallback: !selectedLocal)
     }
 
+    /// Explicitly adopts these issued bytes for the already loaded media, at its current position
+    /// and play intent. Opening a transcript never calls this. A refusal before teardown leaves
+    /// playback alone; a later failure leaves it unloaded, without ordinary-file or server fallback.
+    /// Subsequent same-media resumes and recovery keep this exact binding through `keptAudioSet`.
+    @discardableResult
+    public func linkAudioSet(_ binding: LocalAudioSetBinding) async -> Bool {
+        guard !isRetired, phase == .loaded, !isFinishingLoad, pendingPlayKey == nil,
+            !isRecovering, mediaKey == binding.key, !binding.isRevoked
+        else { return false }
+        if currentAudioSet === binding { return true }
+        let time = currentTime
+        let playing = isPlaybackRequested
+        let check = policyCheck
+        let expectedGeneration = generation + 1
+        let request = startPlayRequest
+        let intent = playbackIntentRevision
+        if heldPlay?.generation == generation { heldPlay?.generation = expectedGeneration }
+        await start(
+            key: binding.key, startTime: time, prepared: nil, playing: playing,
+            forceTranscode: false, playRequest: request, audioSet: .required(binding),
+            allowStreamingFallback: false, preservingIntentRevision: intent)
+        return generation == expectedGeneration && policyCheck == check && startPlayRequest == request
+            && mediaKey == binding.key && phase == .loaded && !isFinishingLoad
+            && loadedAudioSet === binding && !binding.isRevoked
+    }
+
     /// The user agreed to stream on a metered network: replays the play (or queue advance) that
     /// ``error``'s ``PlaybackCoordinatorError/streamingNeedsConfirmation(_:key:)`` blocked, with
     /// its item, episode and start time, allowing the metered path. A blocked recovery rebuild's
@@ -545,7 +573,8 @@ public final class PlaybackCoordinator {
     private func start(
         key: MediaKey, startTime: Double?, prepared: PreparedNextItem?, playing: Bool = true,
         forceTranscode: Bool = false, playRequest: Int? = nil, audioSet: LocalAudioSetIntent = .current,
-        originalAdmission: LocalAudioSourceGate.Admission? = nil, allowStreamingFallback: Bool? = nil
+        originalAdmission: LocalAudioSourceGate.Admission? = nil, allowStreamingFallback: Bool? = nil,
+        preservingIntentRevision: Int? = nil
     ) async {
         // Consent is for one item: an auto-advance (or anything else) starting another drops it,
         // so coming back to the item later asks again; its own rebuilds keep it.
@@ -589,7 +618,11 @@ public final class PlaybackCoordinator {
         // Jumps while the same item was unloaded carry over; a new item or an explicit start drops them.
         if !restarting || startTime != nil { pendingJumpOffset = 0 }
         reachedEnd = false
-        playWhenLoaded = playing
+        // Link-only: teardown callbacks can synchronously pause while phase is unloaded.
+        // Never reinstall the older playing intent after such a command. Ordinary starts retain
+        // their existing semantics; pauses after this point already update playWhenLoaded.
+        playWhenLoaded =
+            playing && (preservingIntentRevision == nil || preservingIntentRevision == playbackIntentRevision)
         phase = .starting
         if !restarting {
             mediaKey = key
@@ -650,6 +683,10 @@ public final class PlaybackCoordinator {
         let stream: ResolvedStream
         do {
             stream = try await resolveStream(for: session)
+            if case .required(let requiredBinding) = audioSet, stream.audioSet !== requiredBinding {
+                closeInBackground(sessionID: session.id, report: nil)
+                return fail(.downloadFilesMissing(key), generation: current)
+            }
             source = try makeSource(session: session, stream: stream)
         } catch {
             closeInBackground(sessionID: session.id, report: nil)
