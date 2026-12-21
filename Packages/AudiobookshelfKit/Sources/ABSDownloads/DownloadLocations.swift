@@ -1,4 +1,5 @@
 import ABSCore
+import Darwin
 import Foundation
 
 /// Where downloads and sealed resume data live: the app's private container, never the App
@@ -111,6 +112,80 @@ public struct DownloadLocations: Sendable {
             Log.downloads.error(
                 "Couldn't set file protection on a download: \(Log.redact(String(describing: error)), privacy: .public)"
             )
+        }
+    }
+
+    /// Publishes only a privately staged transfer inode. Unlike generic staging/moving, this
+    /// never exchanges or copies payload bytes into an already published inode. The engine's
+    /// shared store turn excludes its other publishers and snapshot capture during this rename.
+    static func publishFresh(staged: URL, to destination: URL) throws {
+        func failure(_ code: Int32 = errno) -> NSError {
+            NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        let parent = staged.deletingLastPathComponent()
+        let parts = staged.lastPathComponent.split(separator: ".", omittingEmptySubsequences: false)
+        guard staged.isFileURL, destination.isFileURL,
+            staged.host == nil || staged.host == "", destination.host == nil || destination.host == "",
+            !staged.path.utf8.contains(0), !destination.path.utf8.contains(0),
+            staged.query == nil, staged.fragment == nil, destination.query == nil, destination.fragment == nil,
+            parent.lastPathComponent == "Incoming", parent.deletingLastPathComponent().lastPathComponent == "Transfers",
+            parts.count == 2, UUID(uuidString: String(parts[0])) != nil
+        else { throw failure(EINVAL) }
+        let suffix = String(parts[1])
+        let attempt = suffix.hasPrefix("legacy-") ? String(suffix.dropFirst(7)) : suffix
+        guard attempt.count >= 36, UUID(uuidString: String(attempt.prefix(36))) != nil,
+            attempt.count == 36
+                || (attempt.count == 73 && attempt.dropFirst(36).first == "-"
+                    && UUID(uuidString: String(attempt.suffix(36))) != nil)
+        else { throw failure(EINVAL) }
+        let manager = FileManager.default
+        try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Trust the private container's ancestry, including the OS's /var alias; reject a
+        // symlink at either parent itself. Leaf operations stay pinned to these directory FDs.
+        let sourceParent = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard sourceParent >= 0 else { throw failure() }
+        defer { close(sourceParent) }
+        let targetParent = open(
+            destination.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard targetParent >= 0 else { throw failure() }
+        defer { close(targetParent) }
+        let fd = openat(sourceParent, staged.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw failure() }
+        defer { close(fd) }
+        var source = stat()
+        var incoming = stat()
+        var target = stat()
+        guard fstat(fd, &source) == 0, fstat(sourceParent, &incoming) == 0, fstat(targetParent, &target) == 0 else {
+            throw failure()
+        }
+        guard source.st_mode & S_IFMT == S_IFREG, source.st_nlink == 1, source.st_uid == geteuid(),
+            source.st_mode & 0o022 == 0, source.st_dev == incoming.st_dev,
+            incoming.st_uid == geteuid(), incoming.st_mode & 0o022 == 0
+        else { throw failure(EACCES) }
+        guard source.st_dev == target.st_dev else { throw failure(EXDEV) }
+        var existing = stat()
+        if fstatat(targetParent, destination.lastPathComponent, &existing, AT_SYMLINK_NOFOLLOW) == 0 {
+            guard existing.st_mode & S_IFMT == S_IFREG,
+                existing.st_dev != source.st_dev || existing.st_ino != source.st_ino
+            else { throw failure(EINVAL) }
+        } else if errno != ENOENT {
+            throw failure()
+        }
+        do {
+            try manager.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: staged.path)
+        } catch {
+            Log.downloads.error(
+                "Couldn't set file protection on a download: \(Log.redact(String(describing: error)), privacy: .public)"
+            )
+        }
+        var named = stat()
+        guard fstatat(sourceParent, staged.lastPathComponent, &named, AT_SYMLINK_NOFOLLOW) == 0 else { throw failure() }
+        guard named.st_dev == source.st_dev, named.st_ino == source.st_ino,
+            named.st_mode & S_IFMT == S_IFREG, named.st_nlink == 1
+        else { throw failure(EINVAL) }
+        guard renameat(sourceParent, staged.lastPathComponent, targetParent, destination.lastPathComponent) == 0 else {
+            throw failure()
         }
     }
 
