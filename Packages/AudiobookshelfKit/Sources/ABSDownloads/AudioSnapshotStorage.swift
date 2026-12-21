@@ -36,6 +36,13 @@ package final class OwnedAudioSnapshotSet: Sendable {
     func verifyCurrent() throws { try namespace.verifyIssued(id) }
     func protectPlayback() throws { try namespace.protectPlayback(id) }
     func abandonUnissuedProtection() { namespace.abandonUnissuedProtection(id) }
+    func beginSpeech(nonce: UUID) throws { try namespace.beginSpeech(id, nonce: nonce) }
+    func checkSpeech(nonce: UUID) throws { try namespace.checkSpeech(id, nonce: nonce) }
+    func cancelSpeech() { namespace.cancelSpeech(id) }
+    @discardableResult
+    func endSpeech(nonce: UUID, running: Bool) -> Bool {
+        namespace.endSpeech(id, nonce: nonce, running: running)
+    }
 
     /// Revocation denies new use. Unissued captures unlink immediately; an exposed source requires
     /// its matching gate stop acknowledgment (or final owner release) before any reaper can unlink.
@@ -45,7 +52,7 @@ package final class OwnedAudioSnapshotSet: Sendable {
     deinit { namespace.released(id) }
 }
 
-/// Non-enabling layer A (#896). No production composition invokes this producer yet.
+/// Bounded immutable capture; explicit Speech issuance does not install ordinary playback.
 package actor AudioSnapshotStorage {
     package static let maximumTracks = 128
     package static let maximumLogicalBytes: Int64 = 4 * 1024 * 1024 * 1024
@@ -70,10 +77,29 @@ package actor AudioSnapshotStorage {
     }
 
     /// Captures through `manager`, whose gate decides whether a deletion closed the media meanwhile.
-    /// Internal: the production binding is the manager's own ``AudioSourceSets`` (#898 adds the
-    /// admission route), so no caller can pass an unrelated manager.
+    /// Ordinary low-level capture retains its existing fixture semantics. Speech alone requires
+    /// the manager's installed storage via captureForSpeech; unrelated storage is never issued.
     func capture(
         using manager: DownloadManager, key: MediaKey, serverAddress: String, serverUserID: String
+    ) async throws -> OwnedAudioSnapshotSet {
+        try await capture(
+            using: manager, key: key, serverAddress: serverAddress, serverUserID: serverUserID, speech: nil)
+    }
+
+    func captureForSpeech(
+        using manager: DownloadManager, key: MediaKey, serverAddress: String, serverUserID: String
+    ) async throws -> TranscriptionInputOwner {
+        guard manager.audioSets.storage === self else { throw AudioSnapshotError.unsafeNamespace }
+        let speech = SpeechInputCancellation()
+        let set = try await capture(
+            using: manager, key: key, serverAddress: serverAddress, serverUserID: serverUserID, speech: speech)
+        // Non-failing construction: later failures belong to issued abandonment or usage.
+        return TranscriptionInputOwner(set: set, storage: self, cancellation: speech)
+    }
+
+    private func capture(
+        using manager: DownloadManager, key: MediaKey, serverAddress: String, serverUserID: String,
+        speech: SpeechInputCancellation?
     ) async throws -> OwnedAudioSnapshotSet {
         guard !capturing else { throw AudioSnapshotError.busy }
         capturing = true
@@ -93,7 +119,7 @@ package actor AudioSnapshotStorage {
             let capture = try await manager.captureLocalAudio(
                 key: key, serverAddress: serverAddress, serverUserID: serverUserID, namespace: namespace
             ) { item in
-                try AudioSnapshotCapture.capture(
+                try AudioSnapshotCapture.captureUnderExternalCreator(
                     item: item, key: key, namespace: namespace, directory: directory, capacity: available)
             }
             try Task.checkCancellation()
@@ -104,6 +130,13 @@ package actor AudioSnapshotStorage {
                 throw AudioSnapshotError.busy
             }
             try namespace.verifyIssued(directory.id)
+            if let speech {
+                try set.protectPlayback()
+                do { try namespace.installSpeechHold(directory.id, cancellation: speech) } catch {
+                    set.abandonUnissuedProtection()
+                    throw error
+                }
+            }
             return set
         } catch {
             namespace.finishCreating(directory)
@@ -174,7 +207,12 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
             }
         }
     }
+    private struct SpeechHold {
+        let cancellation: SpeechInputCancellation
+        var running = false
+    }
     private struct Slot {
+        var speechHold: SpeechHold?
         var key: MediaKey?
         var directory: Directory
         var released = false
@@ -363,7 +401,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     func released(_ id: UUID) {
-        // Every engine/source/binding retains the set: final destruction proves no consumer remains.
+        // Ordinary engine/source/binding retains the set. Speech independently requires its joined
+        // ACK: even final set destruction must never clear that hold.
         state.withLock {
             $0.slots[id]?.released = true
             $0.slots[id]?.unlinkAuthorized = true
@@ -386,20 +425,75 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     /// Only the unique protector whose provider insertion failed may abandon an unissued slot.
     func abandonUnissuedProtection(_ id: UUID) { state.withLock { $0.slots[id]?.unlinkAuthorized = true } }
 
+    func installSpeechHold(_ id: UUID, cancellation: SpeechInputCancellation) throws {
+        try state.withLock { state in
+            guard !state.cacheUnavailable, let slot = state.slots[id], slot.creating, slot.committed,
+                !slot.revoked, !slot.released, !slot.unlinked, slot.speechHold == nil
+            else { throw AudioSnapshotError.busy }
+            state.slots[id]?.speechHold = SpeechHold(cancellation: cancellation)
+        }
+    }
+
+    func beginSpeech(_ id: UUID, nonce: UUID) throws {
+        try state.withLock { state in
+            guard !state.cacheUnavailable, let slot = state.slots[id], !slot.revoked, !slot.released,
+                !slot.unlinked, let hold = slot.speechHold, hold.cancellation.nonce == nonce, !hold.running
+            else { throw AudioSnapshotError.busy }
+            state.slots[id]?.speechHold?.running = true
+        }
+    }
+
+    /// Metadata only; per-group admission must not rescan the filesystem or nest locks.
+    func checkSpeech(_ id: UUID, nonce: UUID) throws {
+        try state.withLock { state in
+            guard !state.cacheUnavailable, let slot = state.slots[id], !slot.revoked, !slot.released,
+                !slot.unlinked, slot.speechHold?.cancellation.nonce == nonce
+            else { throw AudioSnapshotError.busy }
+        }
+    }
+
+    /// Running ACK is a trusted claim that the outer adapter joined ALL resources. Abandonment
+    /// acknowledges only an issued use, never a running operation. Lost/wrong ACKs retain the slot.
+    @discardableResult
+    func endSpeech(_ id: UUID, nonce: UUID, running: Bool) -> Bool {
+        let removed = state.withLock { state -> SpeechHold? in
+            guard let hold = state.slots[id]?.speechHold, hold.cancellation.nonce == nonce,
+                hold.running == running
+            else { return nil }
+            state.slots[id]?.speechHold = nil
+            return hold
+        }
+        withExtendedLifetime(removed) {}
+        return removed != nil
+    }
+
     /// Revocation denies fresh use; it never authorizes unlink of an exposed playback source.
     func revoke(for closure: LocalAudioSourceGate.Closure) -> Revocation {
-        state.withLock { state in
+        let (revocation, signals) = state.withLock { state in
             let ids = Set(
                 state.slots.filter {
                     $0.value.key.map { LocalAudioSourceGate.covers(closure.scope.key, $0) } == true
                 }.keys)
             for id in ids { state.slots[id]?.revoked = true }
-            return Revocation(namespace: self, closure: closure, slots: ids)
+            return (
+                Revocation(namespace: self, closure: closure, slots: ids),
+                ids.compactMap { state.slots[$0]?.speechHold?.cancellation }
+            )
         }
+        for signal in signals { signal.request() }
+        return revocation
+    }
+
+    func cancelSpeech(_ id: UUID) {
+        let signal = state.withLock { state in
+            state.slots[id]?.revoked = true
+            return state.slots[id]?.speechHold?.cancellation
+        }
+        signal?.request()
     }
 
     func revoke(_ id: UUID) throws {
-        state.withLock { $0.slots[id]?.revoked = true }
+        cancelSpeech(id)
         try reap()
     }
 
@@ -412,7 +506,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         do {
             while let slot = state.withLock({ state in
                 state.slots.values.first {
-                    !$0.creating && $0.unlinkAuthorized && ($0.released || $0.revoked) && (!$0.unlinked || $0.released)
+                    !$0.creating && $0.speechHold == nil && $0.unlinkAuthorized
+                        && ($0.released || $0.revoked) && (!$0.unlinked || $0.released)
                 }
             }) {
                 // No hooks, filesystem calls, FD closes or consumer destruction under state.
@@ -697,18 +792,19 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                 }
             }
         } catch {
-            let unavailable = state.withLock { state in
+            let (unavailable, signals) = state.withLock { state -> (Bool, [SpeechInputCancellation]) in
                 // Ignore a track/set observation invalidated by deliberate concurrent cleanup.
                 // Root/owner failure always latches. Appending clone facts cannot invalidate a
                 // failed observation of earlier immutable facts; success needs an exact generation.
                 if let checkingSlot {
                     guard let slot = state.slots[checkingSlot], !slot.revoked, !slot.released, !slot.unlinked
-                    else { return state.cacheUnavailable }
+                    else { return (state.cacheUnavailable, []) }
                 }
                 state.currencyFailure = CurrencyFailure.classify(error)
                 for id in Array(state.slots.keys) { state.slots[id]?.revoked = true }
-                return true
+                return (true, state.slots.values.compactMap { $0.speechHold?.cancellation })
             }
+            for signal in signals { signal.request() }
             throw unavailable ? AudioSnapshotError.cacheUnavailable : AudioSnapshotError.busy
         }
         try state.withLock { state in

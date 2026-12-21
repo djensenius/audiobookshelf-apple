@@ -41,8 +41,17 @@ struct AudioSnapshotCapture: Sendable {
         item: LocalLibraryItemDTO, key: MediaKey, namespace: AudioSnapshotNamespace,
         directory: AudioSnapshotNamespace.Directory, capacity: Int64
     ) throws -> Self {
-        // Registered at reserve; defer precedes payload-FD defers so every FD closes first.
         defer { namespace.finishCreating(directory) }
+        return try captureUnderExternalCreator(
+            item: item, key: key, namespace: namespace, directory: directory, capacity: capacity)
+    }
+
+    /// The outer storage capture owns creation through final admission and Speech hold issuance.
+    /// All payload FDs below close before this returns, before that outer creator can finish.
+    static func captureUnderExternalCreator(
+        item: LocalLibraryItemDTO, key: MediaKey, namespace: AudioSnapshotNamespace,
+        directory: AudioSnapshotNamespace.Directory, capacity: Int64
+    ) throws -> Self {
         let audio = item.files.filter { $0.kind == .audio && exact($0.episodeId, key.episodeId) }
         let tracks: [LocalMediaSnapshot.AudioTrack]
         let chapters: [LocalMediaSnapshot.Chapter]
