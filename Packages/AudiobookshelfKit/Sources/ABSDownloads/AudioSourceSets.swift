@@ -7,8 +7,8 @@ import Synchronization
 ///
 /// Nothing admits a set in production yet: #898 supplies the origin-bound admission, so
 /// ``admittedSet(for:)`` answers `nil` and ordinary downloads play unchanged. The storage
-/// namespace is installed only by that later admission (``installStorage()``), never at launch, and
-/// only once per manager.
+/// namespace is installed by explicit Speech issuance or later playback admission
+/// (``installStorage()``), never at launch, and only once per manager.
 ///
 /// Its state is one leaf `Mutex`; nothing under it touches the file system, a gate or a player.
 final class AudioSourceSets: LocalAudioSetProviding, Sendable {
@@ -83,12 +83,7 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
         guard let set = state.withLock({ $0.admitted[key] }) else { return .none }
         // Currency performs filesystem I/O and can latch all slots: never hold the provider lock.
         guard !set.isRevoked else { return .revoked }
-        let entries = set.entries.map {
-            LocalAudioSetBinding.Entry(sourceIndex: $0.sourceIndex, track: $0.track, file: $0.file, url: $0.url)
-        }
-        return .admitted(
-            LocalAudioSetBinding(
-                id: set.id, key: set.key, item: set.item, entries: entries, owner: set, isRevoked: { set.isRevoked }))
+        return .admitted(set.makeBinding())
     }
 
     /// Stops handing `key`'s set to new starts, as a reader's close does; nothing is revoked or
@@ -117,5 +112,114 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
         guard let storage else { return nil }
         do { try await storage.retryCleanup() } catch { return error }
         return nil
+    }
+}
+
+extension DownloadManager {
+    /// Explicit, lazy macOS input issuance; no provider admission or ordinary playback change.
+    /// iOS still fails closed at protected namespace creation. Account identity is independently
+    /// checked by the existing shared-store capture, not supplied as a replacement for credentials.
+    public func issueTranscriptionInput(
+        key: MediaKey, serverAddress: String, serverUserID: String
+    ) async throws -> TranscriptionInputOwner {
+        let storage = try audioSets.installStorage()
+        return try await storage.captureForSpeech(
+            using: self, key: key, serverAddress: serverAddress, serverUserID: serverUserID)
+    }
+}
+
+extension OwnedAudioSnapshotSet {
+    /// Construction shared with ordinary admission; the caller already protected playback.
+    func makeBinding() -> LocalAudioSetBinding {
+        let entries = entries.map {
+            LocalAudioSetBinding.Entry(sourceIndex: $0.sourceIndex, track: $0.track, file: $0.file, url: $0.url)
+        }
+        return LocalAudioSetBinding(
+            id: id, key: key, item: item, entries: entries, owner: self, isRevoked: { self.isRevoked })
+    }
+}
+
+/// One nonblocking, bounded cancellation mailbox, never an arbitrary revoker-thread callback.
+/// The adapter owns its off-main listener and joins it before returning from the usage scope.
+package final class SpeechInputCancellation: Sendable {
+    let nonce = UUID()
+    private let requested = Mutex(false)
+    package let requests: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    package init() {
+        (requests, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    }
+
+    package func request() {
+        let first = requested.withLock { value in
+            if value { return false }
+            value = true
+            return true
+        }
+        if first { continuation.yield(()) }
+    }
+
+    package func finish() { continuation.finish() }
+}
+
+/// Opaque, single-use Speech input plus an explicit-only genuine playback binding. Retaining
+/// this object is NOT unlink protection: the namespace Speech hold survives lost owners/ACKs.
+/// No deinit or timeout claims Speech stopped. The composer must release this owner after the
+/// joined session/abandonment: a cancelled but retained owner blocks the next reservation even
+/// after its files are unlinked. This is bounded slot pressure, not a timeout/recovery policy.
+public final class TranscriptionInputOwner: Sendable {
+    private let set: OwnedAudioSnapshotSet
+    private let storage: AudioSnapshotStorage
+    private let cancellation: SpeechInputCancellation
+    package let binding: LocalAudioSetBinding
+
+    // Only ABSDownloads can mint an owner; construction after hold installation cannot fail.
+    init(set: OwnedAudioSnapshotSet, storage: AudioSnapshotStorage, cancellation: SpeechInputCancellation) {
+        self.set = set
+        self.storage = storage
+        self.cancellation = cancellation
+        binding = set.makeBinding()
+    }
+
+    /// Requests cancellation and denies fresh uses immediately. Does not acknowledge any join.
+    public func cancelSpeech() { set.cancelSpeech() }
+
+    /// Explicitly abandon a never-started issuance, e.g. failed credential/locale admission.
+    /// Once running, only the actual joined usage scope may release its matching hold.
+    public func abandonBeforeStart() async {
+        if set.endSpeech(nonce: cancellation.nonce, running: false) {
+            cancellation.finish()
+            try? await storage.retryCleanup()
+        }
+    }
+
+    package func checkSpeechAdmission() throws {
+        try set.checkSpeech(nonce: cancellation.nonce)
+    }
+
+    /// Terminal currency check after the joined scope's cleanup await, not a per-group scan.
+    package func verifyRetainedInput() throws { try set.verifyCurrent() }
+
+    package func verifyBeforeSpeechTrack() throws {
+        try checkSpeechAdmission()
+        try set.verifyCurrent()
+        try checkSpeechAdmission()
+    }
+
+    /// Consumes the issued use synchronously before exposing URLs or making the first await.
+    /// The trusted body MUST join its actual prepare/runner/listener resources before returning.
+    package func withSpeechUsage<Value: Sendable>(
+        _ body: @Sendable ([AudioSnapshotEntry], SpeechInputCancellation) async throws -> Value
+    ) async throws -> Value {
+        do { try set.beginSpeech(nonce: cancellation.nonce) } catch {
+            await abandonBeforeStart()
+            throw error
+        }
+        let result: Result<Value, any Error>
+        do { result = .success(try await body(set.entries, cancellation)) } catch { result = .failure(error) }
+        set.endSpeech(nonce: cancellation.nonce, running: true)
+        try? await storage.retryCleanup()
+        return try result.get()
     }
 }

@@ -2160,7 +2160,7 @@ public actor DownloadEngine {
                 try DownloadedCoverPublisher().publish(at: staged, to: cover)
                 try? FileManager.default.removeItem(at: staged)
             } else if let destination {
-                try DownloadLocations.moveFile(at: staged, to: destination)
+                try DownloadLocations.publishFresh(staged: staged, to: destination)
             } else {
                 throw DownloadLocations.PathError.invalidRelativePath(staged.lastPathComponent)
             }
