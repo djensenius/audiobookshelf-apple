@@ -1,12 +1,14 @@
 import ABSCore
-import ABSDownloads
+import ABSData
 import ABSPlayback
 import AVFoundation
+import Darwin
 import Foundation
 import Synchronization
 import Testing
 
 @testable import ABSAppModel
+@testable import ABSDownloads
 
 @Suite(.timeLimit(.minutes(1))) struct SessionSpeechTranscriberTests {
     typealias Gate = SpeechFileTranscriberTests.Gate
@@ -303,6 +305,235 @@ import Testing
         #expect(returned.withLock { $0 })
         event.finish()
     }
+
+    #if os(macOS)
+        /// Real capture/issuance over generated media and an in-memory account/store. Only
+        /// transfer scheduling is inert; no fixture manufactures input or playback authority.
+        private final class InputFixture: Sendable {
+            private struct Engine: DownloadEngineControlling {
+                var updates: AsyncStream<DownloadUpdate> { AsyncStream { $0.finish() } }
+                var progress: AsyncStream<DownloadProgress> { AsyncStream { $0.finish() } }
+                func start(partIDs: [UUID]) async {}
+                func stop(partIDs: [UUID], keepingResumeData: Bool) async {}
+                func attachSurvivingTransfers() async -> Bool { false }
+                func pause(recordID: UUID) async throws -> Bool { false }
+                func resume(recordID: UUID) async throws -> Bool { false }
+                func resume(recordID: UUID, unlessQuiescedSince generation: Int) async throws -> Bool { false }
+                func quiesceGeneration() async -> Int { 0 }
+                func hasQuiesced(connectionID: UUID, since generation: Int) async -> Bool { false }
+            }
+            private struct Capacity: StorageCapacityProviding {
+                func availableCapacity() async throws -> Int64 { .max }
+            }
+            let root: URL
+            let manager: DownloadManager
+            let storage: AudioSnapshotStorage
+            let key: MediaKey
+
+            init(audio: URL) async throws {
+                let canonical = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+                defer { free(canonical) }
+                let root = URL(filePath: String(cString: canonical), directoryHint: .isDirectory).appending(
+                    path: "composed-speech-" + UUID().uuidString)
+                var installed = false
+                defer { if !installed { try? FileManager.default.removeItem(at: root) } }
+                let data = root.appending(path: "Data")
+                let library = data.appending(path: "Library")
+                let support = library.appending(path: "Application Support")
+                for directory in [root, data, library, support, library.appending(path: "Caches")] {
+                    try FileManager.default.createDirectory(
+                        at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                }
+                let locations = DownloadLocations(root: support)
+                try locations.prepare()
+                let metadata = FileMetadata(
+                    filename: "generated.caf", ext: ".caf", path: "/generated.caf",
+                    size: try Data(contentsOf: audio).count)
+                let book = LibraryItem(
+                    id: "generated", libraryId: "library", mediaType: .book,
+                    media: .book(
+                        Book(
+                            id: "book", libraryItemId: "generated", metadata: BookMetadata(title: "Generated"),
+                            audioFiles: [
+                                AudioFile(
+                                    index: 1, ino: "one", metadata: metadata, duration: 2, mimeType: "audio/x-caf")
+                            ],
+                            tracks: [
+                                AudioTrack(
+                                    index: 1, startOffset: 7, duration: 2,
+                                    contentUrl: "/generated.caf", mimeType: "audio/x-caf", metadata: metadata)
+                            ])))
+                let container = try DataStack(location: .inMemory).container
+                let connections = ServerConnectionStore(modelContainer: container)
+                let connection = try await connections.upsertLogin(
+                    address: #require(ServerAddress("https://abs.example.com")), userId: "usr_1", username: "reader",
+                    authMethod: .local, serverVersion: "2.26.0")
+                let downloads = DownloadStore(modelContainer: container)
+                let items = LocalItemStore(sharingWith: downloads)
+                var record = try DownloadPlanner(locations: locations).plan(
+                    item: book, episodeID: nil, connectionID: connection.id, existingCoverPath: nil)
+                for index in record.parts.indices {
+                    record.parts[index].state = .completed
+                    record.parts[index].bytesWritten = record.parts[index].expectedBytes
+                }
+                let item = try await items.upsertFromDownload(record)
+                let file = try #require(item.files.first(where: { $0.kind == .audio }))
+                let destination = try locations.fileURL(forRelativePath: file.relativePath)
+                try FileManager.default.createDirectory(
+                    at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: audio, to: destination)
+                let manager = DownloadManager(
+                    store: downloads, localItems: items, engine: Engine(), locations: locations, capacity: Capacity())
+                let storage = try AudioSnapshotStorage(
+                    locations: locations, fixture: .structuralFixture(dataDirectory: data), capacity: Capacity())
+                manager.audioSets.install(storage)
+                self.manager = manager
+                self.storage = storage
+                key = MediaKey(serverConnectionID: connection.id, libraryItemId: book.id, episodeId: nil)
+                self.root = root
+                installed = true
+            }
+
+            func issue() async throws -> TranscriptionInputOwner {
+                try await manager.issueTranscriptionInput(
+                    key: key, serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+            }
+
+            deinit { try? FileManager.default.removeItem(at: root) }
+        }
+
+        @Test func composedOwnerTranscribesAndItsRealUsageACKAllowsCleanup() async throws {
+            let audio = try media()
+            defer { try? FileManager.default.removeItem(at: audio) }
+            let fixture = try await InputFixture(audio: audio)
+            var input: TranscriptionInputOwner? = try await fixture.issue()
+            let urls = try #require(input).binding.entries.map(\.url)
+            let session = Session()
+            let checks = Mutex(0)
+            let order = Order()
+            let adapter = transcriber(
+                sessions: [session], order: order, authority: { checks.withLock { $0 += 1 } })
+            let transcript = try await adapter.transcribe(#require(input))
+            #expect(transcript.cues.map(\.segment.text) == ["ok"])
+            #expect(transcript.cues.map(\.segment.sourceIndex) == [0])
+            #expect(transcript.cues.map(\.start) == [7] && transcript.cues.map(\.end) == [8])
+            #expect(order.values.withLock { $0 } == [0] && checks.withLock { $0 } > 0)
+            #expect(await session.outputExited)
+            #expect(await session.finishExited)
+            #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            await #expect(throws: AudioSnapshotError.busy) { try await adapter.transcribe(#require(input)) }
+            let closure = fixture.manager.sourceGate.beginClosing(fixture.key)
+            defer { closure.finish() }
+            let revoked = try #require(fixture.manager.audioSets.closeAdmissions(for: closure))
+            revoked.authorizeUnlink(after: await fixture.manager.sourceGate.stopPlayback(for: closure))
+            try await fixture.storage.retryCleanup()
+            #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            input = nil
+            closure.finish()
+            try await fixture.storage.retryCleanup()
+            let next = try await fixture.issue()
+            await next.abandonBeforeStart()
+        }
+
+        @Test(.serialized, arguments: [false, true])
+        func composedOwnerCancellationHoldsClonesUntilListenerAndRunnerJoin(revocation: Bool) async throws {
+            let audio = try media()
+            defer { try? FileManager.default.removeItem(at: audio) }
+            let fixture = try await InputFixture(audio: audio)
+            var input: TranscriptionInputOwner? = try await fixture.issue()
+            let urls = try #require(input).binding.entries.map(\.url)
+            let session = Session(
+                runs: [.init(text: "first", start: 0, end: 0.5), .init(text: "late", start: 1, end: 1.5)],
+                holdFinish: true, holdCancel: true)
+            let provisional = Gate()
+            let provisionalText = Mutex<[String]>([])
+            let (events, entered) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let releaseHandler = DispatchSemaphore(value: 0)
+            defer { releaseHandler.signal(); entered.finish() }
+            let handlerExited = Mutex(false)
+            let frameExited = Mutex(false)
+            let returned = Mutex(false)
+            let exposedText = Mutex(false)
+            let checks = Mutex(0)
+            let adapter = SessionSpeechTranscriber(
+                locale: Locale(identifier: "en-CA"), limits: limits,
+                checkAuthority: { checks.withLock { $0 += 1 } },
+                testingStream: { url, _, limits, bytes, sink in
+                    let file = try AVAudioFile(forReading: url)
+                    defer { withExtendedLifetime(file) {}; frameExited.withLock { $0 = true } }
+                    let duration = try SpeechFileTranscriber.inputDuration(
+                        frames: file.length, rate: file.processingFormat.sampleRate, limits: limits)
+                    try await withTaskCancellationHandler {
+                        try await SpeechSessionRunner.streamCoarse(
+                            session, limits: limits.validationLimits(duration: duration), maxGroupBytes: bytes
+                        ) { run in
+                            try await sink(run)
+                            provisionalText.withLock { $0.append(run.text) }
+                            await provisional.open()
+                            await session.release.wait()
+                        }
+                    } onCancel: {
+                        entered.yield(Thread.isMainThread)
+                        releaseHandler.wait()
+                        handlerExited.withLock { $0 = true }
+                        entered.yield(Thread.isMainThread)
+                    }
+                })
+            var task: Task<Void, any Error>? = Task { [owner = try #require(input)] in
+                defer { returned.withLock { $0 = true } }
+                _ = try await adapter.transcribe(owner)
+                exposedText.withLock { $0 = true }
+            }
+            await session.entered.wait()
+            await session.finishEntered.wait()
+            await provisional.wait()
+            #expect(provisionalText.withLock { $0 } == ["first"])
+            // Observe outer cancellation BEFORE closing admissions, so the closure cannot mask
+            // a broken caller-cancellation route. The other case starts with real revocation.
+            var iterator = events.makeAsyncIterator()
+            if !revocation {
+                task?.cancel()
+                #expect(await iterator.next() == false)
+            }
+            let closure = fixture.manager.sourceGate.beginClosing(fixture.key)
+            defer { closure.finish() }
+            let revoked = fixture.manager.audioSets.closeAdmissions(for: closure)
+            #expect(revoked != nil)
+            revoked?.authorizeUnlink(after: await fixture.manager.sourceGate.stopPlayback(for: closure))
+            if revocation { #expect(await iterator.next() == false) }
+            #expect(!handlerExited.withLock { $0 } && !returned.withLock { $0 })
+            await #expect(throws: Never.self) { try await fixture.storage.retryCleanup() }
+            #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            await #expect(throws: AudioSnapshotError.busy) { try await fixture.issue() }
+            // Unblock synchronous cancellation BEFORE any continuation resume: the reverse
+            // ordering can deadlock Swift's task-status lock against the blocked handler.
+            releaseHandler.signal()
+            #expect(await iterator.next() == false)  // Handler exit observed, not a scheduling assumption.
+            await session.cancelEntered.wait()
+            #expect(handlerExited.withLock { $0 } && !frameExited.withLock { $0 })
+            #expect(!returned.withLock { $0 } && !exposedText.withLock { $0 })
+            await #expect(throws: Never.self) { try await fixture.storage.retryCleanup() }
+            #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            await #expect(throws: AudioSnapshotError.busy) { try await fixture.issue() }
+            await session.cancelRelease.open()
+            await #expect(throws: CancellationError.self) { try await task?.value }
+            #expect(await session.cancelExited)
+            #expect(await session.outputExited)
+            #expect(await session.finishExited)
+            #expect(provisionalText.withLock { $0 } == ["first"])
+            #expect(frameExited.withLock { $0 } && returned.withLock { $0 })
+            #expect(!exposedText.withLock { $0 } && checks.withLock { $0 } > 0)
+            #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            // Running usage's real ACK allows unlink with the owner retained, not slot reuse.
+            await #expect(throws: AudioSnapshotError.busy) { try await fixture.issue() }
+            task = nil
+            input = nil
+            closure.finish()
+            try await fixture.storage.retryCleanup()
+            let next = try await fixture.issue()
+            await next.abandonBeforeStart()
+        }
+    #endif
 
     @Test func finalAuthorityFailureAndInvalidLimitsNeverYieldATranscript() async throws {
         let url = try media()
