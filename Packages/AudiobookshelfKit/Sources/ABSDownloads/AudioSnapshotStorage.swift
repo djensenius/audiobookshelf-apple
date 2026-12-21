@@ -58,6 +58,7 @@ package actor AudioSnapshotStorage {
     package static let maximumLogicalBytes: Int64 = 4 * 1024 * 1024 * 1024
     private let namespace: AudioSnapshotNamespace
     private let capacity: any StorageCapacityProviding
+    private let creationMode: AudioSnapshotCreationMode
     private var capturing = false
 
     /// Exact source origin only; ownership precedes all disposable-cache work.
@@ -65,15 +66,18 @@ package actor AudioSnapshotStorage {
     package init(locations: DownloadLocations) throws {
         namespace = try AudioSnapshotNamespace(locations: locations)
         capacity = VolumeStorageCapacity(locations: locations)
+        creationMode = .native
     }
 
     /// Internal fixtures select capabilities/data, never inject a lock or trusted descriptor.
     init(
         locations: DownloadLocations, fixture: AudioSnapshotFixtureRoots,
-        capacity: any StorageCapacityProviding, hooks: AudioSnapshotNamespace.Hooks = .init()
+        capacity: any StorageCapacityProviding, hooks: AudioSnapshotNamespace.Hooks = .init(),
+        creationMode: AudioSnapshotCreationMode = .clone
     ) throws {
         namespace = try AudioSnapshotNamespace(locations: locations, fixture: fixture, hooks: hooks)
         self.capacity = capacity
+        self.creationMode = creationMode
     }
 
     /// Captures through `manager`, whose gate decides whether a deletion closed the media meanwhile.
@@ -116,36 +120,88 @@ package actor AudioSnapshotStorage {
             }
             guard available >= DownloadManager.storageHeadroom else { throw AudioSnapshotError.capacityUnavailable }
             let namespace = namespace
-            let capture = try await manager.captureLocalAudio(
-                key: key, serverAddress: serverAddress, serverUserID: serverUserID, namespace: namespace
-            ) { item in
-                try AudioSnapshotCapture.captureUnderExternalCreator(
-                    item: item, key: key, namespace: namespace, directory: directory, capacity: available)
-            }
-            try Task.checkCancellation()
-            let set = OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
-            guard manager.sourceGate.validate(admission, files: Set(set.entries.map(\.file.relativePath))) else {
-                // A deletion closed the media after the hold: nothing was admitted, unlink at once.
-                try? set.revokeAndUnlink()
-                throw AudioSnapshotError.busy
-            }
-            try namespace.verifyIssued(directory.id)
-            if let speech {
-                try set.protectPlayback()
-                do { try namespace.installSpeechHold(directory.id, cancellation: speech) } catch {
-                    set.abandonUnissuedProtection()
-                    throw error
+            switch creationMode {
+            case .clone:
+                // Existing bounded macOS clone path, including ordinary retained-reader behavior.
+                let capture = try await manager.captureLocalAudio(
+                    key: key, serverAddress: serverAddress, serverUserID: serverUserID, namespace: namespace
+                ) { item in
+                    try AudioSnapshotCapture.captureUnderExternalCreator(
+                        item: item, key: key, namespace: namespace, directory: directory, capacity: available)
+                }
+                return try Self.issue(
+                    capture: capture, manager: manager, admission: admission, namespace: namespace,
+                    directory: directory, key: key, speech: speech)
+            case .protectedCopy(let fileSystem, let makeIO):
+                // Turn 1: all descriptors open under the same executor as immutable publication.
+                let frozen = try await manager.captureLocalAudio(
+                    key: key, serverAddress: serverAddress, serverUserID: serverUserID, namespace: namespace
+                ) { item in
+                    let frozen = try AudioSnapshotCapture.freeze(
+                        item: item, key: key, namespace: namespace, capacity: available)
+                    guard manager.sourceGate.validate(admission, files: Set(frozen.files.map(\.relativePath))) else {
+                        throw AudioSnapshotError.busy
+                    }
+                    return frozen
+                }
+                defer { withExtendedLifetime(frozen) {} }
+                // Turn 2: no item hold or store executor across the bounded full copy.
+                let copied = try await AudioSnapshotCapture.protectedCopy(
+                    frozen: frozen, namespace: namespace, directory: directory, gate: manager.sourceGate,
+                    admission: admission, fileSystem: fileSystem, makeIO: makeIO)
+                // Turn 3: original admission, account/pending/DTO checks and original named inodes.
+                // The hold is installed before this short turn returns and the outer creator can end.
+                return try await manager.captureLocalAudio(
+                    key: key, serverAddress: serverAddress, serverUserID: serverUserID, namespace: namespace
+                ) { item in
+                    try Task.checkCancellation()
+                    guard manager.sourceGate.validate(admission, files: Set(frozen.files.map(\.relativePath))) else {
+                        throw AudioSnapshotError.busy
+                    }
+                    try frozen.verifyFinal(item: item, namespace: namespace)
+                    try namespace.commitCapture(directory, files: copied.files)
+                    return try Self.issue(
+                        capture: copied.capture, manager: manager, admission: admission, namespace: namespace,
+                        directory: directory, key: key, speech: speech)
                 }
             }
-            return set
         } catch {
-            namespace.finishCreating(directory)
             namespace.released(directory.id)
+            namespace.finishCreating(directory)
             // A cleanup failure remains in its slot and blocks new admission; it is NOT lost
             // when the primary capture error is rethrown. retryCleanup surfaces it separately.
             try? namespace.reap()
+            // Preserve cancellation and other typed errors; only disk/quota declines are capacity.
+            if case AudioTrackCopyError.capacityDeclined(let code) = error,
+                code == ENOSPC || code == EDQUOT
+            {
+                throw AudioSnapshotError.capacityUnavailable
+            }
             throw error
         }
+    }
+
+    /// All fallible validation precedes the atomic Speech hold. No throw after installation.
+    private nonisolated static func issue(
+        capture: AudioSnapshotCapture, manager: DownloadManager, admission: LocalAudioSourceGate.Admission,
+        namespace: AudioSnapshotNamespace, directory: AudioSnapshotNamespace.Directory,
+        key: MediaKey, speech: SpeechInputCancellation?
+    ) throws -> OwnedAudioSnapshotSet {
+        try Task.checkCancellation()
+        let set = OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
+        guard manager.sourceGate.validate(admission, files: Set(set.entries.map(\.file.relativePath))) else {
+            try? set.revokeAndUnlink()
+            throw AudioSnapshotError.busy
+        }
+        try namespace.verifyIssued(directory.id)
+        if let speech {
+            try set.protectPlayback()
+            do { try namespace.installSpeechHold(directory.id, cancellation: speech) } catch {
+                set.abandonUnissuedProtection()
+                throw error
+            }
+        }
+        return set
     }
 
     /// Budget bookkeeping only, NOT an engine-installation receipt or account admission.
@@ -185,6 +241,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
     struct Hooks: Sendable {
         var beforeCapture: (@Sendable () async throws -> Void)? = nil
+        // After freeze/open-all, before copy, outside store/item holds and every metadata lock.
+        var beforeProtectedCopy: (@Sendable () async throws -> Void)? = nil
         var beforeClone: @Sendable (Int) throws -> Void = { _ in }
         var beforeRecordClone: @Sendable () throws -> Void = {}
         var verifyClone: @Sendable (Int) throws -> Void = { _ in }
@@ -220,6 +278,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         var unlinked = false
         var unlinkAuthorized = true  // Unissued captures have no engine consumer.
         var files: [CapturedFileIdentity] = []
+        // Creation seal of the ONE unsealed owned writer; retained for failed-growth cleanup.
+        var unsealedFile: String?
         var creating = true
         var committed = false
         var generation = UUID()
@@ -514,7 +574,9 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                 if !slot.unlinked {
                     // Loss never grants unlink authority. This branch still requires the original
                     // gate ACK/final release; replacement roots are never traversed.
-                    try Self.remove(directory: slot.directory, files: slot.files, rootFD: rootFD, hooks: hooks)
+                    try Self.remove(
+                        directory: slot.directory, files: slot.files, unsealedFile: slot.unsealedFile,
+                        rootFD: rootFD, hooks: hooks)
                 }
                 state.withLock { state in
                     precondition(state.operation == token)
@@ -601,7 +663,7 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     /// Enumerate before deleting anything, refusing unknown names and oversized namespaces.
-    private static func knownFiles(in fd: Int32) throws -> [String] {
+    static func knownFiles(in fd: Int32) throws -> [String] {
         let scan = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard scan >= 0 else { throw AudioSnapshotError.system("open set listing", errno) }
         guard let stream = fdopendir(scan) else {
@@ -643,7 +705,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     }
 
     private static func remove(
-        directory: Directory, files: [CapturedFileIdentity], rootFD: Int32, hooks: Hooks
+        directory: Directory, files: [CapturedFileIdentity], unsealedFile: String? = nil,
+        rootFD: Int32, hooks: Hooks
     ) throws {
         try hooks.beforeRemove()
         guard try namedSetExists(directory, rootFD: rootFD) else { return }
@@ -656,7 +719,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                 if errno == ENOENT { continue }
                 throw AudioSnapshotError.system("stat cleanup clone", errno)
             }
-            guard file.matches(info), info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+            let owned = file.name == unsealedFile ? file.matchesOwnedInode(info) : file.matches(info)
+            guard owned, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
                 info.st_nlink == 1
             else { throw AudioSnapshotError.unsafeNamespace }
             guard unlinkat(directory.fd, file.name, 0) == 0 else {
@@ -710,19 +774,54 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     /// Record immediately after fstat, including provisional captures that later fail validation.
     /// Unrecorded/unknown names are preserved by cleanup, never guessed to be ours.
     func recordClone(_ file: CapturedFileIdentity, in directory: Directory) throws {
+        try record(file, in: directory, unsealed: false)
+    }
+
+    func recordWriter(_ file: CapturedFileIdentity, in directory: Directory) throws {
+        try record(file, in: directory, unsealed: true)
+    }
+
+    private func record(_ file: CapturedFileIdentity, in directory: Directory, unsealed: Bool) throws {
         try hooks.beforeRecordClone()
         if let code = hooks.identityRecordingError {
             throw AudioSnapshotError.system("record clone identity", code)
         }
         try state.withLock { state in
             guard let slot = state.slots[directory.id], slot.creating, !slot.committed,
-                slot.files.count < AudioSnapshotStorage.maximumTracks,
+                slot.unsealedFile == nil, slot.files.count < AudioSnapshotStorage.maximumTracks,
                 file.name == String(slot.files.count)
             else { throw AudioSnapshotError.busy }
             state.slots[directory.id]?.files.append(file)
+            state.slots[directory.id]?.unsealedFile = unsealed ? file.name : nil
             state.slots[directory.id]?.generation = UUID()
-            // Even a concurrent latch must retain ownership knowledge for this just-created file.
+            // Even a concurrent latch must retain ownership facts for this just-created file.
             guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
+        }
+    }
+
+    /// Metadata only, safe between copy chunks. No filesystem/callback/gate work under state.
+    func checkCreating(_ directory: Directory) throws {
+        try state.withLock { state in
+            guard !state.cacheUnavailable, let slot = state.slots[directory.id], slot.creating,
+                !slot.revoked, !slot.released, !slot.unlinked, !slot.committed
+            else { throw AudioSnapshotError.busy }
+        }
+    }
+
+    /// Writer.finish has closed its FD and validated final identity, length and protection.
+    /// Replace creation facts before another leaf or any size-sensitive commit/currency check.
+    func sealWriter(_ sealed: CapturedFileIdentity, in directory: Directory) throws {
+        try state.withLock { state in
+            guard let slot = state.slots[directory.id], slot.creating, !slot.committed,
+                slot.unsealedFile == sealed.name, let creation = slot.files.last,
+                creation.name == sealed.name, creation.device == sealed.device,
+                creation.inode == sealed.inode, creation.mode == sealed.mode,
+                creation.owner == sealed.owner, creation.links == sealed.links, sealed.size > 0
+            else { throw AudioSnapshotError.busy }
+            state.slots[directory.id]?.files[slot.files.count - 1] = sealed
+            state.slots[directory.id]?.unsealedFile = nil
+            state.slots[directory.id]?.generation = UUID()
+            guard !state.cacheUnavailable, !slot.revoked, !slot.released else { throw AudioSnapshotError.busy }
         }
     }
 
@@ -733,7 +832,8 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         try state.withLock { state in
             guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
             guard let slot = state.slots[directory.id], !slot.revoked, !slot.released,
-                !slot.committed, !files.isEmpty, files.count <= AudioSnapshotStorage.maximumTracks,
+                !slot.committed, slot.unsealedFile == nil,
+                !files.isEmpty, files.count <= AudioSnapshotStorage.maximumTracks,
                 slot.files == files
             else { throw AudioSnapshotError.busy }
             state.slots[directory.id]?.committed = true
@@ -773,22 +873,28 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
                     throw AudioSnapshotError.unsafeNamespace
                 }
                 for file in slot.files {
+                    // Only the creating writer may grow. Cleanup uses the same exact inode
+                    // facts after a failure; committed/ordinary leaves ALWAYS compare size.
+                    let growing = slot.creating && slot.unsealedFile == file.name
+                    func matches(_ info: stat) -> Bool {
+                        growing ? file.matchesOwnedInode(info) : file.matches(info)
+                    }
                     var named = stat()
                     guard fstatat(slot.directory.fd, file.name, &named, AT_SYMLINK_NOFOLLOW) == 0 else {
                         throw AudioSnapshotError.system("stat current clone", errno)
                     }
-                    guard file.matches(named) else { throw AudioSnapshotError.unsafeNamespace }
+                    guard matches(named) else { throw AudioSnapshotError.unsafeNamespace }
                     let clone = openat(
                         slot.directory.fd, file.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
                     guard clone >= 0 else { throw AudioSnapshotError.system("open current clone", errno) }
                     defer { close(clone) }
                     let pinned = try Self.checkFile(clone)  // Includes the current extended ACL.
-                    guard file.matches(pinned) else { throw AudioSnapshotError.unsafeNamespace }
+                    guard matches(pinned) else { throw AudioSnapshotError.unsafeNamespace }
                     var after = stat()
                     guard fstatat(slot.directory.fd, file.name, &after, AT_SYMLINK_NOFOLLOW) == 0 else {
                         throw AudioSnapshotError.system("restat current clone", errno)
                     }
-                    guard file.matches(after) else { throw AudioSnapshotError.unsafeNamespace }
+                    guard matches(after) else { throw AudioSnapshotError.unsafeNamespace }
                 }
             }
         } catch {
@@ -889,20 +995,47 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         return info
     }
 
+    enum ACLObservation {
+        case missing(error: Int32)
+        case firstEntry(result: Int32, error: Int32)
+    }
+
+    /// Observation policy only, not a filesystem substitute or capability constructor.
+    static func requireEmptyACL(_ observation: ACLObservation) throws {
+        switch observation {
+        case .missing(let error):
+            if error == ENOENT { return }
+            // Intentionally changes macOS unsupported-volume errors from unsafe to unsupported.
+            // UNIX03 Darwin has distinct ENOTSUP (45) and EOPNOTSUPP (102).
+            if error == ENOTSUP || error == EOPNOTSUPP || error == ENOSYS {
+                throw AudioSnapshotError.unsupportedPlatform
+            }
+        case .firstEntry(let result, let error):
+            if result == -1 && error == EINVAL { return }
+        }
+        throw AudioSnapshotError.unsafeSource
+    }
+
     private static func checkACL(_ fd: Int32) throws {
-        #if os(macOS)
-            guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
-                // Darwin represents an absent extended ACL as NULL/ENOENT on supported filesystems.
-                guard errno == ENOENT else { throw AudioSnapshotError.unsafeSource }
-                return
-            }
-            defer { acl_free(UnsafeMutableRawPointer(acl)) }
-            var entry: acl_entry_t?
-            guard acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == -1, errno == EINVAL else {
-                throw AudioSnapshotError.unsafeSource
-            }
+        #if os(macOS) || os(iOS)
+            try requireEmptyACL(observeACL(fd))
         #else
             throw AudioSnapshotError.unsupportedPlatform
         #endif
     }
+
+    #if os(macOS) || os(iOS)
+        private static func observeACL(_ fd: Int32) -> ACLObservation {
+            errno = 0
+            let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED)
+            let queryError = errno
+            guard let acl else { return .missing(error: queryError) }
+            defer { acl_free(UnsafeMutableRawPointer(acl)) }
+            var entry: acl_entry_t?
+            errno = 0
+            let result = acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry)
+            let entryError = errno
+            return .firstEntry(result: result, error: entryError)
+        }
+    #endif
 }

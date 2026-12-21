@@ -143,6 +143,26 @@ import Testing
             }
         }
 
+        @Test(arguments: [false, true])
+        func relativeAncestryDescentRefusesLibraryOrSupportSymlink(library: Bool) throws {
+            try withRoot { root in
+                let paths = try mirror(root)
+                let replaced = library ? paths.library : paths.support
+                let saved = root.appending(path: "saved-directory")
+                try FileManager.default.moveItem(at: replaced, to: saved)
+                try FileManager.default.createSymbolicLink(at: replaced, withDestinationURL: saved)
+                var before = stat()
+                try #require(lstat(replaced.path, &before) == 0)
+                #expect(throws: (any Error).self) { try AudioSourceRootAncestry(dataDirectory: paths.data) }
+                var after = stat()
+                try #require(lstat(replaced.path, &after) == 0)
+                #expect(before.st_dev == after.st_dev && before.st_ino == after.st_ino)
+                #expect(after.st_mode & S_IFMT == S_IFLNK)
+                let destination = try FileManager.default.destinationOfSymbolicLink(atPath: replaced.path)
+                #expect(destination == saved.path)
+            }
+        }
+
         @Test(arguments: 0..<6)
         func cachesDescentRefusesUnsafeOrMissingLeafWithoutRepair(kind: Int) throws {
             try withRoot { root in
@@ -366,6 +386,71 @@ import Testing
             }
         }
 
+        @Test(arguments: [false, true])
+        func relativeDownloadsBindingRejectsReplacementOrSymlinkWithoutRepair(symlink: Bool) throws {
+            try withRoot { root in
+                let paths = try mirror(root)
+                let downloads = paths.support.appending(path: "Downloads")
+                try FileManager.default.createDirectory(
+                    at: downloads, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let locations = DownloadLocations(root: paths.support)
+                let roots = try AudioSnapshotRoots(
+                    locations: locations, fixture: .structuralFixture(dataDirectory: paths.data))
+                let original = try AudioSnapshotNamespace.openDirectory(downloads)
+                defer { close(original) }
+                try roots.validateSource(locations, sourceFD: original)
+                let saved = paths.support.appending(path: "Downloads-saved")
+                try FileManager.default.moveItem(at: downloads, to: saved)
+                if symlink {
+                    try FileManager.default.createSymbolicLink(at: downloads, withDestinationURL: saved)
+                } else {
+                    try FileManager.default.createDirectory(
+                        at: downloads, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                }
+                let before = try FileManager.default.contentsOfDirectory(atPath: paths.support.path).sorted()
+                var namedBefore = stat()
+                try #require(lstat(downloads.path, &namedBefore) == 0)
+                #expect {
+                    try roots.validateSource(locations, sourceFD: original)
+                } throws: { error in
+                    guard let failure = error as? AudioSnapshotError else { return false }
+                    guard symlink else { return failure == .unsafeSource }
+                    // O_DIRECTORY and O_NOFOLLOW can reject the final symlink in either order.
+                    return failure == .system("open qualified downloads", ELOOP)
+                        || failure == .system("open qualified downloads", ENOTDIR)
+                }
+                var namedAfter = stat()
+                try #require(lstat(downloads.path, &namedAfter) == 0)
+                #expect(namedBefore.st_dev == namedAfter.st_dev && namedBefore.st_ino == namedAfter.st_ino)
+                #expect(namedBefore.st_mode == namedAfter.st_mode)
+                let after = try FileManager.default.contentsOfDirectory(atPath: paths.support.path).sorted()
+                #expect(after == before)
+                let retained = try AudioSnapshotNamespace.openDirectory(saved)
+                defer { close(retained) }
+                let retainedInfo = try AudioSnapshotNamespace.checkDirectory(retained)
+                let originalInfo = try AudioSnapshotNamespace.checkDirectory(original)
+                #expect(retainedInfo.st_ino == originalInfo.st_ino)
+                #expect(!FileManager.default.fileExists(atPath: paths.library.appending(path: "Caches").path))
+            }
+        }
+
+        @Test func denyOnlyACLIsRejectedNotMistakenForEmpty() throws {
+            try withRoot { root in
+                let text = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:write\n"
+                let acl = try #require(acl_from_text(text))
+                defer { acl_free(UnsafeMutableRawPointer(acl)) }
+                try #require(acl_set_file(root.path, ACL_TYPE_EXTENDED, acl) == 0)
+                // A stale absence errno must not turn the real entry into an empty ACL.
+                errno = ENOENT
+                #expect(throws: AudioSnapshotError.unsafeSource) { try AudioSnapshotNamespace.openDirectory(root) }
+                let retained = try #require(acl_get_file(root.path, ACL_TYPE_EXTENDED))
+                defer { acl_free(UnsafeMutableRawPointer(retained)) }
+                var entry: acl_entry_t?
+                let result = acl_get_entry(retained, Int32(ACL_FIRST_ENTRY.rawValue), &entry)
+                #expect(result == 0)
+            }
+        }
+
         @Test func extendedACLIsRejectedNotRemoved() throws {
             try withRoot { root in
                 let text = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"
@@ -381,3 +466,60 @@ import Testing
         }
     }
 #endif
+
+/// Portable observation-policy tests do not demonstrate filesystem ACL support on iOS.
+@Suite struct AudioSourceRootACLObservationTests {
+    @Test func missingENOENTIsAbsent() throws {
+        try AudioSnapshotNamespace.requireEmptyACL(.missing(error: ENOENT))
+    }
+
+    @Test func nonnullFirstEntryMinusOneEINVALIsEmpty() throws {
+        try AudioSnapshotNamespace.requireEmptyACL(.firstEntry(result: -1, error: EINVAL))
+    }
+
+    @Test func missingENOTSUPIsUnsupported() {
+        #expect(throws: AudioSnapshotError.unsupportedPlatform) {
+            try AudioSnapshotNamespace.requireEmptyACL(.missing(error: ENOTSUP))
+        }
+    }
+
+    @Test func missingEOPNOTSUPPIsUnsupported() {
+        #expect(throws: AudioSnapshotError.unsupportedPlatform) {
+            try AudioSnapshotNamespace.requireEmptyACL(.missing(error: EOPNOTSUPP))
+        }
+    }
+
+    @Test func missingENOSYSIsUnsupported() {
+        #expect(throws: AudioSnapshotError.unsupportedPlatform) {
+            try AudioSnapshotNamespace.requireEmptyACL(.missing(error: ENOSYS))
+        }
+    }
+
+    @Test(arguments: [Int32(0), EINVAL, EACCES, EIO, EBADF])
+    func missingOtherErrorNeverMeansAbsent(error: Int32) {
+        #expect(throws: AudioSnapshotError.unsafeSource) {
+            try AudioSnapshotNamespace.requireEmptyACL(.missing(error: error))
+        }
+    }
+
+    @Test(arguments: [Int32(0), ENOENT, EACCES, EIO, ENOTSUP, EOPNOTSUPP, ENOSYS])
+    func minusOneWithoutEINVALNeverMeansEmpty(error: Int32) {
+        #expect(throws: AudioSnapshotError.unsafeSource) {
+            try AudioSnapshotNamespace.requireEmptyACL(.firstEntry(result: -1, error: error))
+        }
+    }
+
+    @Test(arguments: [Int32(0), EINVAL, ENOENT])
+    func realEntryRejectsEvenWithStaleEmptyOrAbsentError(error: Int32) {
+        #expect(throws: AudioSnapshotError.unsafeSource) {
+            try AudioSnapshotNamespace.requireEmptyACL(.firstEntry(result: 0, error: error))
+        }
+    }
+
+    @Test(arguments: [Int32(-2), 1, 2, Int32.max], [Int32(0), EINVAL, ENOENT])
+    func unexpectedEntryResultNeverMeansEmpty(result: Int32, error: Int32) {
+        #expect(throws: AudioSnapshotError.unsafeSource) {
+            try AudioSnapshotNamespace.requireEmptyACL(.firstEntry(result: result, error: error))
+        }
+    }
+}
