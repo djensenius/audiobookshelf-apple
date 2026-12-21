@@ -6,11 +6,9 @@ import Testing
 @testable import Audiobookshelf
 
 /// Generated data, actual production bundle, native foreground rAF. No follow-along instrumentation.
-@Suite(.serialized, .timeLimit(.minutes(2)))
+// Share the serialized foreground-window owner and its two-minute bound.
 @MainActor
-struct EPUBSectionPreparationTests {
-    typealias Fixture = EPUBFollowAlongFixture
-
+extension EPUBFollowAlongTests {
     @Test func explicitPreparationPreservesUnicodeNodeBoundariesAndDoesNotReportProgress() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }

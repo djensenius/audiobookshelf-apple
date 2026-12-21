@@ -56,6 +56,14 @@
             elements(in: root).first { value(of: $0, "accessibilityLabel") == label }
         }
 
+        /// Static text under `root` with exactly this value, not a named action.
+        static func staticText(matching text: String, in root: NSView) -> NSObject? {
+            elements(in: root).first {
+                value(of: $0, "accessibilityRole") == NSAccessibility.Role.staticText.rawValue
+                    && value(of: $0, "accessibilityValue") == text
+            }
+        }
+
         /// The names of `element`'s custom actions.
         static func actionNames(of element: NSObject) -> [String] {
             customActions(of: element).map(\.name)
