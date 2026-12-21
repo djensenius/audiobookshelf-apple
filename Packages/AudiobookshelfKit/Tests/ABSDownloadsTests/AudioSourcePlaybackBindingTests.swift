@@ -31,7 +31,8 @@ import Testing
             hooks: AudioSnapshotNamespace.Hooks = .init(), gate: LocalAudioSourceGate = .init(),
             ordinaryFileAccess: @escaping @Sendable (String) -> Void = { _ in },
             items: @escaping @MainActor (LocalItemStore) -> any LocalItemReading = { $0 },
-            capacity: any StorageCapacityProviding = Capacity()
+            capacity: any StorageCapacityProviding = Capacity(),
+            wrapSessions: @escaping @MainActor (any PlaybackSessionService) -> any PlaybackSessionService = { $0 }
         ) async throws -> Env {
             let fixture = try await DownloadedAudioPlaybackFixture.makeManagerFixture(snapshotLayout: true)
             try fixture.locations.prepare()
@@ -53,7 +54,7 @@ import Testing
                 },
                 coordinatorFactory: { engine, sessions, held, policy, recoveryWait in
                     PlaybackCoordinator(
-                        engine: engine, sessions: sessions, progressStore: held,
+                        engine: engine, sessions: wrapSessions(sessions), progressStore: held,
                         settings: DownloadedAudioPlaybackFixture.Settings(), policy: policy,
                         lastPlayedStore: DownloadedAudioPlaybackFixture.LastPlayed(), recoveryWait: recoveryWait,
                         localAudioGate: gate)
@@ -71,6 +72,285 @@ import Testing
                 serverAddress: "https://abs.example.com", serverUserID: "usr_1")
             try env.playback.manager.audioSets.admit(set)
             return set
+        }
+
+        /// Holds only an explicit required start; all actual bytes still come from the real
+        /// fixture's local service. A substituted genuine binding tests identity, not metadata.
+        /// This wrapper hides LocalPlaybackDeciding and the concrete preferring-service cast:
+        /// initial selection takes the streaming-policy branch, then the inner service chooses
+        /// local files. Required link routing/fallback remains explicit and is asserted below.
+        private actor LinkSessions: PlaybackSessionService {
+            nonisolated let serverConnectionID: UUID
+            let inner: any PlaybackSessionService
+            var holdRequired = false
+            var replacement: LocalAudioSetBinding?
+            var arrived = false
+            var arrival: CheckedContinuation<Void, Never>?
+            var release: CheckedContinuation<Void, Never>?
+            private(set) var requiredFallbacks: [Bool] = []
+            private(set) var closed: [String] = []
+            var secondClose: CheckedContinuation<Void, Never>?
+            func waitForSecondClose() async {
+                if closed.count < 2 { await withCheckedContinuation { secondClose = $0 } }
+            }
+            init(_ inner: any PlaybackSessionService) {
+                self.inner = inner
+                serverConnectionID = inner.serverConnectionID
+            }
+            func arm(replacement: LocalAudioSetBinding? = nil) {
+                holdRequired = true
+                self.replacement = replacement
+            }
+            func waitUntilHeld() async {
+                if !arrived { await withCheckedContinuation { arrival = $0 } }
+            }
+            func open() { release?.resume(); release = nil }
+            func startSession(itemID: String, episodeID: String?, forceTranscode: Bool) async throws -> PlaybackSession
+            {
+                try await inner.startSession(itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode)
+            }
+            func startSession(
+                itemID: String, episodeID: String?, forceTranscode: Bool, audioSet: LocalAudioSetIntent,
+                allowStreamingFallback: Bool
+            ) async throws -> PlaybackSession {
+                var selected = audioSet
+                if case .required = audioSet {
+                    requiredFallbacks.append(allowStreamingFallback)
+                    if holdRequired {
+                        holdRequired = false
+                        await withCheckedContinuation { continuation in
+                            release = continuation
+                            arrived = true
+                            arrival?.resume(); arrival = nil
+                        }
+                        if let replacement { selected = .required(replacement) }
+                    }
+                }
+                return try await inner.startSession(
+                    itemID: itemID, episodeID: episodeID, forceTranscode: forceTranscode,
+                    audioSet: selected, allowStreamingFallback: allowStreamingFallback)
+            }
+            func mediaProgress(itemID: String, episodeID: String?) async throws -> MediaProgress? {
+                try await inner.mediaProgress(itemID: itemID, episodeID: episodeID)
+            }
+            func resolveStream(for session: PlaybackSession) async throws -> ResolvedStream {
+                try await inner.resolveStream(for: session)
+            }
+            func closeSession(id: String, report: PlaybackSyncReport?) async throws {
+                closed.append(id)
+                if closed.count == 2 { secondClose?.resume(); secondClose = nil }
+                try await inner.closeSession(id: id, report: report)
+            }
+            func refreshStreamAccess(replacing rejected: String?) async throws {
+                try await inner.refreshStreamAccess(replacing: rejected)
+            }
+            func sessionStatus(id: String) async -> PlaybackSessionStatus { await inner.sessionStatus(id: id) }
+        }
+
+        private func issuedBinding(_ env: Env, _ set: OwnedAudioSnapshotSet) throws -> LocalAudioSetBinding {
+            guard case .admitted(let binding) = env.playback.manager.audioSetProvider.admittedSet(for: set.key) else {
+                throw AudioSnapshotError.busy
+            }
+            return binding
+        }
+
+        @Test(arguments: [false, true])
+        func explicitLinkPreservesPositionAndIntentAndOrdinaryReuseKeepsExactBinding(playing: Bool) async throws {
+            let env = try await makeEnv()
+            let item = try await env.playback.download(Audio.wavBook())
+            let (coordinator, _, _) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId, startTime: 4)
+            coordinator.pause()
+            #expect(coordinator.loadedAudioSet == nil)
+            let set = try await admit(env, item)
+            let binding = try issuedBinding(env, set)
+            env.playback.manager.audioSets.withdraw(set.key)
+            coordinator.willResume = { 2 }
+            if playing { await coordinator.play(itemID: item.libraryItemId, startTime: 4) }
+            let position = coordinator.currentTime
+            #expect(await coordinator.linkAudioSet(binding))
+            #expect(coordinator.loadedAudioSet === binding)
+            #expect(abs(coordinator.currentTime - position) < 0.25)
+            #expect(coordinator.isPlaybackRequested == playing)
+            coordinator.pause()
+            let generation = coordinator.startGeneration
+            let pausedPosition = coordinator.currentTime
+            #expect(await coordinator.linkAudioSet(binding))
+            #expect(coordinator.startGeneration == generation)
+            #expect(abs(coordinator.currentTime - pausedPosition) < 0.05)
+            await coordinator.play(itemID: item.libraryItemId, startTime: 4)
+            #expect(coordinator.startGeneration == generation)
+            #expect(coordinator.loadedAudioSet === binding)
+            coordinator.pause()
+            await coordinator.resume(rewindingBy: 0)
+            coordinator.pause()
+            await coordinator.replaceGoneSession(try #require(coordinator.session).id)
+            #expect(coordinator.loadedAudioSet === binding)
+            #expect(!coordinator.isPlaybackRequested)
+        }
+
+        @Test(arguments: [false, true])
+        func linkNeverReinstallsPauseFromCloseCallbackOrHeldProgress(synchronousClose: Bool) async throws {
+            let env = try await makeEnv()
+            let item = try await env.playback.download(Audio.wavBook())
+            let (coordinator, engine, _) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId, startTime: 4)
+            let set = try await admit(env, item)
+            let binding = try issuedBinding(env, set)
+            let held = StubGate()
+            defer { held.open() }
+            env.playback.held.sessionGate.withLock { $0 = held }
+            var closingPosition: Double?
+            let token = coordinator.addObserver { [weak coordinator] event in
+                if case .sessionWillClose(let closing) = event { closingPosition = closing.currentTime }
+                if synchronousClose, case .sessionWillClose = event { coordinator?.pause() }
+            }
+            defer { coordinator.removeObserver(token) }
+            let linking = Task { @MainActor in await coordinator.linkAudioSet(binding) }
+            var queued = held.queued.makeAsyncIterator()
+            _ = await queued.next()
+            #expect(env.playback.held.sessionArrived.withLock { $0 })
+            if !synchronousClose { coordinator.pause() }
+            held.open()
+            #expect(await linking.value)
+            #expect(coordinator.loadedAudioSet === binding)
+            let capturedPosition = try #require(closingPosition)
+            #expect(capturedPosition > 0 && abs(coordinator.currentTime - capturedPosition) < 0.05)
+            #expect(!coordinator.isPlaybackRequested)
+            #expect(!engine.isPlaybackRequested)
+        }
+
+        @Test func revokedLinkRefusesBeforeClosingTheLoadedSession() async throws {
+            let env = try await makeEnv()
+            let item = try await env.playback.download(Audio.wavBook())
+            let (coordinator, _, _) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId, startTime: 4)
+            coordinator.pause()
+            await coordinator.seek(to: 4)
+            let original = try #require(coordinator.session).id
+            let generation = coordinator.startGeneration
+            let set = try await admit(env, item)
+            let binding = try issuedBinding(env, set)
+            try set.revokeAndUnlink()
+            var closes = 0
+            let token = coordinator.addObserver { if case .sessionWillClose = $0 { closes += 1 } }
+            defer { coordinator.removeObserver(token) }
+            let position = coordinator.currentTime
+            #expect(await coordinator.linkAudioSet(binding) == false)
+            #expect(coordinator.session?.id == original)
+            #expect(coordinator.startGeneration == generation)
+            #expect(coordinator.phase == .loaded && abs(coordinator.currentTime - position) < 0.05)
+            #expect(closes == 0)
+        }
+
+        enum LinkInterruption: CaseIterable, Sendable { case pause, stop, newPlay, lostSource, wrongBinding }
+
+        @Test(arguments: LinkInterruption.allCases)
+        func heldLinkHonorsNewIntentAndRejectsLossOrDifferentIssuedObject(action: LinkInterruption) async throws {
+            let accesses = Mutex<[String]>([])
+            var controlled: LinkSessions?
+            let env = try await makeEnv(
+                ordinaryFileAccess: { path in accesses.withLock { $0.append(path) } },
+                wrapSessions: { sessions in
+                    let service = LinkSessions(sessions)
+                    controlled = service
+                    return service
+                })
+            let item = try await env.playback.download(Audio.wavBook())
+            let other = try await env.playback.download(Audio.wavBook(id: "li_other"))
+            let (coordinator, engine, remote) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId, startTime: 4)
+            coordinator.pause()
+            await coordinator.seek(to: 4)
+            let set = try await admit(env, item)
+            let binding = try issuedBinding(env, set)
+            let differentObject = try issuedBinding(env, set)
+            try #require(binding !== differentObject && binding.key == differentObject.key)
+            let service = try #require(controlled)
+            await service.arm(replacement: action == .wrongBinding ? differentObject : nil)
+            accesses.withLock { $0 = [] }
+            if action == .pause { await coordinator.play(itemID: item.libraryItemId, startTime: 4) }
+            let position = coordinator.currentTime
+            let link = Task { @MainActor in await coordinator.linkAudioSet(binding) }
+            await service.waitUntilHeld()
+            #expect(coordinator.phase == .starting && coordinator.loadedAudioSet == nil)
+            // Durable event history: engine reset cannot erase a wrongly installed session/load.
+            var sessionStarts: [String] = []
+            var loads = 0
+            let token = coordinator.addObserver { event in
+                if case .sessionStarted(let sessionID, _) = event { sessionStarts.append(sessionID) }
+                if case .loaded = event { loads += 1 }
+            }
+            defer { coordinator.removeObserver(token) }
+            var next: Task<Void, Never>?
+            switch action {
+            case .pause: coordinator.pause()
+            case .stop: coordinator.stop()
+            case .newPlay:
+                var token: PlaybackObserverToken?
+                await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+                    token = coordinator.addObserver { event in
+                        if case .itemChanged(let key?) = event, key.libraryItemId == other.libraryItemId {
+                            started.resume()
+                        }
+                    }
+                    next = Task { @MainActor in await coordinator.play(itemID: other.libraryItemId, startTime: 1) }
+                }
+                if let token { coordinator.removeObserver(token) }
+            case .lostSource: try lose(set, in: env, kind: .lastClone, replacement: false)
+            case .wrongBinding: break
+            }
+            await service.open()
+            let linked = await link.value
+            #expect(linked == (action == .pause))
+            if action == .pause {
+                #expect(coordinator.loadedAudioSet === binding)
+                #expect(!engine.isPlaybackRequested && !coordinator.isPlaybackRequested)
+            } else if action == .lostSource || action == .wrongBinding {
+                #expect(coordinator.phase == .unloaded && coordinator.loadedAudioSet == nil)
+                #expect(coordinator.error == .downloadFilesMissing(set.key))
+                #expect(abs(coordinator.currentTime - position) < 0.05)
+                #expect(engine.state == .idle)
+                #expect(sessionStarts.isEmpty && loads == 0)
+                #expect(accesses.withLock { $0.isEmpty })
+                if action == .wrongBinding {
+                    await service.waitForSecondClose()
+                    #expect(await service.closed.count == 2)
+                }
+            }
+            #expect(await service.requiredFallbacks == [false])
+            #expect(remote.starts.withLock { $0.isEmpty })
+            await next?.value
+            if action == .newPlay {
+                #expect(coordinator.mediaKey?.libraryItemId == other.libraryItemId)
+                #expect(coordinator.loadedAudioSet == nil)
+            }
+        }
+
+        @Test func recoveryCannotBeRelinked() async throws {
+            let env = try await makeEnv()
+            let item = try await env.playback.download(Audio.wavBook())
+            let set = try await admit(env, item)
+            let binding = try issuedBinding(env, set)
+            let (coordinator, engine, _) = env.playback.coordinator(preferringLocal: true)
+            defer { coordinator.stop() }
+            await coordinator.play(itemID: item.libraryItemId, startTime: 4)
+            var closes = 0
+            let token = coordinator.addObserver { if case .sessionWillClose = $0 { closes += 1 } }
+            defer { coordinator.removeObserver(token) }
+            engine.onEvent?(networkFailure())
+            #expect(coordinator.isRecovering)
+            let generation = coordinator.startGeneration
+            let sessionID = try #require(coordinator.session).id
+            #expect(await coordinator.linkAudioSet(binding) == false)
+            #expect(coordinator.startGeneration == generation && coordinator.session?.id == sessionID)
+            #expect(closes == 0)
+            coordinator.stop()
+            #expect(coordinator.loadedAudioSet == nil)
         }
 
         enum CurrencyLoss: CaseIterable, Sendable {
