@@ -81,7 +81,8 @@
                 settings: settings, storeLocation: .inMemory, keychain: FixtureKeychain(),
                 sessionConfiguration: sessionConfiguration, downloadsRoot: downloadsDirectory,
                 makeDownloadSession: downloadSession, makeForegroundDownloadSession: foregroundDownloadSession,
-                downloadPreflight: downloadPreflight, covers: coverSource(), realtime: false)
+                downloadPreflight: downloadPreflight, covers: coverSource(), realtime: false, enableTranscription: false
+            )
         }
 
         /// The fixture download engine's session: a non-background one, which ``FixtureURLProtocol`` can answer.

@@ -64,6 +64,34 @@ final class FakePlaybackControl: PlayerPlaybackControlling {
     var jumpBehavior = JumpBehavior.lands
     private(set) var calls: [Call] = []
 
+    // Only transcript orchestration tests opt into this controlled async link boundary.
+    var loadedAudioSet: LocalAudioSetBinding?
+    var linksIssuedAudio = false
+    var linkHold: (@MainActor () async -> Void)?
+    var linkFails = false
+    private(set) var linkCount = 0
+    private(set) var linkTaskWasCancelled = false
+    private(set) var linkAttemptedURLs: [URL] = []
+
+    func linkAudioSet(_ binding: LocalAudioSetBinding) async -> Bool {
+        guard linksIssuedAudio else { return false }
+        linkCount += 1
+        linkAttemptedURLs = binding.entries.map(\.url)
+        linkTaskWasCancelled = Task.isCancelled
+        if !linkTaskWasCancelled, let linkHold { await linkHold() }
+        linkTaskWasCancelled = linkTaskWasCancelled || Task.isCancelled
+        // Model the cancellation-sensitive coordinator start, not an ignoring-cancel link.
+        guard !linkTaskWasCancelled, !linkFails else {
+            phase = .unloaded
+            loadedAudioSet = nil
+            return false
+        }
+        guard phase == .loaded, mediaKey == binding.key else { return false }
+        loadedAudioSet = binding
+        startGeneration += 1
+        return true
+    }
+
     var chapterIndex: Int? { timeline?.currentChapterIndex(at: currentTime) }
     var chapter: Chapter? { timeline?.currentChapter(at: currentTime) }
     var chapterRange: TimelineRange? {
@@ -120,6 +148,7 @@ final class FakePlaybackControl: PlayerPlaybackControlling {
         // Like the coordinator's, stopping clears the error.
         error = nil
         phase = .idle
+        loadedAudioSet = nil
         mediaKey = nil
         session = nil
         restoredRecord = nil
