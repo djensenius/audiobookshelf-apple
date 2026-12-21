@@ -79,6 +79,267 @@ import Testing
                 serverAddress: "https://abs.example.com", serverUserID: "usr_1")
         }
 
+        private actor SpeechBarrier {
+            private var open = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async {
+                if open { return }
+                await withCheckedContinuation { waiters.append($0) }
+            }
+            func release() {
+                open = true
+                let pending = waiters
+                waiters.removeAll()
+                for waiter in pending { waiter.resume() }
+            }
+        }
+
+        private func issueSpeech(
+            _ fixture: ManagerFixture, storage: AudioSnapshotStorage, manager: DownloadManager
+        ) async throws -> TranscriptionInputOwner {
+            manager.audioSets.install(storage)
+            return try await manager.issueTranscriptionInput(
+                key: fixture.key(LibraryItemFixtures.book()),
+                serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+        }
+
+        @Test func speechIssuerRejectsForeignStorageAndExposesStablePrivateBinding() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let manager = fixture.makeManager()
+            #expect(manager.audioSets.storage == nil)
+            await #expect(throws: AudioSnapshotError.unsafeNamespace) {
+                try await storage.captureForSpeech(
+                    using: manager, key: fixture.key(LibraryItemFixtures.book()),
+                    serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+            }
+            let other = try await makeFixture()
+            _ = try await prepare(other)
+            let foreign = other.makeManager()
+            foreign.audioSets.install(try self.storage(other))
+            await #expect(throws: AudioSnapshotError.unsafeNamespace) {
+                try await storage.captureForSpeech(
+                    using: foreign, key: fixture.key(LibraryItemFixtures.book()),
+                    serverAddress: "https://abs.example.com", serverUserID: "usr_1")
+            }
+            let owner = try await issueSpeech(fixture, storage: storage, manager: manager)
+            let binding = owner.binding
+            #expect(binding.entries.map(\.sourceIndex) == [0, 1, 2])
+            switch manager.audioSets.admittedSet(for: owner.binding.key) {
+            case .none: break
+            default: Issue.record("Speech input must not change ordinary current playback")
+            }
+            await owner.abandonBeforeStart()
+            #expect(owner.binding === binding)  // Stable exposure across abandonment, not a mint-count claim.
+            await #expect(throws: AudioSnapshotError.busy) {
+                try await owner.withSpeechUsage { _, _ in Issue.record("Abandoned input started") }
+            }
+        }
+
+        @Test func speechCaptureGateFailureRollsBackClonesAndDoesNotStrandReservation() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let manager = fixture.makeManager()
+            let key = fixture.key(LibraryItemFixtures.book())
+            let armed = Mutex(true)
+            let clones = Mutex(0)
+            let storage = try storage(
+                fixture,
+                hooks: .init(
+                    beforeCapture: {
+                        if armed.withLock({ value in
+                            let first = value; value = false; return first
+                        }) {
+                            let closure = manager.sourceGate.beginClosing(key)
+                            closure.finish()  // Epoch change survives reopening: outer validate must reject it.
+                        }
+                    }, verifyClone: { _ in clones.withLock { $0 += 1 } }))
+            await #expect(throws: AudioSnapshotError.busy) {
+                try await issueSpeech(fixture, storage: storage, manager: manager)
+            }
+            #expect(clones.withLock { $0 } == 3)  // Reached capture, not an earlier parent-open refusal.
+            try await storage.retryCleanup()
+            #expect(try snapshotDirectories(fixture).isEmpty)  // No leaked hold can pin the clones.
+            let next = try await issueSpeech(fixture, storage: storage, manager: manager)
+            await next.abandonBeforeStart()
+        }
+
+        @Test func failedSpeechHoldInstallAfterProtectionCanRollBackWithoutAJoinedACK() async throws {
+            let fixture = try await makeFixture()
+            let item = try await prepare(fixture)
+            let namespace = try AudioSnapshotNamespace(
+                locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots)
+            let key = fixture.key(LibraryItemFixtures.book())
+            let directory = try namespace.reserve(key: key)
+            let capture = try AudioSnapshotCapture.captureUnderExternalCreator(
+                item: item, key: key, namespace: namespace, directory: directory, capacity: Int64.max)
+            try namespace.protectPlayback(directory.id)
+            try namespace.revoke(directory.id)
+            #expect(throws: AudioSnapshotError.busy) {
+                try namespace.installSpeechHold(directory.id, cancellation: SpeechInputCancellation())
+            }
+            namespace.abandonUnissuedProtection(directory.id)
+            namespace.finishCreating(directory)
+            namespace.released(directory.id)
+            try namespace.reap()
+            #expect(capture.entries.allSatisfy { !FileManager.default.fileExists(atPath: $0.url.path) })
+            let next = try namespace.reserve(key: key)
+            namespace.finishCreating(next)
+            namespace.released(next.id)
+            try namespace.reap()
+        }
+
+        @Test(arguments: [false, true])
+        func speechHoldRequiresActualJoinAndPlayerACKInEitherOrder(playerFirst: Bool) async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let manager = fixture.makeManager()
+            let owner = try await issueSpeech(fixture, storage: storage, manager: manager)
+            let urls = owner.binding.entries.map(\.url)
+            let entered = SpeechBarrier()
+            let received = SpeechBarrier()
+            let joined = SpeechBarrier()
+            let task = Task {
+                try await owner.withSpeechUsage { _, signal in
+                    var events = signal.requests.makeAsyncIterator()
+                    await entered.release()
+                    let first = await events.next()
+                    await received.release()
+                    await joined.wait()  // The actual resource frame is deliberately still live.
+                    signal.finish()
+                    let second = await events.next()
+                    return first != nil && second == nil
+                }
+            }
+            await entered.wait()
+            await owner.abandonBeforeStart()  // Cannot acknowledge a running use.
+            let closure = manager.sourceGate.beginClosing(owner.binding.key)
+            defer { closure.finish() }
+            let revoked = try #require(manager.audioSets.closeAdmissions(for: closure))
+            await received.wait()  // Drain first: bufferingNewest(1) cannot hide a duplicate below.
+            _ = manager.audioSets.closeAdmissions(for: closure)  // Repeated deletion must signal only once.
+            if playerFirst { revoked.authorizeUnlink(after: await manager.sourceGate.stopPlayback(for: closure)) }
+            try await storage.retryCleanup()
+            for url in urls { #expect(FileManager.default.fileExists(atPath: url.path)) }
+            #expect(throws: AudioSnapshotError.busy) { try owner.checkSpeechAdmission() }
+            await joined.release()
+            #expect(try await task.value)
+            if !playerFirst {
+                for url in urls { #expect(FileManager.default.fileExists(atPath: url.path)) }
+                revoked.authorizeUnlink(after: await manager.sourceGate.stopPlayback(for: closure))
+                try await storage.retryCleanup()
+            }
+            for url in urls { #expect(!FileManager.default.fileExists(atPath: url.path)) }
+            // Retained owner does not secretly add an ARC-based unlink requirement.
+            #expect(throws: AudioSnapshotError.busy) { try owner.checkSpeechAdmission() }
+        }
+
+        @Test func issuedAbandonmentClearsOnlyIssuedHoldAfterRepeatedCancellation() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let storage = try storage(fixture)
+            let manager = fixture.makeManager()
+            let owner = try await issueSpeech(fixture, storage: storage, manager: manager)
+            let url = try #require(owner.binding.entries.first?.url)
+            let closure = manager.sourceGate.beginClosing(owner.binding.key)
+            defer { closure.finish() }
+            let revoked = try #require(manager.audioSets.closeAdmissions(for: closure))
+            revoked.authorizeUnlink(after: await manager.sourceGate.stopPlayback(for: closure))
+            owner.cancelSpeech()
+            try await storage.retryCleanup()
+            #expect(FileManager.default.fileExists(atPath: url.path))
+            await owner.abandonBeforeStart()
+            await owner.abandonBeforeStart()
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+            await #expect(throws: AudioSnapshotError.busy) {
+                try await owner.withSpeechUsage { _, _ in Issue.record("Revoked issuance started") }
+            }
+        }
+
+        @Test func speechHoldInstalledWhileCreatingAndWrongOrLostACKNeverUnlinks() async throws {
+            let fixture = try await makeFixture()
+            let item = try await prepare(fixture)
+            let namespace = try AudioSnapshotNamespace(
+                locations: fixture.locations, fixture: #require(fixture.snapshotLayout).roots)
+            let key = fixture.key(LibraryItemFixtures.book())
+            let directory = try namespace.reserve(key: key)
+            let capture = try AudioSnapshotCapture.captureUnderExternalCreator(
+                item: item, key: key, namespace: namespace, directory: directory, capacity: Int64.max)
+            let signal = SpeechInputCancellation()
+            try namespace.installSpeechHold(directory.id, cancellation: signal)
+            namespace.finishCreating(directory)
+            #expect(throws: AudioSnapshotError.busy) {
+                try namespace.installSpeechHold(directory.id, cancellation: SpeechInputCancellation())
+            }
+            try namespace.beginSpeech(directory.id, nonce: signal.nonce)
+            #expect(throws: AudioSnapshotError.busy) { try namespace.beginSpeech(directory.id, nonce: signal.nonce) }
+            #expect(!namespace.endSpeech(directory.id, nonce: UUID(), running: true))
+            #expect(!namespace.endSpeech(directory.id, nonce: signal.nonce, running: false))
+            try namespace.revoke(directory.id)
+            namespace.released(directory.id)
+            try namespace.reap()
+            for entry in capture.entries { #expect(FileManager.default.fileExists(atPath: entry.url.path)) }
+            // A missing ACK leaves bounded namespace pressure, not timeout/deinit release.
+            #expect(throws: AudioSnapshotError.busy) { try namespace.reserve(key: key) }
+            #expect(namespace.endSpeech(directory.id, nonce: signal.nonce, running: true))
+            #expect(!namespace.endSpeech(directory.id, nonce: signal.nonce, running: true))
+            try namespace.reap()
+            for entry in capture.entries { #expect(!FileManager.default.fileExists(atPath: entry.url.path)) }
+            signal.finish()
+            var events = signal.requests.makeAsyncIterator()
+            #expect(await events.next() != nil)
+            #expect(await events.next() == nil)
+        }
+
+        @Test func heldSpeechCurrencyLossSignalsOnceAndDeniesAllFurtherUse() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let failure = Mutex(false)
+            let storage = try storage(
+                fixture,
+                hooks: .init(beforeCurrency: {
+                    if failure.withLock({ $0 }) { throw AudioSnapshotError.system("generated loss", EIO) }
+                }))
+            let manager = fixture.makeManager()
+            let owner = try await issueSpeech(fixture, storage: storage, manager: manager)
+            let url = try #require(owner.binding.entries.first?.url)
+            let entered = SpeechBarrier()
+            let received = SpeechBarrier()
+            let release = SpeechBarrier()
+            let task = Task {
+                try await owner.withSpeechUsage { _, signal in
+                    var iterator = signal.requests.makeAsyncIterator()
+                    await entered.release()
+                    let first = await iterator.next()
+                    await received.release()
+                    await release.wait()
+                    signal.finish()
+                    let second = await iterator.next()
+                    return first != nil && second == nil
+                }
+            }
+            await entered.wait()
+            failure.withLock { $0 = true }
+            #expect(owner.binding.isRevoked)
+            await received.wait()  // Subsequent signals cannot coalesce with the first event.
+            #expect(owner.binding.isRevoked)
+            owner.cancelSpeech()
+            #expect(throws: AudioSnapshotError.busy) { try owner.checkSpeechAdmission() }
+            try await storage.retryCleanup()
+            #expect(FileManager.default.fileExists(atPath: url.path))
+            await release.release()
+            let once = try await task.value
+            #expect(once)
+            let closure = manager.sourceGate.beginClosing(owner.binding.key)
+            defer { closure.finish() }
+            let revoked = try #require(manager.audioSets.closeAdmissions(for: closure))
+            revoked.authorizeUnlink(after: await manager.sourceGate.stopPlayback(for: closure))
+            try await storage.retryCleanup()
+            #expect(!FileManager.default.fileExists(atPath: url.path))  // Real joined ACK cleared the latched hold.
+        }
+
         enum LostName: String, CaseIterable, Sendable {
             case caches, namespace, owner, anchor, set, firstClone, lastClone
         }
@@ -1691,7 +1952,34 @@ import Testing
             defer { withExtendedLifetime(fixture) {} }
             _ = try await prepare(fixture)
             let layout = try #require(fixture.snapshotLayout)
-            var actor: AudioSnapshotStorage? = try storage(fixture)
+            let (events, sink) = AsyncStream.makeStream(
+                of: AudioSnapshotOwnerEvent.self, bufferingPolicy: .bufferingOldest(16))
+            defer { sink.finish() }
+            let log = Mutex((stage: "initial-ctor", events: [AudioSnapshotOwnerEvent](), truncated: false))
+            let hooks = AudioSnapshotNamespace.Hooks(ownerEvent: { event in
+                log.withLock { value in
+                    if value.events.count < 16 { value.events.append(event) } else { value.truncated = true }
+                }
+                sink.yield(event)
+            })
+            var incomplete = true
+            defer {
+                let snapshot = log.withLock { $0 }
+                #expect(!snapshot.truncated)
+                if incomplete || snapshot.truncated {
+                    print(
+                        "[snapshot-owner-drain] parent=\(parent) stage=\(snapshot.stage) truncated=\(snapshot.truncated)"
+                    )
+                    for event in snapshot.events { print("\(event)") }
+                }
+            }
+            var actor: AudioSnapshotStorage? = try storage(fixture, hooks: hooks)
+            var iterator = events.makeAsyncIterator()
+            guard case .acquired(let original)? = await iterator.next() else {
+                Issue.record("Missing initial owner acquisition")
+                return
+            }
+            log.withLock { $0.stage = "initial-capture" }
             var set: OwnedAudioSnapshotSet? = try await capture(#require(actor), fixture)
             weak var oldActor = actor
             weak var oldSet = set
@@ -1708,18 +1996,39 @@ import Testing
             let pins = try urls.map(ownerIdentity)
             let bytes = try urls.map { try Data(contentsOf: $0) }
             #expect(set?.isRevoked == true)
-            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture, hooks: hooks) }
             actor = nil
             #expect(oldActor == nil)
-            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture) }
+            #expect(throws: AudioSnapshotError.busy) { try self.storage(fixture, hooks: hooks) }
             set = nil
             try #require(oldSet == nil)
+            log.withLock { $0.stage = "owner-drain" }
+            var namespaceEnded = false
+            var ownerClosed = false
+            while let event = await iterator.next() {
+                switch event {
+                case .namespaceDeinit(let id):
+                    try #require(id == original && !namespaceEnded)
+                    namespaceEnded = true
+                case .closed(let id, let ownerClose, let anchorClose):
+                    try #require(id == original && namespaceEnded && ownerClose == 0 && anchorClose == 0)
+                    ownerClosed = true
+                case .busy: break
+                case .acquired:
+                    Issue.record("Unexpected owner acquisition before drain")
+                    return
+                }
+                if ownerClosed { break }
+            }
+            try #require(ownerClosed)
             if parent {
                 // The fixture, not living storage, stands in for OS/framework restoration.
                 try FileManager.default.createDirectory(
                     at: layout.caches, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
-            let fresh = try storage(fixture)
+            log.withLock { $0.stage = "fresh-ctor" }
+            let fresh = try storage(fixture, hooks: hooks)
+            log.withLock { $0.stage = "fresh-capture" }
             let current = try await capture(fresh, fixture)
             #expect(current.id != oldID && !current.isRevoked)
             #expect(try directoryIdentity(layout.namespace) != oldNamespace)
@@ -1728,6 +2037,7 @@ import Testing
             #expect(try urls.map(ownerIdentity) == pins)
             #expect(try urls.map { try Data(contentsOf: $0) } == bytes)
             #expect(try FileManager.default.contentsOfDirectory(atPath: savedSet.path).sorted() == files)
+            incomplete = false
         }
 
         @Test func structuralDataCannotBindAnotherLocationsTree() async throws {
@@ -1884,9 +2194,12 @@ import Testing
             helper.arguments = [
                 "-I", "-S", "-c",
                 """
-                import fcntl, os, sys
+                import fcntl, os, sys, time
+                print('helper-stage body', time.monotonic_ns(), file=sys.stderr, flush=True)
                 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
+                print('helper-stage opened', time.monotonic_ns(), file=sys.stderr, flush=True)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print('helper-stage locked', time.monotonic_ns(), file=sys.stderr, flush=True)
                 st = os.fstat(fd)
                 print(os.getpid(), st.st_dev, st.st_ino, flush=True)
                 if os.read(0, 1) != b'x':
@@ -1897,19 +2210,21 @@ import Testing
             helper.standardInput = input
             helper.standardOutput = output
             helper.standardError = diagnostics
+            var receipt = HelperReceipt(
+                caseName: "legacy", diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
+                redactions: [layout.container.path, NSHomeDirectory()])
             try #require(Array(helper.arguments?.prefix(3) ?? []) == ["-I", "-S", "-c"])
             try helper.run()
             defer {
                 if helper.isRunning { _ = Darwin.kill(helper.processIdentifier, SIGKILL) }
                 do { try helperExit(helper) } catch { Issue.record(error, "Legacy helper cleanup failed") }
+                receipt.recordHelperState(helper)
+                receipt.emit("legacy-cleanup")
                 for pipe in [input, output, diagnostics] {
                     try? pipe.fileHandleForReading.close()
                     try? pipe.fileHandleForWriting.close()
                 }
             }
-            var receipt = HelperReceipt(
-                caseName: "legacy", diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
-                redactions: [layout.container.path, NSHomeDirectory()])
             receipt.runReturned(pid: helper.processIdentifier)
             let line = try await helperBarrier(helper, output.fileHandleForReading.fileDescriptor, receipt: &receipt)
             let fields = line.split(separator: " ")
