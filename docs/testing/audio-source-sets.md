@@ -58,12 +58,42 @@ Ordinary `DownloadLocations` backup/protection setters, downloads, completed tra
 capacity/headroom policy are unchanged. macOS remains clone-only; iOS refuses before path
 access, with protected-copy policy still OWNER-PENDING. No Speech consumer-drain registry exists.
 
-**Evidence boundary:** this #926 source proposal is unformatted, uncompiled and unexecuted.
-Earlier exact-head origin/paired-primitive passes do not prove this constructor's ordering or
-capture. **#927 final actual signed-host constructor/generated capture/real binding lease/
-all-object-release/pinned teardown remains PENDING**. #905/#920 remain OPEN until both parts
-are accepted. C1 current-use/retirement/readmission/UX gates also precede enablement. This does
-not deliver transcription, a validated TestFlight milestone or EPUB alignment.
+**Evidence boundary:** #927 is based on the independently accepted integrated #926 source
+`a8ad6a2635e6d30b8fa459152088d645050e8d24` (qualified on main `2b220daf`). Its new hosted
+source below is **ADDED, NOT RUN**; editing tests does not qualify the host. Earlier origin/
+paired-primitive passes do not prove the common constructor's generated capture or lease drain.
+#905/#920 remain OPEN. C1 current-use/retirement/readmission/UX gates precede enablement;
+there is no production admission, transcription, TestFlight, EPUB-alignment or iOS-copy claim.
+
+### #927 final actual signed-host gate — implementation, execution pending
+
+`AudioSourceRootCompositionTests` retains its origin method and four paired primitive cases,
+and adds these two macOS methods (four declarations / seven expanded slots total):
+- `actualPairedStorageCaptureBindingLeaseLossAndOriginalOwnerReacquisition`
+- `actualPairedStorageUnknownCapacityDeclinesCaptureButOrdinaryLocalResolutionSurvives`
+
+The common paired v2 constructor uses actual same-origin marked Support/Caches children,
+an in-memory environment kept alive, and never-started dedicated managers sharing the real
+store/localItems/sourceGate. A manager's item hold does NOT exclude another manager; no
+concurrent production deletion/enqueue runs. Production provider storage stays nil. Generated
+0400 PCM WAV originals are cloned and decoded without starting an engine, scene or Speech.
+The real session binding retains the exact issued set; withdrawal/loss/restoration remain busy,
+required starts never resolve originals, and restored storage/bindings remain terminal. Weak
+producer/set/binding drain, matched owner namespaceDeinit/closed(0,0), and same-owner-inode
+reacquisition are complementary hard gates, without waits or lifetime-path close/sync tails.
+After reclaim, old UUID absence and distinct new UUID plus current live source/sibling inode
+checks are required; freed old clone inode numbers MAY be reused. Unknown capacity must reap
+its reservation while ordinary stack file resolution still returns both originals without a binding.
+Pinned bounded nonrecursive teardown preserves unsafe/unknown/undrained remnants and brackets
+fixed production names with fstatat-only receipts; no recursive deletion or mode/ACL repair.
+
+Local AppTest execution remains excluded by #801. A separately admitted build-for-testing is
+COMPILE ONLY. Acceptance requires the exact integrated head's actual signed macOS CI
+“Test app on macOS” (`mise run test:app -- -resultBundlePath .build/test-app/Tests.xcresult`),
+both new method IDs and ALL seven slots passed, whole CI green and synthetic-checkout
+verification. Empty selection, old five slots, build success or another head is NOT a pass.
+The separate #926 package currency/cache-loss/ACK/helper/SIGKILL/engine/no-fallback matrix
+remains required; this generated host gate does not replace it or enable production admission.
 
 ## #905 root/process prerequisite — partial, admission OFF
 

@@ -1,7 +1,9 @@
 import ABSCore
 import ABSData
+import ABSPlayback
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ABSDownloads
@@ -350,6 +352,242 @@ import Testing
             }
         }
 
+        @MainActor private final class HostedWeakObjects {
+            weak var manager: DownloadManager?
+            weak var provider: AudioSourceSets?
+            weak var storage: AudioSnapshotStorage?
+            weak var service: LocalPlaybackSessionService?
+            weak var set: OwnedAudioSnapshotSet?
+            weak var binding: LocalAudioSetBinding?
+
+            func requireProducerDrain() throws {
+                try #require(manager == nil && provider == nil && storage == nil && service == nil)
+            }
+        }
+
+        @Test func actualPairedStorageCaptureBindingLeaseLossAndOriginalOwnerReacquisition() async throws {
+            let fixture = try AudioSnapshotHostedFixture()
+            defer { fixture.cleanup() }
+            try await fixture.prepare()
+            let weakObjects = HostedWeakObjects()
+            var stream: ResolvedStream? = try await retainedRevokedStream(fixture, weakObjects)
+            let oldID = try #require(stream?.audioSet?.id)
+            let owner = try fixture.events.acquired()
+            try weakObjects.requireProducerDrain()
+            try #require(weakObjects.binding != nil && weakObjects.set != nil)
+            try fixture.busy()  // The binding alone, not a manager or service, keeps the owner busy.
+            stream = nil
+            try #require(weakObjects.binding == nil && weakObjects.set == nil)
+            try fixture.events.drained(owner)
+            try await recaptureAndReap(fixture, oldID: oldID)
+            let finalOwner = try fixture.ownerRoundTrip()
+            try fixture.events.drained(finalOwner, namespace: false)
+            fixture.cleanupAllowed = true
+        }
+
+        private func retainedRevokedStream(_ fixture: AudioSnapshotHostedFixture, _ weakObjects: HostedWeakObjects)
+            async throws -> ResolvedStream
+        {
+            let manager = try await fixture.dedicatedManager()
+            let storage = try fixture.storage()
+            let provider = manager.audioSets
+            provider.install(storage)
+            let set = try await fixture.capture(storage, manager)
+            try fixture.checkSet(set)
+            try provider.admit(set)
+            let env = try #require(fixture.environment)
+            let stack = try #require(env.downloads)
+            let item = try #require(fixture.item)
+            let progress = try #require(env.localProgress)
+            let calls = Mutex(0)
+            let files = stack.playbackFiles
+            let service = LocalPlaybackSessionService(
+                serverConnectionID: item.serverConnectionID, items: files.items, progress: progress,
+                fileURL: { path in
+                    calls.withLock { $0 += 1 }
+                    return try files.fileURL(path)
+                }, fileExists: files.fileExists, audioSets: provider)
+            weakObjects.manager = manager
+            weakObjects.storage = storage
+            weakObjects.provider = provider
+            weakObjects.service = service
+            weakObjects.set = set
+            let session = try await service.startSession(
+                itemID: item.libraryItemId, episodeID: nil, forceTranscode: false, audioSet: .current)
+            let stream = try await service.resolveStream(for: session)
+            let binding = try #require(stream.audioSet)
+            weakObjects.binding = binding
+            try #require(binding.retains(set) && binding.id == set.id)
+            try #require(stream.urls == set.entries.map(\.url))
+            try #require(binding.entries.map(\.sourceIndex) == [0, 1])
+            try #require(calls.withLock { $0 } == 0)
+            for index in 0..<2 { try decodeGeneratedTrack(stream.urls[index], index: index) }
+            provider.withdraw(set.key)
+            try fixture.busy()
+            try fixture.checkSet(set)
+            try fixture.moveNamespace(restore: false)
+            let revokedAfterLoss = binding.isRevoked
+            try #require(revokedAfterLoss)
+            try await terminalRefusals(fixture, manager: manager, storage: storage, service: service, binding: binding)
+            try #require(calls.withLock { $0 } == 0)
+            try fixture.busy()
+            try fixture.moveNamespace(restore: true)
+            let revokedAfterRestore = binding.isRevoked
+            try #require(revokedAfterRestore)  // Restoring the SAME inode cannot clear either terminal latch.
+            try await terminalRefusals(fixture, manager: manager, storage: storage, service: service, binding: binding)
+            try #require(calls.withLock { $0 } == 0)
+            try fixture.busy()
+            try fixture.checkSet(set)
+            let observed = fixture.clones.values()
+            try #require(observed == [0, 1])
+            // No closeSession/syncSession: their serialized tails can retain this service/provider.
+            return stream
+        }
+
+        private func terminalRefusals(
+            _ fixture: AudioSnapshotHostedFixture, manager: DownloadManager, storage: AudioSnapshotStorage,
+            service: LocalPlaybackSessionService, binding: LocalAudioSetBinding
+        ) async throws {
+            let key = try fixture.key()
+            do {
+                _ = try await service.startSession(
+                    itemID: key.libraryItemId, episodeID: nil, forceTranscode: false, audioSet: .required(binding))
+                Issue.record("Revoked required binding unexpectedly started")
+                throw AudioSnapshotError.unsafeNamespace
+            } catch let error as LocalPlaybackError {
+                try #require(error == .audioSetUnavailable(key))
+            }
+            do {
+                _ = try await fixture.capture(storage, manager)
+                Issue.record("Terminal storage unexpectedly captured")
+                throw AudioSnapshotError.unsafeNamespace
+            } catch let error as AudioSnapshotError {
+                try #require(error == .cacheUnavailable)
+            }
+        }
+
+        private func decodeGeneratedTrack(_ url: URL, index: Int) throws {
+            let reader = try LocalAudioChunkReader(url: url, chunkFrames: 3)
+            try #require(reader.totalFrames == 8 && reader.sampleRate == 8000 && reader.channelCount == 1)
+            var samples: [Int16] = []
+            for _ in 0..<3 {
+                let next = try reader.next()
+                let chunk = try #require(next)
+                try #require(chunk.frameOffset == Int64(samples.count) && chunk.frameCount <= 3)
+                samples.append(contentsOf: chunk.channels[0])
+            }
+            let eof = try reader.next()
+            try #require(eof == nil && samples == AudioSnapshotHostedFixture.samples[index])
+        }
+
+        private func recaptureAndReap(_ fixture: AudioSnapshotHostedFixture, oldID: UUID) async throws {
+            let weakObjects = HostedWeakObjects()
+            let owner = try await recaptureScope(fixture, oldID: oldID, weakObjects: weakObjects)
+            try weakObjects.requireProducerDrain()
+            try #require(weakObjects.set == nil)
+            try fixture.events.drained(owner)
+        }
+
+        private func recaptureScope(
+            _ fixture: AudioSnapshotHostedFixture, oldID: UUID, weakObjects: HostedWeakObjects
+        ) async throws -> UUID {
+            let manager = try await fixture.dedicatedManager()
+            let storage = try fixture.storage()
+            let provider = manager.audioSets
+            provider.install(storage)
+            weakObjects.manager = manager
+            weakObjects.provider = provider
+            weakObjects.storage = storage
+            let owner = try fixture.events.acquired()
+            try fixture.namespaceEmpty(reaped: oldID)
+            var set: OwnedAudioSnapshotSet? = try await fixture.capture(storage, manager)
+            weakObjects.set = set
+            let newID = try #require(set?.id)
+            try #require(newID != oldID)
+            if let set { try fixture.checkSet(set) }
+            // Old clone inodes are FREE after reclaim; compare only CURRENT live sources/siblings.
+            set = nil
+            try #require(weakObjects.set == nil)
+            try await storage.retryCleanup()
+            try fixture.namespaceEmpty(reaped: newID)
+            try fixture.ordinaryUnchanged()
+            let observed = fixture.clones.values()
+            try #require(observed == [0, 1, 0, 1])
+            return owner  // Set2 was never admitted, and no second playback service exists.
+        }
+
+        private struct HostedUnknownCapacity: StorageCapacityProviding {
+            enum Unavailable: Error { case generated }
+            func availableCapacity() throws -> Int64 { throw Unavailable.generated }
+        }
+
+        @Test func actualPairedStorageUnknownCapacityDeclinesCaptureButOrdinaryLocalResolutionSurvives() async throws {
+            let fixture = try AudioSnapshotHostedFixture()
+            defer { fixture.cleanup() }
+            try await fixture.prepare()
+            let weakObjects = HostedWeakObjects()
+            let owner = try await unknownCapacityScope(fixture, weakObjects)
+            try weakObjects.requireProducerDrain()
+            try fixture.events.drained(owner)
+            let finalOwner = try fixture.ownerRoundTrip()
+            try fixture.events.drained(finalOwner, namespace: false)
+            fixture.cleanupAllowed = true
+        }
+
+        private func unknownCapacityScope(_ fixture: AudioSnapshotHostedFixture, _ weakObjects: HostedWeakObjects)
+            async throws -> UUID
+        {
+            let manager = try await fixture.dedicatedManager()
+            let storage = try fixture.storage(capacity: HostedUnknownCapacity())
+            let provider = manager.audioSets
+            provider.install(storage)
+            weakObjects.manager = manager
+            weakObjects.provider = provider
+            weakObjects.storage = storage
+            let owner = try fixture.events.acquired()
+            do {
+                _ = try await fixture.capture(storage, manager)
+                Issue.record("Unknown capacity unexpectedly published a set")
+                throw AudioSnapshotError.unsafeNamespace
+            } catch let error as AudioSnapshotError {
+                try #require(error == .capacityUnavailable)
+            }
+            try fixture.namespaceEmpty()
+            let observed = fixture.clones.values()
+            try #require(observed.isEmpty)
+            let key = try fixture.key()
+            guard case .none = provider.admittedSet(for: key) else {
+                Issue.record("Capacity failure must not admit a set")
+                throw AudioSnapshotError.unsafeNamespace
+            }
+            let env = try #require(fixture.environment)
+            let stack = try #require(env.downloads)
+            let progress = try #require(env.localProgress)
+            let files = stack.playbackFiles
+            let calls = Mutex(0)
+            let ordinaryProvider = try #require(files.audioSets)
+            guard case .none = ordinaryProvider.admittedSet(for: key) else {
+                Issue.record("Production provider must remain ordinary")
+                throw AudioSnapshotError.unsafeNamespace
+            }
+            let service = LocalPlaybackSessionService(
+                serverConnectionID: key.serverConnectionID, items: files.items, progress: progress,
+                fileURL: { path in
+                    calls.withLock { $0 += 1 }
+                    return try files.fileURL(path)
+                }, fileExists: files.fileExists, audioSets: files.audioSets)
+            let session = try await service.startSession(
+                itemID: key.libraryItemId, episodeID: nil, forceTranscode: false, audioSet: .current)
+            let stream = try await service.resolveStream(for: session)
+            try #require(stream.audioSet == nil && stream.urls == fixture.sources)
+            try #require(calls.withLock { $0 } > 0)
+            try await service.closeSession(id: session.id, report: nil)
+            let saved = try await progress.session(id: session.id)
+            try #require(saved == nil)
+            try fixture.ordinaryUnchanged()
+            return owner
+        }
+
         private func assertBusyWithoutFixtureChange(source: AudioSourceRoot, cache: AudioSnapshotCacheRoot) throws {
             let support = try source.withSnapshotSupportDescriptor { try FixturePin.listing($0) }
             let caches = try cache.withSnapshotDescriptor { try FixturePin.listing($0) }
@@ -364,7 +602,7 @@ import Testing
         }
 
         /// Receipts never open fixed production names. All mutations require exact fixture pins.
-        private struct FixturePin: Equatable {
+        struct FixturePin: Equatable, Sendable {
             let device: dev_t
             let inode: ino_t
             let mode: mode_t
@@ -420,7 +658,7 @@ import Testing
                 return try body(fd)
             }
 
-            static func listing(_ fd: Int32) throws -> [String: Self] {
+            static func listing(_ fd: Int32, maximum: Int = 4) throws -> [String: Self] {
                 let scan = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
                 guard scan >= 0 else { throw AudioSnapshotError.system("open fixture listing", errno) }
                 guard let stream = fdopendir(scan) else {
@@ -440,7 +678,7 @@ import Testing
                         $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
                     }
                     if name == "." || name == ".." { continue }
-                    guard result.count < 4 else { throw AudioSnapshotError.unsafeNamespace }
+                    guard result.count < maximum else { throw AudioSnapshotError.unsafeNamespace }
                     result[name] = try required(fd, name)
                 }
             }
