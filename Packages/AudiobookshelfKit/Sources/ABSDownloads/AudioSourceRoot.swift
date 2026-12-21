@@ -12,16 +12,19 @@ public final class AudioSourceRoot: Sendable {
     /// Origin borrows its Support FD from this retained owner; a test child owns its own FD.
     fileprivate let ancestry: AudioSourceRootAncestry?
     private let testMarker: (device: dev_t, inode: ino_t)?
+    private let paths: AudioSourceRootPaths?
 
     private init(
         url: URL, fd: Int32, origin: AudioSourceRoot? = nil,
-        ancestry: AudioSourceRootAncestry? = nil, testMarker: (device: dev_t, inode: ino_t)? = nil
+        ancestry: AudioSourceRootAncestry? = nil, testMarker: (device: dev_t, inode: ino_t)? = nil,
+        paths: AudioSourceRootPaths? = nil
     ) {
         self.url = url
         self.fd = fd
         self.origin = origin
         self.ancestry = ancestry
         self.testMarker = testMarker
+        self.paths = paths
     }
 
     deinit { if ancestry == nil { close(fd) } }
@@ -30,11 +33,17 @@ public final class AudioSourceRoot: Sendable {
     /// Unsupported origins leave the caller's ordinary download stack usable.
     public static func qualify(locations: DownloadLocations) throws -> AudioSourceRoot {
         // Reject a caller's non-origin path before opening any directories.
-        guard
-            equalPath(
-                locations.downloadsRoot,
-                URL.applicationSupportDirectory.appending(path: "Downloads", directoryHint: .isDirectory))
-        else { throw AudioSnapshotError.unsafeNamespace }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+            guard try freshIOSPaths().acceptsDownloads(locations.downloadsRoot) else {
+                throw AudioSnapshotError.unsafeNamespace
+            }
+        #else
+            guard
+                equalPath(
+                    locations.downloadsRoot,
+                    URL.applicationSupportDirectory.appending(path: "Downloads", directoryHint: .isDirectory))
+            else { throw AudioSnapshotError.unsafeNamespace }
+        #endif
         let root = try qualifyOrigin()
         try root.validate(locations: locations)
         return root
@@ -57,16 +66,99 @@ public final class AudioSourceRoot: Sendable {
             else { throw AudioSnapshotError.unsafeNamespace }
             let ancestry = try AudioSourceRootAncestry(dataDirectory: home)
             return AudioSourceRoot(url: expected, fd: ancestry.supportFD, ancestry: ancestry)
+        #elseif os(iOS) && !targetEnvironment(macCatalyst)
+            return try qualifyIOSOrigin()
         #else
             throw AudioSnapshotError.unsupportedPlatform
         #endif
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+        private static func freshIOSPaths() throws -> AudioSourceRootPaths {
+            try .ios(
+                home: URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory),
+                support: .applicationSupportDirectory, caches: .cachesDirectory)
+        }
+
+        private static func qualifyIOSOrigin() throws -> AudioSourceRoot {
+            #if targetEnvironment(simulator)
+                let isSimulator = true
+            #else
+                let isSimulator = false
+            #endif
+            let process = ProcessInfo.processInfo
+            guard !isSimulator, !process.isiOSAppOnVision, !process.isiOSAppOnMac,
+                !process.isMacCatalystApp
+            else { throw AudioSnapshotError.unsupportedPlatform }
+            let bundle = Bundle.main
+            guard bundle.bundleURL.pathExtension == "app",
+                let bundleID = bundle.bundleIdentifier, !bundleID.isEmpty,
+                bundle.object(forInfoDictionaryKey: "NSExtension") == nil,
+                bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL",
+                bundle.object(forInfoDictionaryKey: "CFBundleSupportedPlatforms") as? [String] == ["iPhoneOS"]
+            else { throw AudioSnapshotError.unsupportedPlatform }
+            // Cooperative platform assumption: an installed signed native app's OS sandbox and
+            // private-directory APIs. Bundle/path/UID checks are NOT independent attestation.
+            let paths = try freshIOSPaths()
+            let home = try openIOSHome(paths: paths)
+            defer { close(home) }
+            let ancestry = try AudioSourceRootAncestry(dataDirectory: paths.home)
+            try ancestry.validateDataPin(home)
+            let root = AudioSourceRoot(
+                url: paths.support, fd: ancestry.supportFD, ancestry: ancestry, paths: paths)
+            try root.validateIdentity()
+            try root.validateIOSHomeAssociation()
+            return root
+        }
+
+        /// Only fresh trusted OS URLs reach this bracket; canonical traversal follows NO symlinks.
+        private static func openIOSHome(paths: AudioSourceRootPaths) throws -> Int32 {
+            let flags = O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            let before = open(paths.osHome.path, flags)
+            guard before >= 0 else { throw AudioSnapshotError.system("open OS home", errno) }
+            defer { close(before) }
+            let canonical = try AudioSnapshotNamespace.openDirectory(paths.home, searchOnly: true)
+            var transferred = false
+            defer { if !transferred { close(canonical) } }
+            let after = open(paths.osHome.path, flags)
+            guard after >= 0 else { throw AudioSnapshotError.system("reopen OS home", errno) }
+            defer { close(after) }
+            let pinned = try AudioSnapshotNamespace.checkDirectory(canonical)
+            for fd in [before, after] {
+                let actual = try AudioSnapshotNamespace.checkDirectory(fd)
+                guard actual.st_dev == pinned.st_dev, actual.st_ino == pinned.st_ino,
+                    actual.st_uid == pinned.st_uid, actual.st_mode == pinned.st_mode
+                else { throw AudioSnapshotError.unsafeNamespace }
+            }
+            transferred = true
+            return canonical
+        }
+
+        /// Raw-home bracket reruns at origin mint and cache-capability mint, not every use.
+        private func validateIOSHomeAssociation() throws {
+            guard let paths, let ancestry, try Self.freshIOSPaths() == paths else {
+                throw AudioSnapshotError.unsafeNamespace
+            }
+            let home = try Self.openIOSHome(paths: paths)
+            defer { close(home) }
+            try ancestry.validateDataPin(home)
+        }
+    #endif
 
     /// Reopen with kernel-enforced no-symlink traversal; compare the name to the pinned descriptor.
     /// All filesystem work stays outside namespace/provider leaf mutexes.
     func validate(locations: DownloadLocations) throws {
         if let origin { try origin.validateIdentity() }
         try validateIdentity()
+        if let paths {
+            guard paths.acceptsDownloads(locations.downloadsRoot) else { throw AudioSnapshotError.unsafeNamespace }
+            let downloads = try privateRelativeDownloads(supportFD: fd)
+            defer { close(downloads) }
+            try validateIdentity()
+            let reopened = try privateRelativeDownloads(supportFD: fd, matching: downloads)
+            close(reopened)
+            return
+        }
         guard Self.equalPath(locations.downloadsRoot, url.appending(path: "Downloads", directoryHint: .isDirectory))
         else { throw AudioSnapshotError.unsafeNamespace }
         let downloads = try AudioSnapshotNamespace.openDirectory(locations.downloadsRoot)
@@ -93,14 +185,9 @@ public final class AudioSourceRoot: Sendable {
         guard parent.st_dev == pinned.st_dev, parent.st_ino == pinned.st_ino else {
             throw AudioSnapshotError.unsafeNamespace
         }
-        let downloads = openat(fd, "Downloads", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard downloads >= 0 else { throw AudioSnapshotError.system("open qualified downloads", errno) }
-        defer { close(downloads) }
-        let expected = try AudioSnapshotNamespace.checkDirectory(downloads)
-        let source = try AudioSnapshotNamespace.checkDirectory(sourceFD)
-        guard source.st_dev == pinned.st_dev, source.st_dev == expected.st_dev, source.st_ino == expected.st_ino else {
-            throw AudioSnapshotError.unsafeNamespace
-        }
+        let downloads = try privateRelativeDownloads(
+            supportFD: fd, matching: sourceFD, mismatch: .unsafeNamespace)
+        close(downloads)
     }
 
     private func validateIdentity() throws {
@@ -109,6 +196,11 @@ public final class AudioSourceRoot: Sendable {
     }
 
     fileprivate func validateIdentityPins() throws {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+            if let paths {
+                guard try Self.freshIOSPaths() == paths else { throw AudioSnapshotError.unsafeNamespace }
+            }
+        #endif
         try origin?.validateIdentityPins()
         let named = try AudioSnapshotNamespace.openDirectory(url)
         defer { close(named) }
@@ -164,9 +256,18 @@ public final class AudioSourceRoot: Sendable {
     func qualifySnapshotCacheOrigin() throws -> AudioSnapshotCacheRoot {
         guard origin == nil, let ancestry else { throw AudioSnapshotError.unsafeNamespace }
         try validateIdentity()
-        guard Self.equalPath(URL.cachesDirectory, ancestry.cachesURL) else {
-            throw AudioSnapshotError.unsafeNamespace
-        }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+            guard let paths else { throw AudioSnapshotError.unsafeNamespace }
+            let fresh = try Self.freshIOSPaths()
+            guard fresh == paths,
+                Self.equalPath(fresh.osCaches, paths.osCaches), Self.equalPath(fresh.caches, ancestry.cachesURL)
+            else { throw AudioSnapshotError.unsafeNamespace }
+            try validateIOSHomeAssociation()
+        #else
+            guard Self.equalPath(URL.cachesDirectory, ancestry.cachesURL) else {
+                throw AudioSnapshotError.unsafeNamespace
+            }
+        #endif
         return try AudioSnapshotCacheRoot(source: self, ancestry: ancestry)
     }
 
@@ -336,6 +437,14 @@ final class AudioSourceRootAncestry: Sendable {
                 throw AudioSnapshotError.unsafeNamespace
             }
         }
+    }
+
+    fileprivate func validateDataPin(_ expectedFD: Int32) throws {
+        let expected = try AudioSnapshotNamespace.checkDirectory(expectedFD)
+        let pinned = try AudioSnapshotNamespace.checkDirectory(dataFD)
+        guard expected.st_dev == pinned.st_dev, expected.st_ino == pinned.st_ino,
+            expected.st_uid == pinned.st_uid, expected.st_mode == pinned.st_mode
+        else { throw AudioSnapshotError.unsafeNamespace }
     }
 
     var cachesURL: URL { dataDirectory.appending(path: "Library/Caches", directoryHint: .isDirectory) }
@@ -606,17 +715,28 @@ struct AudioSnapshotRoots: Sendable {
     }
 }
 
-/// Pin-only binding shared by all selectors; the scope supplies the validated Support FD.
-fileprivate func bindSource(supportFD: Int32, sourceFD: Int32) throws {
+/// Owned relative open shared with host structural validation; never mints origin authority.
+fileprivate func privateRelativeDownloads(
+    supportFD: Int32, matching sourceFD: Int32? = nil, mismatch: AudioSnapshotError = .unsafeSource
+) throws -> Int32 {
     let fd = openat(supportFD, "Downloads", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 else { throw AudioSnapshotError.system("open qualified downloads", errno) }
-    defer { close(fd) }
-    let expected = try AudioSnapshotNamespace.checkDirectory(fd)
-    let source = try AudioSnapshotNamespace.checkDirectory(sourceFD)
-    let support = try AudioSnapshotNamespace.checkDirectory(supportFD)
-    guard source.st_dev == support.st_dev, source.st_dev == expected.st_dev,
-        source.st_ino == expected.st_ino
-    else { throw AudioSnapshotError.unsafeSource }
+    do {
+        let downloads = try AudioSnapshotNamespace.checkDirectory(fd)
+        let support = try AudioSnapshotNamespace.checkDirectory(supportFD)
+        guard downloads.st_dev == support.st_dev else { throw mismatch }
+        if let sourceFD {
+            let source = try AudioSnapshotNamespace.checkDirectory(sourceFD)
+            guard source.st_dev == downloads.st_dev, source.st_ino == downloads.st_ino else { throw mismatch }
+        }
+        return fd
+    } catch { close(fd); throw error }
+}
+
+/// Pin-only binding shared by all selectors; the scope supplies the validated Support FD.
+fileprivate func bindSource(supportFD: Int32, sourceFD: Int32) throws {
+    let fd = try privateRelativeDownloads(supportFD: supportFD, matching: sourceFD)
+    close(fd)
 }
 
 /// Ephemeral composition authority, never retained by a namespace or used after its closure.
