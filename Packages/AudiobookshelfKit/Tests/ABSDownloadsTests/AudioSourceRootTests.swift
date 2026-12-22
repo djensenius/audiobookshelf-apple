@@ -467,6 +467,84 @@ import Testing
     }
 #endif
 
+/// Metadata policy tests are not installed-app or physical-device attestation.
+@Suite struct AudioSourceRootIOSApplicationTests {
+    @Test func consistentBundleObservationAloneDoesNotEnableHostOrSimulatorAttempts() throws {
+        try AudioSourceRoot.requireIOSApplicationBundle(
+            url: URL(filePath: "/generated/Example.app"), identifier: "generated.example",
+            info: ["CFBundlePackageType": "APPL", "CFBundleSupportedPlatforms": ["iPhoneOS"]])
+        #if !os(iOS) || targetEnvironment(simulator) || targetEnvironment(macCatalyst)
+            #expect(!AudioSourceRoot.isNativeIOSAttemptSupported)
+        #endif
+    }
+
+    @Test(arguments: 0..<12)
+    func malformedOrNonNativeBundleObservationRefuses(kind: Int) {
+        var url = URL(filePath: "/generated/Example.app")
+        var identifier: String? = "generated.example"
+        var info: [String: Any] = [
+            "CFBundlePackageType": "APPL", "CFBundleSupportedPlatforms": ["iPhoneOS"],
+        ]
+        switch kind {
+        case 0: url = URL(filePath: "/generated/Example.appex")
+        case 1: url = URL(string: "https://generated.example/Example.app")!
+        case 2: identifier = nil
+        case 3: identifier = ""
+        case 4: info["NSExtension"] = [String: String]()
+        case 5: info["CFBundlePackageType"] = nil
+        case 6: info["CFBundlePackageType"] = "XPC!"
+        case 7: info["CFBundleSupportedPlatforms"] = nil
+        case 8: info["CFBundleSupportedPlatforms"] = ["iPhoneSimulator"]
+        case 9: info["CFBundleSupportedPlatforms"] = ["MacOSX"]
+        case 10: info["CFBundleSupportedPlatforms"] = ["iPhoneOS", "XR OS"]
+        default: info["CFBundleSupportedPlatforms"] = "iPhoneOS"
+        }
+        #expect(throws: AudioSnapshotError.unsupportedPlatform) {
+            try AudioSourceRoot.requireIOSApplicationBundle(url: url, identifier: identifier, info: info)
+        }
+    }
+}
+
+#if os(iOS)
+    @Suite struct AudioSourceRootIOSCompilePathTests {
+        @Test func structuralRootsRejectBeforeOpeningSuppliedPaths() throws {
+            let fixture = FileManager.default.temporaryDirectory.appending(
+                path: "native-input-refusal-" + UUID().uuidString)
+            let data = fixture.appending(path: "Data")
+            let support = data.appending(path: "Library/Application Support")
+            try #require(!FileManager.default.fileExists(atPath: fixture.path))
+            #expect(throws: AudioSnapshotError.unsupportedPlatform) {
+                try AudioSnapshotRoots(
+                    locations: DownloadLocations(root: support), fixture: .structuralFixture(dataDirectory: data))
+            }
+            #expect(!FileManager.default.fileExists(atPath: fixture.path))
+            #expect(!FileManager.default.fileExists(atPath: data.path))
+            #expect(!FileManager.default.fileExists(atPath: support.path))
+        }
+
+        #if !targetEnvironment(macCatalyst)
+            @Test func nativeModeSelectsFoundationProtectedCopyWithoutCreatingPayload() {
+                switch AudioSnapshotCreationMode.native {
+                case .protectedCopy(let fileSystem, _):
+                    #expect(fileSystem is FoundationAudioProtectedTrackFileSystem)
+                case .clone:
+                    Issue.record("Native iOS must not select clone or clone-to-copy fallback")
+                }
+            }
+        #endif
+
+        #if targetEnvironment(simulator) || targetEnvironment(macCatalyst)
+            @Test func unsupportedEnvironmentRefusesOriginAndProductionNamespace() {
+                #expect(!AudioSourceRoot.isNativeIOSAttemptSupported)
+                #expect(throws: AudioSnapshotError.unsupportedPlatform) { try AudioSourceRoot.testOrigin() }
+                #expect(throws: AudioSnapshotError.unsupportedPlatform) {
+                    try AudioSnapshotNamespace(locations: DownloadLocations())
+                }
+            }
+        #endif
+    }
+#endif
+
 /// Portable observation-policy tests do not demonstrate filesystem ACL support on iOS.
 @Suite struct AudioSourceRootACLObservationTests {
     @Test func missingENOENTIsAbsent() throws {

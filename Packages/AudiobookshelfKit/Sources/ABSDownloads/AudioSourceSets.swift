@@ -5,10 +5,11 @@ import Synchronization
 /// The ONE owner, bound to a ``DownloadManager`` (its locations, shared store and gate), of the
 /// audio sets real playback may be handed (#897). It is also the provider every local start asks.
 ///
-/// Nothing admits a set in production yet: #898 supplies the origin-bound admission, so
-/// ``admittedSet(for:)`` answers `nil` and ordinary downloads play unchanged. The storage
-/// namespace is installed by explicit Speech issuance or later playback admission
-/// (``installStorage()``), never at launch, and only once per manager.
+/// Explicit Speech issuance can lazily install storage and return a genuine binding without
+/// admitting a set through this provider. Ordinary downloads otherwise play unchanged. Native
+/// iOS attempts require actual process/bundle eligibility and runtime private-origin/ACL/locality
+/// qualification, then protected full copy; typed refusal remains possible. Installation through
+/// ``installStorage()`` is never at launch and occurs only once per manager.
 ///
 /// Its state is one leaf `Mutex`; nothing under it touches the file system, a gate or a player.
 final class AudioSourceSets: LocalAudioSetProviding, Sendable {
@@ -27,10 +28,10 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
 
     /// Creates this manager's snapshot namespace once; later calls return the same storage, never
     /// another origin over the same root, even after terminal storage loss. This is NOT recovery;
-    /// explicit retirement/readmission remains #898 work. Throws without protected creation (iOS).
+    /// explicit retirement/readmission remains #898 work. Unsupported/unsafe runtime checks throw.
     /// The durable Support lock survives cache-only loss; external durable-anchor replacement
     /// is outside that exclusion guarantee. Terminal storage never reacquires or repairs itself.
-    /// Final actual-host storage/lease qualification (#927) remains required before enablement.
+    /// Native-iOS physical behavior is UNVERIFIED until TestFlight feedback, not inferred here.
     @discardableResult
     func installStorage() throws -> AudioSnapshotStorage {
         if let existing = storage { return existing }
@@ -116,9 +117,11 @@ final class AudioSourceSets: LocalAudioSetProviding, Sendable {
 }
 
 extension DownloadManager {
-    /// Explicit, lazy macOS input issuance; no provider admission or ordinary playback change.
-    /// iOS still fails closed at protected namespace creation. Account identity is independently
-    /// checked by the existing shared-store capture, not supplied as a replacement for credentials.
+    /// Explicit, lazy input issuance; no provider admission or ordinary playback change.
+    /// Experimental native iOS requires qualified roots and Class-C protected full copy; unknown
+    /// ACL/protection observations refuse typed. Physical behavior is UNVERIFIED until TestFlight.
+    /// Account identity is independently checked by the existing shared-store capture, never
+    /// supplied as a replacement for credentials.
     public func issueTranscriptionInput(
         key: MediaKey, serverAddress: String, serverUserID: String
     ) async throws -> TranscriptionInputOwner {
