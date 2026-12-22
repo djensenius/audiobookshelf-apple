@@ -7,13 +7,14 @@ import Foundation
 /// `ReaderContentSource`, and one currently prepared EPUB section receipt.
 ///
 /// Aligns a bounded contiguous transcript cue window around the current playback position at
-/// confirmation time (not a full-book verified match) and offers **coarse node-start navigation
-/// only** (transcript cue -> first matching prepared text node start in the same current EPUB
-/// section). Does NOT verify EPUB bytes, prove narration identity, persist pairings, alter
-/// playback, or authorize inverse EPUB-to-audio seeking. Every read and navigation revalidates
-/// all captured origins and irreversibly withdraws on any mismatch.
+/// confirmation time (not a full-book verified match) and offers coarse node-start navigation
+/// plus bounded extracted EPUB passage quotes and read-only original slot-capture projection.
+/// Does NOT verify EPUB bytes, prove narration identity, persist pairings, alter playback, or
+/// confer JS/frame/seek authority on its own. Every read and navigation revalidates all captured
+/// origins and irreversibly withdraws on any mismatch.
 @MainActor
 public final class EPUBSectionAlignmentMap {
+    public static let maxPassageQuoteUTF16 = 240
     public struct PreparedSegment: Sendable {
         public let text: String
         public let start: Int
@@ -63,6 +64,9 @@ public final class EPUBSectionAlignmentMap {
         public let startTime: Double
         public let endTime: Double
         public let text: String
+        /// Bounded quote sliced from the actual extracted EPUB segments covered by this cue's
+        /// alignment span (never transcript text). Display only while derived content is admitted.
+        public let passageQuote: String
         public let startSegmentIndex: Int
         public let startSegmentUTF16Offset: Int
         public var id: Int { cueIndex }
@@ -227,13 +231,16 @@ public final class EPUBSectionAlignmentMap {
         var matched: [MatchedCue] = []
         matched.reserveCapacity(alignment.spans.count)
         for span in alignment.spans {
+            // ExactWindowMatcher emits scalar-aligned endpoints validated against AlignmentSection;
+            // failing quote extraction is a defensive fail-closed check revoking the pair.
             guard transcript.cues.indices.contains(span.cueIndex),
-                segments.indices.contains(span.startEndpoint.segmentIndex)
+                segments.indices.contains(span.startEndpoint.segmentIndex),
+                let passageQuote = Self.extractPassageQuote(from: segments, span: span)
             else { return fail(.invalidSection) }
             matched.append(
                 MatchedCue(
                     cueIndex: span.cueIndex, startTime: span.start, endTime: span.end,
-                    text: transcript.cues[span.cueIndex].segment.text,
+                    text: transcript.cues[span.cueIndex].segment.text, passageQuote: passageQuote,
                     startSegmentIndex: span.startEndpoint.segmentIndex,
                     startSegmentUTF16Offset: span.startEndpoint.utf16Offset))
         }
@@ -351,6 +358,21 @@ public final class EPUBSectionAlignmentMap {
             receipt: receipt, segmentCFI: segments[span.startEndpoint.segmentIndex].cfi, cueIndex: cueIndex)
     }
 
+    /// Read-only projection of this map's original genuine slot capture while all map, pair,
+    /// derived-content source, receipt, and slot checks remain current. Does not confer frame,
+    /// JS-grant, or audio-seek authority on its own.
+    public func currentOriginalCapture(
+        for target: VerifiedTarget, transcriptModel: SessionTranscriptModel?,
+        readerModel: ReaderContainerModel, currentReceipt: PreparedReceipt?
+    ) -> SessionTranscriptModel.CurrentSlotCapture? {
+        guard
+            verifiedTarget(
+                forCueIndex: target.cueIndex, transcriptModel: transcriptModel,
+                readerModel: readerModel, currentReceipt: currentReceipt) == target
+        else { return nil }
+        return transcriptCapture
+    }
+
     public func revoke() {
         if !withdrawn { _ = origin.pairingAuthority.pairing.beginRevocation(for: confirmedSelectionToken) }
         withdraw()
@@ -392,6 +414,47 @@ public final class EPUBSectionAlignmentMap {
             if units > limit { return nil }
         }
         return units
+    }
+
+    private static func extractPassageQuote(
+        from segments: [PreparedSegment], span: ExactWindowAlignment.Span, limit: Int = maxPassageQuoteUTF16
+    ) -> String? {
+        let start = span.startEndpoint
+        let end = span.endEndpoint
+        guard limit > 0, segments.indices.contains(start.segmentIndex), segments.indices.contains(end.segmentIndex),
+            start.segmentIndex <= end.segmentIndex,
+            segments[start.segmentIndex].start + start.utf16Offset == span.sectionUTF16.lowerBound,
+            segments[end.segmentIndex].start + end.utf16Offset == span.sectionUTF16.upperBound
+        else { return nil }
+        var raw = ""
+        for index in start.segmentIndex...end.segmentIndex {
+            let text = segments[index].text
+            let utf16 = text.utf16
+            let count = utf16.count
+            let localStart = index == start.segmentIndex ? start.utf16Offset : 0
+            let localEnd = index == end.segmentIndex ? end.utf16Offset : count
+            guard localStart >= 0, localEnd <= count, localStart <= localEnd else { return nil }
+            if localStart == localEnd { continue }
+            let startIdx = utf16.index(utf16.startIndex, offsetBy: localStart)
+            let endIdx = utf16.index(utf16.startIndex, offsetBy: localEnd)
+            guard let scalarStart = String.UnicodeScalarView.Index(startIdx, within: text),
+                let scalarEnd = String.UnicodeScalarView.Index(endIdx, within: text)
+            else { return nil }
+            raw.unicodeScalars.append(contentsOf: text.unicodeScalars[scalarStart..<scalarEnd])
+        }
+        guard !raw.isEmpty else { return nil }
+        if raw.utf16.count <= limit { return raw }
+        let contentLimit = max(limit - 1, 0)
+        var bounded = ""
+        var used = 0
+        for character in raw {
+            let units = character.utf16.count
+            if used + units > contentLimit { break }
+            bounded.append(character)
+            used += units
+        }
+        bounded.append("…")
+        return bounded
     }
 
     private static func mapRejection(_ rejection: ExactAlignmentRejection) -> Refusal {

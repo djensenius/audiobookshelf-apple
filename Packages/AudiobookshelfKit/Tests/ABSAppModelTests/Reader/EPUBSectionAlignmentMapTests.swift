@@ -344,5 +344,129 @@
             defer { crossed.cleanUp() }
             if case .refused(.ambiguous) = try build(crossed) {} else { Issue.record("Expected ambiguous refusal") }
         }
+
+        @Test func captureBoundSeekMovesPausedAudioOnceWithoutProgressOrRetry() async throws {
+            let h = try await setup(); defer { h.cleanUp() }
+            guard case .ready(let map) = try build(h) else { Issue.record("Expected ready map"); return }
+            let cues = map.matchedCues(
+                transcriptModel: h.transcriptModel, readerModel: h.readerModel, currentReceipt: h.receipt)
+            let cue = try #require(cues.first { $0.cueIndex == 1 })
+            let target = try #require(
+                map.verifiedTarget(
+                    forCueIndex: cue.cueIndex, transcriptModel: h.transcriptModel,
+                    readerModel: h.readerModel, currentReceipt: h.receipt))
+            let capture = try #require(
+                map.currentOriginalCapture(
+                    for: target, transcriptModel: h.transcriptModel,
+                    readerModel: h.readerModel, currentReceipt: h.receipt))
+            let readerLocation = h.readerModel.location
+            let readerProgress = h.readerModel.progress
+            #expect(await h.transcriptModel.userRead(cueIndex: target.cueIndex, for: capture))
+            #expect(h.control.calls == [.seek(cue.startTime)])
+            #expect(!h.control.isPlaybackRequested && !h.control.isPlaying && h.control.currentTime == cue.startTime)
+            #expect(h.readerModel.location == readerLocation && h.readerModel.progress == readerProgress)
+            // Superseded seek performs no retry, never restores play, and leaves paused time unchanged.
+            h.control.seeksLand = false
+            #expect(await h.transcriptModel.userRead(cueIndex: 0, for: capture))
+            #expect(h.control.calls == [.seek(cue.startTime), .seek(7.0)])
+            #expect(!h.control.isPlaybackRequested && !h.control.isPlaying && h.control.currentTime == cue.startTime)
+            #expect(!(await h.transcriptModel.userRead(cueIndex: 99, for: capture)))
+            #expect(h.control.calls == [.seek(cue.startTime), .seek(7.0)])
+        }
+
+        @Test func extractedPassageQuoteUsesActualSegmentsBoundsLengthAndHidesOnSourceDenial() async throws {
+            let longWords = (1...45).map { "passage\($0)" }.joined(separator: " ")
+            let parts: [(String, String, Int)] = [
+                ("The lantern 😀 ", "epubcfi(/6/2!/4/2,/1:0,/1:15)", 0),
+                ("glows softly — cafe\u{301},", "epubcfi(/6/2!/4/2/2,/1:0,/1:21)", 0),
+                (" across the quiet stone bridge tonight!", "epubcfi(/6/2!/4/2,/3:0,/3:39)", 0),
+                (longWords, "epubcfi(/6/2!/4/4,/1:0,/1:\(longWords.utf16.count))", 1),
+            ]
+            var offset = 0
+            let segments: [EPUBSectionAlignmentMap.PreparedSegment] = parts.map { text, cfi, paragraph in
+                let start = offset
+                offset += text.utf16.count
+                return .init(text: text, start: start, end: offset, cfi: cfi, paragraph: paragraph)
+            }
+            let transcriptText = "the lantern glows softly café across the quiet stone bridge tonight"
+            let h = try await setup(
+                speechCues: [(transcriptText, 0, 1), (longWords, 1, 2)], segments: segments)
+            defer { h.cleanUp() }
+            guard case .ready(let map) = try build(h) else { Issue.record("Expected ready map"); return }
+            let cues = map.matchedCues(
+                transcriptModel: h.transcriptModel, readerModel: h.readerModel, currentReceipt: h.receipt)
+            #expect(cues.count == 2)
+            let expectedQuote = "The lantern 😀 glows softly — cafe\u{301}, across the quiet stone bridge tonight"
+            #expect(cues[0].text == transcriptText && cues[0].passageQuote != cues[0].text)
+            #expect(cues[0].passageQuote.utf16.elementsEqual(expectedQuote.utf16))
+            #expect(cues[1].passageQuote.utf16.count <= EPUBSectionAlignmentMap.maxPassageQuoteUTF16)
+            #expect(cues[1].passageQuote.hasSuffix("…") && cues[1].passageQuote.utf16.count < longWords.utf16.count)
+            h.origin.retire()
+            #expect(
+                map.matchedCues(
+                    transcriptModel: h.transcriptModel, readerModel: h.readerModel, currentReceipt: h.receipt
+                ).isEmpty)
+        }
+
+        @Test(arguments: [
+            "regenerateSlot", "keyChange", "rebindControl", "startGeneration",
+            "audioSetSwap", "sourceRetire", "pairRevoke", "accountLogout",
+        ])
+        func captureGenerationKeySlotRebindSourcePairAndAccountDenialsRefuseSeek(control: String) async throws {
+            let h = try await setup(); defer { h.cleanUp() }
+            guard case .ready(let map) = try build(h) else { Issue.record("Expected ready map"); return }
+            let target = try #require(
+                map.verifiedTarget(
+                    forCueIndex: 1, transcriptModel: h.transcriptModel,
+                    readerModel: h.readerModel, currentReceipt: h.receipt))
+            let capture = try #require(
+                map.currentOriginalCapture(
+                    for: target, transcriptModel: h.transcriptModel,
+                    readerModel: h.readerModel, currentReceipt: h.receipt))
+            var issuedOther: TranscriptionInputOwner?
+            do {
+                switch control {
+                case "regenerateSlot":
+                    h.transcriptModel.cancel()
+                    h.control.loadedAudioSet = nil
+                    try await h.input.storage.retryCleanup()
+                    #expect(h.transcriptModel.generate(for: h.input.key))
+                    await h.transcriptModel.waitForAttempt()
+                    #expect(h.transcriptModel.transcript(for: h.input.key) != nil)
+                case "keyChange":
+                    h.control.mediaKey = MediaKey(
+                        serverConnectionID: h.input.key.serverConnectionID, libraryItemId: "other-item")
+                case "rebindControl":
+                    let other = FakePlaybackControl()
+                    other.load(FakePlaybackControl.bookSession(), at: 7.5, playing: false)
+                    other.mediaKey = h.input.key
+                    other.timeline = h.control.timeline
+                    other.loadedAudioSet = h.control.loadedAudioSet
+                    h.current.bind(other)
+                case "startGeneration": h.control.startGeneration += 1
+                case "audioSetSwap":
+                    let duplicate = try await GenerateInput(
+                        connections: h.source.store, connection: #require(h.source.accounts.activeConnection))
+                    let other = try await duplicate.issue()
+                    issuedOther = other
+                    h.control.loadedAudioSet = other.binding
+                case "sourceRetire": h.origin.retire()
+                case "pairRevoke": map.revoke()
+                default: _ = await h.source.logout()
+                }
+                #expect(
+                    map.currentOriginalCapture(
+                        for: target, transcriptModel: h.transcriptModel,
+                        readerModel: h.readerModel, currentReceipt: h.receipt) == nil)
+                if control != "sourceRetire" && control != "pairRevoke" {
+                    #expect(!(await h.transcriptModel.userRead(cueIndex: target.cueIndex, for: capture)))
+                }
+                #expect(h.control.calls.isEmpty)
+            } catch {
+                if let issuedOther { await issuedOther.abandonBeforeStart() }
+                throw error
+            }
+            if let issuedOther { await issuedOther.abandonBeforeStart() }
+        }
     }
 #endif

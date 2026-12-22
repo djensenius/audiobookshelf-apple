@@ -27,7 +27,7 @@ extension EPUBFollowAlongTests {
 
         init(
             proof: Bool = true, unsupported: Bool = false, cachedLocations: Bool = true,
-            beforeOpen: String? = nil
+            beforeOpen: String? = nil, chapterBody: String? = nil, initialBookEpoch: UInt64 = 0
         ) async throws {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let fence = ActivationFence()
@@ -41,9 +41,10 @@ extension EPUBFollowAlongTests {
                 ? ReaderContentSource(
                     request: request, account: identity, activation: fence.readerActivation(), sessionID: 1) : nil
             let body =
-                unsupported
-                ? "<p hidden=\"hidden\">Unsupported</p>"
-                : String(repeating: "<p>Original generated Unicode 😀 cafe\u{301} prose.</p>", count: 50)
+                chapterBody
+                ?? (unsupported
+                    ? "<p hidden=\"hidden\">Unsupported</p>"
+                    : String(repeating: "<p>Original generated Unicode 😀 cafe\u{301} prose.</p>", count: 50))
             let model = ReaderContainerModel(
                 request: request, kind: .epub,
                 loader: EbookFileLoader(directory: root, fetcher: Fetcher(bytes: TinyEPUB.data(chapterBody: body))),
@@ -56,7 +57,8 @@ extension EPUBFollowAlongTests {
                 connectionID: request.connectionID, itemID: request.itemID,
                 ebookFileIno: "\u{0}\(request.version)")
             if cachedLocations { await ReaderCaches.locations.store("[\"epubcfi(/6/2!/4/2/1:0)\"]", for: key) }
-            let session = EPUBReaderSession(model: model, fileURL: url, payload: payload)
+            let session = EPUBReaderSession(
+                model: model, fileURL: url, payload: payload, initialBookEpoch: initialBookEpoch)
             let receive = session.controller.onEvent
             var ready: Data?
             if beforeOpen != nil {
@@ -410,6 +412,222 @@ extension EPUBFollowAlongTests {
         #expect(
             try await h.session.controller.resolvePreparedNodeStartCFI(
                 receipt: receipt, segmentCFI: segment.cfi) == .stale)
+    }
+
+    @Test func matchedPassageSeekGrantEnforcesOneUseReplayExhaustionForgedReceiptBusyAndOversize() async throws {
+        let h = try await Harness(
+            chapterBody: "<p>The lantern 😀 <em>meets cafe\u{301}</em> across the quiet bridge.</p><p>Second block.</p>")
+        defer { h.close() }
+        h.session.prepareSection()
+        try await h.finish()
+        #expect(h.session.preparedSectionText?.contains("The lantern 😀 meets cafe\u{301}") == true)
+        let receipt = try #require(h.session.preparedReceipt)
+        let segment = try #require(h.session.preparedSegments.first)
+        let firstNonce = UUID()
+        guard
+            case .granted(let echo) = try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: firstNonce)
+        else { Issue.record("Expected live JS grant"); return }
+        #expect(
+            echo.nonce == firstNonce.uuidString && echo.requestID == receipt.requestID
+                && echo.rendererEpoch == receipt.rendererEpoch && echo.openGeneration == receipt.openGeneration
+                && echo.segmentCFI == segment.cfi)
+        #expect(
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: firstNonce) == .replayed)
+        let forged = EPUBSectionAlignmentMap.PreparedReceipt(
+            requestID: receipt.requestID, rendererEpoch: receipt.rendererEpoch + 1,
+            openGeneration: receipt.openGeneration, locationCFI: receipt.locationCFI)
+        #expect(
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: forged, segmentCFI: segment.cfi, nonce: UUID()) == .stale)
+        #expect(
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: "epubcfi(/6/2!/4/999/1:0)", nonce: UUID()) == .unavailable)
+        // Busy shared inspection slot denies .inspectionInProgress as .busy without retry.
+        _ = try await h.fixture.js(
+            "window.realGrant = absReader.issueMatchedPassageSeekGrant; absReader.issueMatchedPassageSeekGrant = async (...a) => { const r = window.realGrant(...a); await new Promise(done => { window.releaseBusy = done }); return r }; return {}"
+        )
+        let inflight = Task {
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: UUID())
+        }
+        for _ in 0..<100 {
+            if try await h.fixture.js("return { busy: !!window.releaseBusy }")["busy"] as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: UUID()) == .busy)
+        _ = try await h.fixture.js(
+            "absReader.issueMatchedPassageSeekGrant = window.realGrant; window.releaseBusy(); return {}")
+        guard case .granted = try await inflight.value else { Issue.record("Expected in-flight grant"); return }
+        for _ in 0..<14 {
+            guard
+                case .granted = try await h.session.controller.requestMatchedPassageSeekGrant(
+                    receipt: receipt, segmentCFI: segment.cfi, nonce: UUID())
+            else { Issue.record("Expected bounded receipt grant"); return }
+        }
+        #expect(
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: UUID()) == .exhausted)
+        _ = try await h.fixture.js(
+            "absReader.issueMatchedPassageSeekGrant = () => ({ status: 'granted', pad: 'x'.repeat(5000) }); return {}")
+        await #expect(throws: EPUBReaderController.CommandError.invalidInspectionResult) {
+            _ = try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: UUID())
+        }
+        _ = try await h.fixture.js("absReader.issueMatchedPassageSeekGrant = window.realGrant; return {}")
+        _ = try await h.fixture.js(
+            "document.querySelector('iframe').contentDocument.querySelector('p').append('x'); return {}")
+        #expect(
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: UUID()) == .stale)
+    }
+
+    @Test(arguments: [
+        "sheetBindingFalse", "sheetNil", "turn", "show", "apply", "dismiss", "close",
+        "ready", "reopen", "derivedSource", "relocate", "tap", "revoke", "showContents",
+        "error", "confirmCurrentPair",
+    ])
+    func strictPreReturnInvalidationsAndLateCompletionDenyPendingSeekIntent(control: String) async throws {
+        let h = try await Harness()
+        defer { h.close() }
+        h.session.prepareSection()
+        try await h.finish()
+        let receipt = try #require(h.session.preparedReceipt)
+        let segment = try #require(h.session.preparedSegments.first)
+        #expect(await h.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0) != nil)
+        #expect(!h.session.hasPendingSeekIntent)
+        _ = try await h.fixture.js(
+            "const grant = absReader.issueMatchedPassageSeekGrant; absReader.issueMatchedPassageSeekGrant = async (...a) => { const r = grant(...a); window.heldSeekGrant = r; await new Promise(done => { window.finishSeekGrant = done }); return r }; return {}"
+        )
+        let pending = Task {
+            await h.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0)
+        }
+        for _ in 0..<100 {
+            if try await h.fixture.js("return { held: !!window.finishSeekGrant }")["held"] as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(h.session.hasPendingSeekIntent)
+        #expect(try await h.fixture.js("return window.heldSeekGrant")["status"] as? String == "granted")
+        let currentIntent = try #require(h.session.sheet?.id)
+        // A stale onDisappear from an older sheet must NOT close the newer active pending intent.
+        h.session.dismissPreparation(intent: currentIntent - 1)
+        #expect(h.session.hasPendingSeekIntent)
+        // A concurrent admission attempt while pending must deny without clearing the active intent.
+        #expect(await h.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0) == nil)
+        #expect(h.session.hasPendingSeekIntent)
+        switch control {
+        case "sheetBindingFalse": h.session.isPreparationPresented = false
+        case "sheetNil": h.session.sheet = nil
+        case "turn": h.session.turn(.next)
+        case "show": h.session.show(EPUBContentsEntry(id: 0, label: "Ch", href: "ch1.xhtml", level: 0))
+        case "apply":
+            h.session.apply(
+                ReaderSettingsPayload(
+                    settings: ReaderSettings(fontScale: 120, margins: 15), resolvedAppearance: .light, layout: .single))
+        case "dismiss": h.session.dismissPreparation(intent: currentIntent)
+        case "close": h.session.close()
+        case "ready": h.session.controller.onEvent(Data(#"{"type":"ready"}"#.utf8))
+        case "reopen": h.session.didOpen()
+        case "derivedSource": h.fence.setReaderIdentity(nil)
+        case "tap": h.session.controller.onEvent(Data(#"{"type":"tap","x":0.5,"y":0.5}"#.utf8))
+        case "revoke": h.session.revokeCurrentPair()
+        case "showContents": h.session.showContents()
+        case "error":
+            h.session.controller.onEvent(Data(#"{"type":"error","message":"display failed","phase":"display"}"#.utf8))
+        case "confirmCurrentPair":
+            // Without a captureCurrentSlot() App fixture, this proves entry closePendingSeekIntent()
+            // plus prerequisite refusal (not map-replacement authority isolation).
+            let item = try #require(EPUBPairIdentity.Item(libraryID: "ebooks", itemID: "generated-book"))
+            let pair = try #require(
+                EPUBPairIdentity(
+                    account: h.identity, ebookItem: item, ebookSourceID: "ino-1",
+                    audioItem: item, audioSourceIDs: ["audio-1"]))
+            h.session.confirmCurrentPair(expectedPair: pair)
+            #expect(h.session.alignmentRefusal == .unavailable)
+        default:
+            h.session.controller.onEvent(
+                Data(
+                    #"{"type":"relocated","startCfi":"\#(receipt.locationCFI)","endCfi":"\#(receipt.locationCFI)","progress":0.1,"href":"ch1.xhtml","atStart":false,"atEnd":false,"rightToLeft":false}"#
+                        .utf8))
+        }
+        // SwiftUI's derivedContentSource .onChange lives in EPUBReaderView; Harness verifies
+        // derivedSource via preparedSectionText on return. All other cases close synchronously here.
+        if control != "derivedSource" { #expect(!h.session.hasPendingSeekIntent) }
+        if control == "sheetBindingFalse" || control == "sheetNil" {
+            // Proves sheet.didSet closed pending intent BEFORE onDisappear/cancelPreparation cleared receipt.
+            #expect(h.session.preparedReceipt == receipt)
+        }
+        if control != "close" { _ = try await h.fixture.js("window.finishSeekGrant(); return {}") }
+        #expect(await pending.value == nil && !h.session.hasPendingSeekIntent)
+    }
+
+    @Test func matchedSeekFeedbackDistinguishesBusyExhaustedAndStaleWithoutClearingActiveIntent() async throws {
+        let h = try await Harness()
+        defer { h.close() }
+        h.session.prepareSection()
+        try await h.finish()
+        let receipt = try #require(h.session.preparedReceipt)
+        let segment = try #require(h.session.preparedSegments.first)
+        // Busy shared inspection slot sets .busy without auto-retry.
+        _ = try await h.fixture.js(
+            "window.realGrant = absReader.issueMatchedPassageSeekGrant; absReader.issueMatchedPassageSeekGrant = async (...a) => { const r = window.realGrant(...a); await new Promise(done => { window.releaseBusy = done }); return r }; return {}"
+        )
+        let holder = Task {
+            try await h.session.controller.requestMatchedPassageSeekGrant(
+                receipt: receipt, segmentCFI: segment.cfi, nonce: UUID())
+        }
+        for _ in 0..<100 {
+            if try await h.fixture.js("return { busy: !!window.releaseBusy }")["busy"] as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await h.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0) == nil)
+        #expect(h.session.matchedSeekFeedback == .busy)
+        _ = try await h.fixture.js(
+            "absReader.issueMatchedPassageSeekGrant = window.realGrant; window.releaseBusy(); return {}")
+        guard case .granted = try await holder.value else { Issue.record("Expected held grant"); return }
+        // Remaining 15 grants succeed (clearing prior feedback); 17th sets .exhausted cueing explicit re-prepare.
+        for _ in 0..<15 {
+            #expect(
+                await h.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0) != nil)
+            #expect(h.session.matchedSeekFeedback == nil)
+        }
+        #expect(await h.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0) == nil)
+        #expect(h.session.matchedSeekFeedback == .exhausted)
+        // DOM mutation -> .stale feedback and cancellation.
+        _ = try await h.fixture.js(
+            "document.querySelector('iframe').contentDocument.querySelector('p').append('x'); return {}")
+        #expect(await h.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0) == nil)
+        #expect(h.session.matchedSeekFeedback == .stale)
+    }
+
+    @Test func bookEpochAdvancesMonotonicallyOnOpenAndClose() async throws {
+        let h = try await Harness()
+        defer { h.close() }
+        let opened = h.session.bookEpoch
+        #expect(opened >= 2 && !h.session.isBookEpochExhausted)
+        h.session.didOpen()
+        #expect(h.session.bookEpoch == opened + 1)
+        h.session.close()
+        #expect(h.session.bookEpoch == opened + 2)
+    }
+
+    @Test func bookEpochExhaustionFailsClosedOnPendingSeekGrant() async throws {
+        let exhausted = try await Harness(initialBookEpoch: .max)
+        defer { exhausted.close() }
+        #expect(exhausted.session.isBookEpochExhausted && exhausted.session.bookEpoch == .max)
+        exhausted.session.prepareSection()
+        try await exhausted.finish()
+        let receipt = try #require(exhausted.session.preparedReceipt)
+        let segment = try #require(exhausted.session.preparedSegments.first)
+        // Primary non-vacuous exhaustion proof on a real prepared frame.
+        #expect(
+            await exhausted.session.admitPendingSeekGrant(receipt: receipt, segmentCFI: segment.cfi, cueIndex: 0) == nil
+        )
+        // Secondary guard check only: Harness has no captureCurrentSlot() / alignmentMap fixture.
+        #expect(!(await exhausted.session.seekAudioToMatchedPassage(0)))
     }
 
 }

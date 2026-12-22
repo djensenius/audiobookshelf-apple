@@ -197,6 +197,74 @@ final class EPUBReaderController {
         return payload.status == "stale" ? .stale : .unavailable
     }
 
+    /// Private-to-controller return echo from `callAsyncJavaScript`. Never seek authority on its own.
+    struct MatchedPassageSeekGrantEcho: Sendable, Equatable {
+        let nonce, requestID, segmentCFI: String
+        let rendererEpoch, openGeneration: Int
+
+        fileprivate init(nonce: String, requestID: String, rendererEpoch: Int, openGeneration: Int, segmentCFI: String)
+        {
+            (self.nonce, self.requestID, self.rendererEpoch, self.openGeneration, self.segmentCFI) =
+                (nonce, requestID, rendererEpoch, openGeneration, segmentCFI)
+        }
+    }
+
+    enum MatchedPassageSeekGrantResult: Sendable, Equatable {
+        case granted(MatchedPassageSeekGrantEcho)
+        case stale, unavailable, exhausted, replayed, busy
+    }
+
+    private struct MatchedPassageSeekGrantPayload: Decodable {
+        let status: String
+        let nonce, requestID, segmentCFI: String?
+        let rendererEpoch, openGeneration: Int?
+    }
+
+    /// Requests one one-use JS grant via `callAsyncJavaScript` return value (<= 4 KiB).
+    /// Denies `.inspectionInProgress` as `.busy` without retry; never accepts script messages.
+    func requestMatchedPassageSeekGrant(
+        receipt: EPUBSectionAlignmentMap.PreparedReceipt, segmentCFI: String, nonce: UUID
+    ) async throws -> MatchedPassageSeekGrantResult {
+        guard !isClosed else { throw CommandError.closed }
+        guard completedPreparationID == receipt.requestID else { return .stale }
+        let nonceString = nonce.uuidString
+        let raw: String
+        do {
+            raw = try await inspect(
+                "return JSON.stringify(await window.absReader.issueMatchedPassageSeekGrant(requestID, epoch, openGeneration, segmentCFI, nonce))",
+                arguments: [
+                    "requestID": receipt.requestID, "epoch": receipt.rendererEpoch,
+                    "openGeneration": receipt.openGeneration, "segmentCFI": segmentCFI,
+                    "nonce": nonceString,
+                ])
+        } catch CommandError.inspectionInProgress {
+            return .busy
+        }
+        try Task.checkCancellation()
+        guard !isClosed else { throw CommandError.closed }
+        guard completedPreparationID == receipt.requestID else { return .stale }
+        guard raw.utf8.count <= 4096 else { throw CommandError.invalidInspectionResult }
+        let payload = try JSONDecoder().decode(MatchedPassageSeekGrantPayload.self, from: Data(raw.utf8))
+        switch payload.status {
+        case "granted":
+            guard let echoedNonce = payload.nonce, echoedNonce.utf8.elementsEqual(nonceString.utf8),
+                let echoedRequestID = payload.requestID, echoedRequestID.utf8.elementsEqual(receipt.requestID.utf8),
+                let echoedEpoch = payload.rendererEpoch, echoedEpoch == receipt.rendererEpoch,
+                let echoedOpenGen = payload.openGeneration, echoedOpenGen == receipt.openGeneration,
+                let echoedCFI = payload.segmentCFI, echoedCFI.utf8.elementsEqual(segmentCFI.utf8),
+                echoedCFI.hasPrefix("epubcfi("), echoedCFI.utf16.count <= 2048
+            else { throw CommandError.invalidInspectionResult }
+            return .granted(
+                MatchedPassageSeekGrantEcho(
+                    nonce: echoedNonce, requestID: echoedRequestID, rendererEpoch: echoedEpoch,
+                    openGeneration: echoedOpenGen, segmentCFI: echoedCFI))
+        case "stale": return .stale
+        case "exhausted": return .exhausted
+        case "replayed": return .replayed
+        default: return .unavailable
+        }
+    }
+
     private func inspect(
         _ script: String, arguments: [String: Any], preparation: PreparationRequest? = nil
     ) async throws -> String {
