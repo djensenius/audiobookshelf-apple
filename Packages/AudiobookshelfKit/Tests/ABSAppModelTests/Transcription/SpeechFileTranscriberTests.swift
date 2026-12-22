@@ -924,7 +924,7 @@ import Testing
         #expect(await completed.opened())
     }
 
-    @Test func streamingFailuresNeverSignalSuccess() async {
+    @Test func streamingFailuresNeverSignalSuccess() async throws {
         for failure in [Failure.start, .finish, .collector] {
             let fake = FakeSession(failure: failure)
             await #expect(throws: (any Error).self) {
@@ -933,16 +933,27 @@ import Testing
             #expect(await fake.beforeStartCancels + fake.afterStartCancels >= 1)
         }
         let fake = FakeSession(holdFinish: true)
-        await #expect(throws: Failure.collector) {
+        let entered = Gate()
+        let release = Gate()
+        let task = Task {
             try await SpeechSessionRunner.stream(fake, limits: validation, maxRunBytes: 4) { _ in
+                await entered.open()
+                while !(await release.opened()) {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
                 throw Failure.collector
             }
         }
+        defer { task.cancel() }
+        try #require(await waitUntil { await entered.opened() })
+        try #require(await waitUntil { await fake.finishEntered.opened() })
+        await release.open()
+        await #expect(throws: Failure.collector) { try await task.value }
         #expect(await fake.finishExited)
         #expect(await fake.afterStartCancels >= 1)
     }
 
-    @Test func cancellationWhileSinkSuspendedCancelsAndJoinsSession() async {
+    @Test func cancellationWhileSinkSuspendedCancelsAndJoinsSession() async throws {
         let fake = FakeSession(holdFinish: true)
         let entered = Gate()
         let release = Gate()
@@ -954,7 +965,9 @@ import Testing
                 }
             }
         }
-        #expect(await waitUntil { await entered.opened() })
+        defer { task.cancel() }
+        try #require(await waitUntil { await entered.opened() })
+        try #require(await waitUntil { await fake.finishEntered.opened() })
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(await fake.collectExited)
