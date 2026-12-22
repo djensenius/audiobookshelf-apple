@@ -146,6 +146,7 @@ struct TranscriptView: View {
             Text(verbatim: L10n.string("MessageTranscriptSessionOnly"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            speechAssetInstallProgress
             if model.transcript(for: key) == nil {
                 if model.isAvailable {
                     if model.didLoadSupportedSpeechLocales && model.supportedSpeechLocales.isEmpty {
@@ -219,15 +220,18 @@ struct TranscriptView: View {
         model.isAvailable && !model.isBusy && selectedLocale != nil && effectiveAssetStatus == .installed
     }
 
+    @ViewBuilder private var speechAssetInstallProgress: some View {
+        if model.isInstallingSpeechAssets, let locale = model.installingSpeechLocale {
+            HStack {
+                ProgressView()
+                Text(verbatim: L10n.string("MessageTranscriptSpeechAssetsInstalling", Self.localeName(locale)))
+                Button(L10n.string("ButtonCancel")) { model.cancelSpeechAssetInstall() }
+            }
+        }
+    }
+
     @ViewBuilder private var speechAssetActions: some View {
         VStack(alignment: .leading, spacing: ABSSpacing.small) {
-            if model.isInstallingSpeechAssets, let locale = model.installingSpeechLocale {
-                HStack {
-                    ProgressView()
-                    Text(verbatim: L10n.string("MessageTranscriptSpeechAssetsInstalling", Self.localeName(locale)))
-                    Button(L10n.string("ButtonCancel")) { model.cancelSpeechAssetInstall() }
-                }
-            }
             if let locale = selectedLocale {
                 switch effectiveAssetStatus {
                 case .supported:
