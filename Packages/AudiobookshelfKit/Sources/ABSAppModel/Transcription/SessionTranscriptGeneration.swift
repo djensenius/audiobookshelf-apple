@@ -30,8 +30,11 @@ final class SessionTranscriptGeneration {
     var isSupported: Bool {
         #if os(macOS)
             true
+        #elseif os(iOS)
+            // Attempt eligibility only, never origin/protection/assets or physical enforcement proof.
+            // The issuer still performs every runtime check; fixtures cannot expose this path.
+            testingSpeech == nil && AudioSourceRoot.isNativeIOSAttemptSupported
         #else
-            // The existing protected issuer is not qualified on iOS. Never remove its guard here.
             false
         #endif
     }

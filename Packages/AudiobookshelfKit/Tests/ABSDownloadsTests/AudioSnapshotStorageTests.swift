@@ -1962,11 +1962,12 @@ import Testing
             try #require(releasedStorage == nil && releasedActive == nil && releasedCandidate == nil)
             #expect(oldFiles.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
 
+            let interpreter = try OwnerHelperInterpreter.selected()
             let helper = Process()
             let input = Pipe()
             let output = Pipe()
             let diagnostics = Pipe()
-            helper.executableURL = URL(filePath: "/usr/bin/python3")
+            helper.executableURL = interpreter
             // Isolate startup hooks; the historical timeout's cause remains unproven.
             helper.arguments = [
                 "-I", "-S", "-c",
@@ -1993,6 +1994,7 @@ import Testing
             helper.standardError = diagnostics
             var receipt = HelperReceipt(
                 caseName: killHelper ? "sigkill" : "exit",
+                interpreterPath: interpreter.path(percentEncoded: false),
                 diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
                 redactions: [fixture.root.resolvingSymlinksInPath().path, fixture.root.path, NSHomeDirectory()])
             // Missing Python/run errors are test failures, never skipped qualification.
@@ -2482,11 +2484,12 @@ import Testing
             let pins = try urls.map(ownerIdentity)
             let bytes = try urls.map { try Data(contentsOf: $0) }
             let listing = try FileManager.default.contentsOfDirectory(atPath: layout.legacyV1.path).sorted()
+            let interpreter = try OwnerHelperInterpreter.selected()
             let helper = Process()
             let input = Pipe()
             let output = Pipe()
             let diagnostics = Pipe()
-            helper.executableURL = URL(filePath: "/usr/bin/python3")
+            helper.executableURL = interpreter
             // Keep this stdlib-only helper consistent with the shared isolated-launch receipt.
             helper.arguments = [
                 "-I", "-S", "-c",
@@ -2508,7 +2511,9 @@ import Testing
             helper.standardOutput = output
             helper.standardError = diagnostics
             var receipt = HelperReceipt(
-                caseName: "legacy", diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
+                caseName: "legacy",
+                interpreterPath: interpreter.path(percentEncoded: false),
+                diagnosticFD: diagnostics.fileHandleForReading.fileDescriptor,
                 redactions: [layout.container.path, NSHomeDirectory()])
             try #require(Array(helper.arguments?.prefix(3) ?? []) == ["-I", "-S", "-c"])
             try helper.run()
@@ -3010,6 +3015,7 @@ import Testing
             private let origin: ContinuousClock.Instant
             private let originUptimeNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             private let caseName: String
+            private let interpreterPath: String
             private let diagnosticFD: Int32?
             private let redactions: [String]
             private var pid: Int32?
@@ -3026,11 +3032,12 @@ import Testing
             private var helperStderr = [UInt8]()
             private var lateStdout = [UInt8]()
 
-            init(caseName: String, diagnosticFD: Int32, redactions: [String]) {
+            init(caseName: String, interpreterPath: String, diagnosticFD: Int32, redactions: [String]) {
                 let clock = ContinuousClock()
                 self.clock = clock
                 origin = clock.now
                 self.caseName = caseName
+                self.interpreterPath = interpreterPath
                 self.redactions = redactions.sorted { $0.count > $1.count }
                 let flags = fcntl(diagnosticFD, F_GETFL)
                 // A failed nonblocking setup disables diagnostics reads instead of risking a blocking read.
@@ -3085,7 +3092,8 @@ import Testing
                 func flag(_ value: Bool?) -> String { value.map(String.init) ?? "n/a" }
                 let fields: [String] = [
                     "[helper-receipt] \(label)",
-                    "launch=python3-I-S-c",
+                    "launch=\(OwnerHelperInterpreter.launchLabel)",
+                    "interpreter=\"\(escaped(Array(interpreterPath.utf8)))\"",
                     "case=\(caseName)",
                     "barrier=\(barrier.rawValue)",
                     "pid=\(pid.map(String.init) ?? "n/a")",

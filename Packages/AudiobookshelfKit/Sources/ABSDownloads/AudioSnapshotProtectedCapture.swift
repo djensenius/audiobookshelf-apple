@@ -2,7 +2,7 @@ import ABSData
 import Foundation
 
 /// Internal algorithm selection, not a public source capability or clone-error fallback.
-/// Native iOS selects protected creation, but namespace construction STILL fails closed there.
+/// Native iOS selects Class-C protected full copy only after runtime origin qualification.
 enum AudioSnapshotCreationMode: Sendable {
     case clone
     case protectedCopy(
