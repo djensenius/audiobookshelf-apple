@@ -414,6 +414,33 @@ public final class SessionTranscriptModel: SessionParticipant {
         await seekParagraph(id, for: key)
     }
 
+    /// Explicit capture-bound cue seek: tightens ``userRead(_:for:)`` to require the exact
+    /// original ``CurrentSlotCapture`` (owner, session, binding, generation, loaded audio set,
+    /// and production admission). Carries no EPUB or frame authority on its own; callers must
+    /// enforce reader-side admission before calling. Never starts playback, retries, or writes
+    /// separate progress.
+    @discardableResult
+    public func userRead(cueIndex: Int, for capture: CurrentSlotCapture) async -> Bool {
+        await seekCue(cueIndex, for: capture)
+    }
+
+    @discardableResult
+    func seekCue(_ cueIndex: Int, for capture: CurrentSlotCapture) async -> Bool {
+        guard let slot = currentSlot(for: capture),
+            slot.transcript.cues.indices.contains(cueIndex),
+            slot.paragraphIDs.indices.contains(cueIndex)
+        else { return false }
+        let id = slot.paragraphIDs[cueIndex]
+        guard id.generation == capture.generation, id.generation == slot.generation else { return false }
+        let target = slot.transcript.cues[cueIndex].start
+        guard target.isFinite, target >= 0 else { return false }
+        // Same MainActor turn as the await; call the CAPTURED control, never the forwarding facade.
+        lastSought = id
+        _ = await capture.binding.control.seek(to: target)
+        // Nil means superseded. No retry, playback-intent restoration or separate progress write.
+        return true
+    }
+
     private func seekParagraph(_ id: ParagraphID, for key: MediaKey) async {
         guard let slot = validSlot(key: key), id.generation == slot.generation,
             slot.transcript.cues.indices.contains(id.cueIndex)

@@ -22865,6 +22865,257 @@
         }
       }
     },
+    "ButtonReaderListenFromMatchedPassage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Listen from this matched EPUB passage"
+          }
+        }
+      }
+    },
     "ButtonReaderNextPage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -106266,6 +106517,257 @@
         }
       }
     },
+    "LabelReaderMatchedEPUBQuote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched EPUB passage"
+          }
+        }
+      }
+    },
     "LabelReaderPage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -183946,247 +184448,247 @@
         "ar" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "be" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "bg" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "bn" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "ca" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "cs" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "el" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "et" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "gu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "he" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "hu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "is" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "lt" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "lv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "sk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "sl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "ta" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+            "value" : "Matches cover only a temporary window near confirmation-time audio. Go to Matching Passage jumps to the start of its first matching text block without changing playback. Listen from this matched EPUB passage seeks audio once without starting, pausing, or auto-following."
           }
         }
       }
@@ -185944,6 +186446,759 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Couldn't open this ebook. Try again."
+          }
+        }
+      }
+    },
+    "MessageReaderMatchedSeekBusy" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wait for the current reader check to finish, then try listening from this passage again."
+          }
+        }
+      }
+    },
+    "MessageReaderMatchedSeekExhausted" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section reached its audio jump limit. Prepare this section again to continue."
+          }
+        }
+      }
+    },
+    "MessageReaderMatchedSeekUnavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Couldn't move audio to that matched passage. Playback was not changed."
           }
         }
       }

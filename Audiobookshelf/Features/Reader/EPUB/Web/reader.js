@@ -1994,7 +1994,8 @@
       completed = true
       preparedReceipt = { requestID: requestID, epoch: epoch, generation: openGeneration,
         state: state, metadata: metadata, mutations: mutations, resize: resize, box: initialBox, viewport: viewport,
-        segmentCFIs: new Set(segments.map(function (segment) { return segment.cfi })) }
+        segmentCFIs: new Set(segments.map(function (segment) { return segment.cfi })),
+        consumedSeekNonces: new Set() }
       return { status: 'prepared', segments: segments, rendererEpoch: epoch,
         openGeneration: openGeneration, requestID: requestID }
     } catch (error) {
@@ -2008,18 +2009,7 @@
     }
   }
 
-  // Bounded live-frame conversion from one recorded full-node segment range CFI to its collapsed
-  // node-start point CFI. Revalidates preparationCurrent before and after; zero CFI string edits.
-  function preparedNodeStartCFI(requestID, epoch, openGeneration, segmentCFI) {
-    if (typeof segmentCFI !== 'string' || segmentCFI.length === 0 || segmentCFI.length > 2048 ||
-      !segmentCFI.startsWith('epubcfi(')) return { status: 'unavailable' }
-    if (!preparationCurrent(requestID, epoch, openGeneration)) return { status: 'stale' }
-    const receipt = preparedReceipt, metadata = receipt && receipt.metadata
-    if (!receipt || !metadata || !receipt.segmentCFIs || !receipt.segmentCFIs.has(segmentCFI)) {
-      return { status: 'unavailable' }
-    }
-    const doc = metadata.document, contents = metadata.view && metadata.view.contents
-    if (!doc || !doc.body || !contents) return { status: 'stale' }
+  function resolveLiveNodeStartCFI(doc, contents, segmentCFI) {
     try {
       const restored = contents.range(segmentCFI)
       if (!restored || restored.startContainer !== restored.endContainer ||
@@ -2035,8 +2025,59 @@
       if (!roundtrip || roundtrip.startContainer !== restored.startContainer ||
         roundtrip.endContainer !== restored.startContainer ||
         roundtrip.startOffset !== 0 || roundtrip.endOffset !== 0) return { status: 'unavailable' }
-      return preparationCurrent(requestID, epoch, openGeneration) ? { status: 'ok', cfi: startCfi } : { status: 'stale' }
+      return { status: 'ok', cfi: startCfi }
     } catch (_) { return { status: 'unavailable' } }
+  }
+
+  // Bounded live-frame conversion from one recorded full-node segment range CFI to its collapsed
+  // node-start point CFI. Revalidates preparationCurrent before and after; zero CFI string edits.
+  function preparedNodeStartCFI(requestID, epoch, openGeneration, segmentCFI) {
+    if (typeof segmentCFI !== 'string' || segmentCFI.length === 0 || segmentCFI.length > 2048 ||
+      !segmentCFI.startsWith('epubcfi(')) return { status: 'unavailable' }
+    if (!preparationCurrent(requestID, epoch, openGeneration)) return { status: 'stale' }
+    const receipt = preparedReceipt, metadata = receipt && receipt.metadata
+    if (!receipt || !metadata || !receipt.segmentCFIs || !receipt.segmentCFIs.has(segmentCFI)) {
+      return { status: 'unavailable' }
+    }
+    const doc = metadata.document, contents = metadata.view && metadata.view.contents
+    if (!doc || !doc.body || !contents) return { status: 'stale' }
+    const resolved = resolveLiveNodeStartCFI(doc, contents, segmentCFI)
+    if (resolved.status !== 'ok') return resolved
+    return preparationCurrent(requestID, epoch, openGeneration) ? resolved : { status: 'stale' }
+  }
+
+  const maxSeekGrantsPerReceipt = 16
+  const uuidNoncePattern = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/
+
+  // One-use return-value-only admission grant for explicit matched EPUB passage -> audio seek.
+  // Never posts a script message, never auto-reprepares, and does not claim atomic DOM/native handoff.
+  function issueMatchedPassageSeekGrant(requestID, epoch, openGeneration, segmentCFI, nonce) {
+    if (typeof requestID !== 'string' || requestID.length < 1 || requestID.length > 64 ||
+      !Number.isSafeInteger(epoch) || epoch < 0 ||
+      !Number.isSafeInteger(openGeneration) || openGeneration < 1 ||
+      typeof segmentCFI !== 'string' || segmentCFI.length === 0 || segmentCFI.length > 2048 ||
+      !segmentCFI.startsWith('epubcfi(') ||
+      typeof nonce !== 'string' || !uuidNoncePattern.test(nonce)) return { status: 'unavailable' }
+    if (!preparationCurrent(requestID, epoch, openGeneration)) return { status: 'stale' }
+    const receipt = preparedReceipt, metadata = receipt && receipt.metadata
+    if (!receipt || !metadata || !receipt.segmentCFIs || !receipt.segmentCFIs.has(segmentCFI) ||
+      !receipt.consumedSeekNonces) return { status: 'unavailable' }
+    if (receipt.consumedSeekNonces.has(nonce)) return { status: 'replayed' }
+    if (receipt.consumedSeekNonces.size >= maxSeekGrantsPerReceipt) return { status: 'exhausted' }
+    const doc = metadata.document, contents = metadata.view && metadata.view.contents
+    if (!doc || !doc.body || !contents) return { status: 'stale' }
+    receipt.consumedSeekNonces.add(nonce)
+    const resolved = resolveLiveNodeStartCFI(doc, contents, segmentCFI)
+    if (resolved.status !== 'ok') return { status: resolved.status }
+    if (!preparationCurrent(requestID, epoch, openGeneration)) return { status: 'stale' }
+    return {
+      status: 'granted',
+      nonce: nonce,
+      requestID: receipt.requestID,
+      rendererEpoch: receipt.epoch,
+      openGeneration: receipt.generation,
+      segmentCFI: segmentCFI
+    }
   }
 
   function requireRendition() {
@@ -2158,6 +2199,7 @@
     cancelPreparation: cancelPreparation,
     preparationCurrent: preparationCurrent,
     preparedNodeStartCFI: preparedNodeStartCFI,
+    issueMatchedPassageSeekGrant: issueMatchedPassageSeekGrant,
     /** A touch or click on the reader began (before WebKit acts on it). */
     touchBegan: function () {
       interruptCommandResult()
