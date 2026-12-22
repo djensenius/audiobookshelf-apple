@@ -52,6 +52,55 @@ struct AudioSnapshotCapture: Sendable {
         item: LocalLibraryItemDTO, key: MediaKey, namespace: AudioSnapshotNamespace,
         directory: AudioSnapshotNamespace.Directory, capacity: Int64
     ) throws -> Self {
+        let frozen = try freeze(item: item, key: key, namespace: namespace, capacity: capacity)
+        defer { withExtendedLifetime(frozen) {} }
+        let tracks = frozen.tracks
+        let files = frozen.files
+        let descriptors = frozen.descriptors
+        let lengths = frozen.lengths
+        try namespace.verifyDestination(directory)
+        var entries: [AudioSnapshotEntry] = []
+        var capturedFiles: [CapturedFileIdentity] = []
+        for index in tracks.indices {
+            try Task.checkCancellation()
+            let name = String(index)
+            try namespace.hooks.beforeClone(index)
+            try namespace.verifyDestination(directory)
+            guard fclonefileat(descriptors[index], directory.fd, name, 0) == 0 else {
+                throw AudioSnapshotError.system("fclonefileat", errno)
+            }
+            // Identity is the very first operation after clone creation. If stat/record fails,
+            // cleanup preserves the unknown name and its bounded slot instead of guessing.
+            var created = stat()
+            guard fstatat(directory.fd, name, &created, AT_SYMLINK_NOFOLLOW) == 0 else {
+                throw AudioSnapshotError.system("stat created clone", errno)
+            }
+            let identity = CapturedFileIdentity(name: name, info: created)
+            try namespace.recordClone(identity, in: directory)
+            let clone = openat(directory.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard clone >= 0 else { throw AudioSnapshotError.system("open clone", errno) }
+            defer { close(clone) }
+            let info = try AudioSnapshotNamespace.checkFile(clone)
+            let original = try AudioSnapshotNamespace.checkFile(descriptors[index])
+            guard identity.matches(info), info.st_dev == namespace.device, info.st_size == lengths[index],
+                info.st_ino != original.st_ino, info.st_mode == original.st_mode
+            else { throw AudioSnapshotError.unsafeSource }
+            try namespace.hooks.verifyClone(index)
+            capturedFiles.append(identity)
+            entries.append(
+                AudioSnapshotEntry(
+                    sourceIndex: index, track: tracks[index], file: files[index],
+                    url: directory.url.appending(path: name), byteLength: lengths[index]))
+        }
+        try namespace.commitCapture(directory, files: capturedFiles)
+        try Task.checkCancellation()
+        return Self(item: item, entries: entries, logicalBytes: frozen.logicalBytes)
+    }
+
+    /// One short shared-store turn opens every immutable published source before leaving.
+    static func freeze(
+        item: LocalLibraryItemDTO, key: MediaKey, namespace: AudioSnapshotNamespace, capacity: Int64
+    ) throws -> FrozenAudioSnapshotSources {
         let audio = item.files.filter { $0.kind == .audio && exact($0.episodeId, key.episodeId) }
         let tracks: [LocalMediaSnapshot.AudioTrack]
         let chapters: [LocalMediaSnapshot.Chapter]
@@ -104,11 +153,13 @@ struct AudioSnapshotCapture: Sendable {
             files.append(file)
         }
         var descriptors: [Int32] = []
-        defer { for fd in descriptors { close(fd) } }
+        var transferred = false
+        defer { if !transferred { for fd in descriptors { close(fd) } } }
+        var sourceIdentities: [CapturedFileIdentity] = []
         var identities: Set<String> = []
         var lengths: [Int64] = []
         var total: Int64 = 0
-        // Open ALL sources before cloning ANY. Every FD remains owned through the final clone.
+        // Open ALL sources before creating ANY payload. The returned owner closes them together.
         for file in files {
             try Task.checkCancellation()
             let fd = try namespace.openSource(file.relativePath)
@@ -123,48 +174,60 @@ struct AudioSnapshotCapture: Sendable {
             }
             total = sum
             lengths.append(info.st_size)
+            sourceIdentities.append(CapturedFileIdentity(name: file.relativePath, info: info))
         }
         guard capacity >= total + DownloadManager.storageHeadroom else { throw AudioSnapshotError.capacityUnavailable }
-        try namespace.verifyDestination(directory)
-        var entries: [AudioSnapshotEntry] = []
-        var capturedFiles: [CapturedFileIdentity] = []
-        for index in tracks.indices {
-            try Task.checkCancellation()
-            let name = String(index)
-            try namespace.hooks.beforeClone(index)
-            try namespace.verifyDestination(directory)
-            guard fclonefileat(descriptors[index], directory.fd, name, 0) == 0 else {
-                throw AudioSnapshotError.system("fclonefileat", errno)
-            }
-            // Identity is the very first operation after clone creation. If stat/record fails,
-            // cleanup preserves the unknown name and its bounded slot instead of guessing.
-            var created = stat()
-            guard fstatat(directory.fd, name, &created, AT_SYMLINK_NOFOLLOW) == 0 else {
-                throw AudioSnapshotError.system("stat created clone", errno)
-            }
-            let identity = CapturedFileIdentity(name: name, info: created)
-            try namespace.recordClone(identity, in: directory)
-            let clone = openat(directory.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard clone >= 0 else { throw AudioSnapshotError.system("open clone", errno) }
-            defer { close(clone) }
-            let info = try AudioSnapshotNamespace.checkFile(clone)
-            let original = try AudioSnapshotNamespace.checkFile(descriptors[index])
-            guard identity.matches(info), info.st_dev == namespace.device, info.st_size == lengths[index],
-                info.st_ino != original.st_ino, info.st_mode == original.st_mode
-            else { throw AudioSnapshotError.unsafeSource }
-            try namespace.hooks.verifyClone(index)
-            capturedFiles.append(identity)
-            entries.append(
-                AudioSnapshotEntry(
-                    sourceIndex: index, track: tracks[index], file: files[index],
-                    url: directory.url.appending(path: name), byteLength: lengths[index]))
-        }
-        try namespace.commitCapture(directory, files: capturedFiles)
-        try Task.checkCancellation()
-        return Self(item: item, entries: entries, logicalBytes: total)
+        transferred = true
+        return FrozenAudioSnapshotSources(
+            item: item, tracks: tracks, files: files, descriptors: descriptors,
+            identities: sourceIdentities, lengths: lengths, logicalBytes: total)
     }
 
     private static func exact(_ lhs: String?, _ rhs: String?) -> Bool {
         lhs.map { Data($0.utf8) } == rhs.map { Data($0.utf8) }
+    }
+}
+
+/// Immutable descriptor ownership, never descriptor authority supplied by an app caller.
+/// Only this owner closes the FDs; copy uses pread and final verification never changes offsets.
+final class FrozenAudioSnapshotSources: @unchecked Sendable {
+    let item: LocalLibraryItemDTO
+    let tracks: [LocalMediaSnapshot.AudioTrack]
+    let files: [LocalFileDTO]
+    let descriptors: [Int32]
+    let identities: [CapturedFileIdentity]
+    let lengths: [Int64]
+    let logicalBytes: Int64
+
+    fileprivate init(
+        item: LocalLibraryItemDTO, tracks: [LocalMediaSnapshot.AudioTrack], files: [LocalFileDTO],
+        descriptors: [Int32], identities: [CapturedFileIdentity], lengths: [Int64], logicalBytes: Int64
+    ) {
+        self.item = item
+        self.tracks = tracks
+        self.files = files
+        self.descriptors = descriptors
+        self.identities = identities
+        self.lengths = lengths
+        self.logicalBytes = logicalBytes
+    }
+
+    deinit { for fd in descriptors { close(fd) } }
+
+    /// Old open inodes can survive rename; only the ORIGINAL names/inodes/lengths may commit.
+    /// Reopening is verification, never replacement adoption. Called only in the final store turn.
+    func verifyFinal(item current: LocalLibraryItemDTO, namespace: AudioSnapshotNamespace) throws {
+        guard current == item,
+            current.relativeDirectory.utf8.elementsEqual(item.relativeDirectory.utf8),
+            zip(current.files, item.files).allSatisfy({ $0.relativePath.utf8.elementsEqual($1.relativePath.utf8) })
+        else { throw AudioSnapshotError.invalidMetadata }
+        for index in files.indices {
+            try Task.checkCancellation()
+            let named = try namespace.openSource(files[index].relativePath)
+            defer { close(named) }
+            guard identities[index].matches(try AudioSnapshotNamespace.checkFile(named)),
+                identities[index].matches(try AudioSnapshotNamespace.checkFile(descriptors[index]))
+            else { throw AudioSnapshotError.unsafeSource }
+        }
     }
 }

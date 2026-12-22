@@ -23,7 +23,13 @@ struct CapturedFileIdentity: Sendable, Equatable {
     }
 
     func matches(_ info: stat) -> Bool {
+        matchesOwnedInode(info) && size == info.st_size
+    }
+
+    /// Only an unsealed leaf owned by the creating writer (or its failed-write cleanup).
+    /// Published/sealed facts must always use the size-sensitive matcher above.
+    func matchesOwnedInode(_ info: stat) -> Bool {
         device == info.st_dev && inode == info.st_ino && mode == info.st_mode
-            && owner == info.st_uid && links == info.st_nlink && size == info.st_size
+            && owner == info.st_uid && links == info.st_nlink
     }
 }
