@@ -82,6 +82,45 @@ private final class TranscriptOwnedAttempt: Sendable {
     }
 }
 
+/// Owns locale installation off-main. Cancellation is delivered by a detached listener so an
+/// Apple Progress cancellation handler can never block the UI actor.
+private final class SpeechAssetInstallAttempt: Sendable {
+    typealias Outcome = Result<SpeechAssetStatus, any Error>
+
+    private let mailbox = TranscriptCancellationMailbox()
+    private let worker: Task<Outcome, Never>
+    private let listener: Task<Void, Never>
+    private let drain: Task<Outcome, Never>
+
+    init(operation: @escaping @Sendable () async throws -> SpeechAssetStatus) {
+        let worker = Task.detached { () -> Outcome in
+            do {
+                return .success(try await operation())
+            } catch {
+                return .failure(error)
+            }
+        }
+        self.worker = worker
+        let mailbox = self.mailbox
+        let listener = Task.detached {
+            for await request in mailbox.events.stream {
+                if case .cancel = request { worker.cancel() }
+            }
+        }
+        self.listener = listener
+        drain = Task.detached {
+            let outcome = await worker.value
+            mailbox.request(.finish)
+            await listener.value
+            return outcome
+        }
+    }
+
+    func cancel() { mailbox.request(.cancel) }
+
+    func outcome() async -> Outcome { await drain.value }
+}
+
 /// One joined foreground attempt and one account- and source-fenced session-memory slot.
 @MainActor @Observable
 public final class SessionTranscriptModel: SessionParticipant {
@@ -119,8 +158,20 @@ public final class SessionTranscriptModel: SessionParticipant {
     public private(set) var isBusy = false
     public private(set) var failed = false
     public private(set) var limitationReached = false
-    public private(set) var unavailable: SpeechAssetStatus?
+    private(set) var unavailable: SpeechAssetStatus?
+    private var unavailableLocaleIdentifier: String?
+    public private(set) var supportedSpeechLocales: [Locale] = []
+    public private(set) var didLoadSupportedSpeechLocales = false
+    private var speechAssetStatuses: [String: SpeechAssetStatus] = [:]
+    private(set) var speechAssetStatus: SpeechAssetStatus?
+    public private(set) var isInstallingSpeechAssets = false
+    private(set) var speechAssetInstallFailed = false
+    public private(set) var installingSpeechLocale: Locale?
+    public private(set) var speechAssetInstallFailureLocales: Set<String> = []
     public var isAvailable: Bool { engine != nil || production?.isSupported == true }
+
+    @ObservationIgnored private var speechAssetStatusRequestIDs: [String: UUID] = [:]
+    @ObservationIgnored private var speechAssetInstallAttempt: SpeechAssetInstallAttempt?
 
     typealias Engine = @Sendable (PlaybackTimeline) async throws -> SessionTranscriptBuffer
 
@@ -232,18 +283,19 @@ public final class SessionTranscriptModel: SessionParticipant {
         lastSought = nil
         failed = false
         unavailable = nil
+        unavailableLocaleIdentifier = nil
         limitationReached = false
         // Never touch engine Task status locks on MainActor, including via await registration.
         attempt?.mailbox.request(.cancel)
     }
 
-    @discardableResult public func generate(for key: MediaKey) -> Bool {
-        guard isAvailable, !isBusy, let session,
+    @discardableResult public func generate(for key: MediaKey, locale: Locale = .current) -> Bool {
+        guard isAvailable, !isBusy, !isInstallingSpeechAssets(for: locale), let session,
             session.identity.connectionID == key.serverConnectionID,
             let binding = capture(key: key)
         else { return false }
         // Capture the ORIGINAL proof synchronously, before reserving or suspending.
-        let admission = production?.capture(identity: session.identity, sessionID: session.id)
+        let admission = production?.capture(identity: session.identity, sessionID: session.id, locale: locale)
         guard production == nil || admission != nil else { return false }
         cancel()
         let token = generation
@@ -297,6 +349,12 @@ public final class SessionTranscriptModel: SessionParticipant {
                 case .failure(let error):
                     if let error = error as? SpeechFileError, case .unavailable(let status) = error {
                         self.unavailable = status
+                        self.unavailableLocaleIdentifier = admission.map { Self.localeKey($0.locale) }
+                        if let admission {
+                            let localeIdentifier = Self.localeKey(admission.locale)
+                            self.speechAssetStatuses[localeIdentifier] = status
+                            self.speechAssetStatus = status
+                        }
                     } else if (error as? SpeechFileError) == .inputLimitExceeded
                         || (error as? AudioSnapshotError) == .limitExceeded
                         || (error as? TranscriptValidationError) == .limitExceeded
@@ -313,6 +371,104 @@ public final class SessionTranscriptModel: SessionParticipant {
             self.attemptKey = nil
         }
         return true
+    }
+
+    public func loadSupportedSpeechLocales() async {
+        guard !didLoadSupportedSpeechLocales || supportedSpeechLocales.isEmpty else { return }
+        guard let production, production.isSupported else {
+            didLoadSupportedSpeechLocales = true
+            return
+        }
+        supportedSpeechLocales = await production.supportedLocales
+        didLoadSupportedSpeechLocales = true
+    }
+
+    public func assetStatus(for locale: Locale) -> SpeechAssetStatus? {
+        let identifier = Self.localeKey(locale)
+        if unavailableLocaleIdentifier == identifier, let unavailable { return unavailable }
+        return speechAssetStatuses[identifier]
+    }
+
+    public func assetInstallFailed(for locale: Locale) -> Bool {
+        speechAssetInstallFailureLocales.contains(Self.localeKey(locale))
+    }
+
+    public func isInstallingSpeechAssets(for locale: Locale) -> Bool {
+        isInstallingSpeechAssets && installingSpeechLocale.map { Self.localeKey($0) == Self.localeKey(locale) } == true
+    }
+
+    public func refreshSpeechAssetStatus(for locale: Locale) async {
+        guard let production, production.isSupported, !isInstallingSpeechAssets(for: locale) else { return }
+        let localeIdentifier = Self.localeKey(locale)
+        let requestID = UUID()
+        speechAssetStatusRequestIDs[localeIdentifier] = requestID
+        speechAssetStatuses[localeIdentifier] = nil
+        speechAssetInstallFailureLocales.remove(localeIdentifier)
+        if unavailableLocaleIdentifier == localeIdentifier {
+            unavailable = nil
+            unavailableLocaleIdentifier = nil
+        }
+        let status = await production.assetStatus(for: locale)
+        guard speechAssetStatusRequestIDs[localeIdentifier] == requestID else { return }
+        recordAssetStatus(status, for: locale, failed: false)
+    }
+
+    /// An explicit user action is required before Apple-managed locale assets are downloaded.
+    public func installSpeechAssets(for locale: Locale) async {
+        guard let production, production.isSupported, !isBusy, !isInstallingSpeechAssets else { return }
+        let localeIdentifier = Self.localeKey(locale)
+        isInstallingSpeechAssets = true
+        installingSpeechLocale = locale
+        speechAssetStatusRequestIDs[localeIdentifier] = nil
+        speechAssetStatuses[localeIdentifier] = .downloading
+        speechAssetInstallFailureLocales.remove(localeIdentifier)
+        if unavailableLocaleIdentifier == localeIdentifier {
+            unavailable = nil
+            unavailableLocaleIdentifier = nil
+        }
+        speechAssetInstallFailed = false
+        speechAssetStatus = .downloading
+        let attempt = SpeechAssetInstallAttempt { try await production.installAssets(for: locale) }
+        speechAssetInstallAttempt = attempt
+        defer {
+            speechAssetInstallAttempt = nil
+            isInstallingSpeechAssets = false
+            installingSpeechLocale = nil
+        }
+        switch await attempt.outcome() {
+        case .success(let status):
+            recordAssetStatus(status, for: locale, failed: status != .installed && status != .downloading)
+        case .failure(let error):
+            if let error = error as? SpeechFileError, case .unavailable(let status) = error {
+                recordAssetStatus(status, for: locale, failed: status != .downloading)
+            } else if error is CancellationError {
+                let status = await production.assetStatus(for: locale)
+                recordAssetStatus(status, for: locale, failed: false)
+            } else {
+                let status = await production.assetStatus(for: locale)
+                recordAssetStatus(status, for: locale, failed: status != .installed && status != .downloading)
+            }
+        }
+    }
+
+    private func recordAssetStatus(_ status: SpeechAssetStatus, for locale: Locale, failed: Bool) {
+        let localeIdentifier = Self.localeKey(locale)
+        speechAssetStatuses[localeIdentifier] = status
+        speechAssetInstallFailed = failed
+        if failed {
+            speechAssetInstallFailureLocales.insert(localeIdentifier)
+        } else {
+            speechAssetInstallFailureLocales.remove(localeIdentifier)
+        }
+        speechAssetStatus = status
+    }
+
+    private static func localeKey(_ locale: Locale) -> String {
+        locale.identifier.replacingOccurrences(of: "_", with: "-").lowercased()
+    }
+
+    public func cancelSpeechAssetInstall() {
+        speechAssetInstallAttempt?.cancel()
     }
 
     public func dismiss(for key: MediaKey) {

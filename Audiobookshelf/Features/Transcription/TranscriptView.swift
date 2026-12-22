@@ -13,6 +13,7 @@ struct TranscriptView: View {
     @State private var followsAudio = true
     @State private var gestureActive = false
     @State private var top: SessionTranscriptModel.ParagraphID?
+    @State private var selectedLocaleIdentifier = ""
 
     var body: some View {
         let currentParagraph = model.currentParagraph(for: key)
@@ -110,6 +111,30 @@ struct TranscriptView: View {
             }
             .absBackground()
         }
+        .task {
+            await model.loadSupportedSpeechLocales()
+            let needsDefaultSelection = selectedLocaleIdentifier.isEmpty
+            if needsDefaultSelection,
+                let current = model.supportedSpeechLocales.first(where: {
+                    Self.normalizedLocaleID($0.identifier) == Self.normalizedLocaleID(Locale.current.identifier)
+                })
+            {
+                selectedLocaleIdentifier = current.identifier
+            }
+            if !needsDefaultSelection, let selectedLocale {
+                await model.refreshSpeechAssetStatus(for: selectedLocale)
+            }
+        }
+        .onChange(of: selectedLocaleIdentifier) { _, _ in
+            guard let selectedLocale else { return }
+            Task { await model.refreshSpeechAssetStatus(for: selectedLocale) }
+        }
+        .onChange(of: model.isInstallingSpeechAssets) { wasInstalling, isInstalling in
+            guard wasInstalling, !isInstalling, let selectedLocale,
+                model.assetStatus(for: selectedLocale) == nil
+            else { return }
+            Task { await model.refreshSpeechAssetStatus(for: selectedLocale) }
+        }
         .onDisappear { model.dismiss(for: key) }
         .frame(minWidth: 300, minHeight: 400)
     }
@@ -121,14 +146,42 @@ struct TranscriptView: View {
             Text(verbatim: L10n.string("MessageTranscriptSessionOnly"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            speechAssetInstallProgress
             if model.transcript(for: key) == nil {
+                if model.isAvailable {
+                    if model.didLoadSupportedSpeechLocales && model.supportedSpeechLocales.isEmpty {
+                        Text(verbatim: L10n.string("MessageTranscriptSpeechUnsupported"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Button(L10n.string("ButtonRetry")) {
+                            Task { await model.loadSupportedSpeechLocales() }
+                        }
+                    } else if !model.didLoadSupportedSpeechLocales {
+                        ProgressView()
+                    } else {
+                        Picker(selection: $selectedLocaleIdentifier) {
+                            Text(verbatim: L10n.string("LabelTranscriptChooseLanguage")).tag("")
+                            ForEach(model.supportedSpeechLocales, id: \.identifier) { locale in
+                                Text(verbatim: Self.localeName(locale)).tag(locale.identifier)
+                            }
+                        } label: {
+                            Text(verbatim: L10n.string("LabelTranscriptLanguage"))
+                        }
+                        .disabled(model.isBusy)
+                        Text(verbatim: L10n.string("MessageTranscriptSpeechAssetsDownloadDisclosure"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Button {
-                    model.generate(for: key)
+                    guard let selectedLocale else { return }
+                    model.generate(for: key, locale: selectedLocale)
                 } label: {
                     Text(verbatim: L10n.string("ButtonTranscriptGenerate"))
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!model.isAvailable || model.isBusy)
+                .disabled(!canGenerate)
+                speechAssetActions
             }
             if !model.isAvailable {
                 Text(verbatim: L10n.string("MessageTranscriptUnavailable"))
@@ -143,11 +196,6 @@ struct TranscriptView: View {
                     Text(verbatim: L10n.string("ButtonCancel"))
                 }
             }
-            if let status = model.unavailable {
-                Text(verbatim: L10n.string(Self.unavailableKey(status)))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
             if model.limitationReached {
                 Text(verbatim: L10n.string("MessageTranscriptLimitsReached"))
                     .foregroundStyle(.secondary)
@@ -159,13 +207,81 @@ struct TranscriptView: View {
         }
     }
 
-    private static func unavailableKey(_ status: SpeechAssetStatus) -> String {
-        switch status {
-        case .unsupported: "MessageTranscriptSpeechUnsupported"
-        case .supported: "MessageTranscriptSpeechNotInstalled"
-        case .downloading: "MessageTranscriptSpeechDownloading"
-        case .unknown: "MessageTranscriptSpeechUnknown"
+    private var selectedLocale: Locale? {
+        model.supportedSpeechLocales.first { $0.identifier == selectedLocaleIdentifier }
+    }
+
+    private var effectiveAssetStatus: SpeechAssetStatus? {
+        guard let selectedLocale else { return nil }
+        return model.assetStatus(for: selectedLocale)
+    }
+
+    private var canGenerate: Bool {
+        model.isAvailable && !model.isBusy && selectedLocale != nil && effectiveAssetStatus == .installed
+    }
+
+    @ViewBuilder private var speechAssetInstallProgress: some View {
+        if model.isInstallingSpeechAssets, let locale = model.installingSpeechLocale {
+            HStack {
+                ProgressView()
+                Text(verbatim: L10n.string("MessageTranscriptSpeechAssetsInstalling", Self.localeName(locale)))
+                Button(L10n.string("ButtonCancel")) { model.cancelSpeechAssetInstall() }
+            }
         }
+    }
+
+    @ViewBuilder private var speechAssetActions: some View {
+        VStack(alignment: .leading, spacing: ABSSpacing.small) {
+            if let locale = selectedLocale {
+                switch effectiveAssetStatus {
+                case .supported:
+                    Text(verbatim: L10n.string("MessageTranscriptSpeechNotInstalled"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        Task { await model.installSpeechAssets(for: locale) }
+                    } label: {
+                        Text(verbatim: L10n.string("ButtonTranscriptDownloadSpeechAssets", Self.localeName(locale)))
+                    }
+                    .disabled(model.isBusy || model.isInstallingSpeechAssets)
+                case .downloading where !model.isInstallingSpeechAssets(for: locale):
+                    Text(verbatim: L10n.string("MessageTranscriptSpeechDownloading"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button(L10n.string("ButtonRetry")) {
+                        Task { await model.refreshSpeechAssetStatus(for: locale) }
+                    }
+                    .disabled(model.isBusy)
+                case .unknown:
+                    Text(verbatim: L10n.string("MessageTranscriptSpeechUnknown"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button(L10n.string("ButtonRetry")) {
+                        Task { await model.refreshSpeechAssetStatus(for: locale) }
+                    }
+                    .disabled(model.isBusy)
+                case .unsupported:
+                    Text(verbatim: L10n.string("MessageTranscriptSpeechUnsupported"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                case .downloading, .installed, .none:
+                    EmptyView()
+                }
+                if model.assetInstallFailed(for: locale) {
+                    Text(verbatim: L10n.string("MessageTranscriptSpeechAssetsInstallFailed"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private static func localeName(_ locale: Locale) -> String {
+        Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
+    }
+
+    private static func normalizedLocaleID(_ identifier: String) -> String {
+        identifier.replacingOccurrences(of: "_", with: "-").lowercased()
     }
 
     private func follow(_ id: SessionTranscriptModel.ParagraphID?) {

@@ -51,6 +51,7 @@ public enum SpeechAssetStatus: Sendable, Equatable {
     case unsupported
     case supported
     case downloading
+    case installed
     case unknown
 }
 
@@ -64,10 +65,9 @@ public enum SpeechAssetStatus: Sendable, Equatable {
 /// is validated.
 ///
 /// File size and decoded duration/frame count are preflight metadata bounds, not a guarantee
-/// about malformed files or Speech's internal allocation, buffering, or runtime. The adapter
-/// makes no explicit download, install, reserve, or release calls; unavailable states are
-/// returned explicitly. Apple may automatically reserve locales and retain or update shared
-/// assets. Future user-initiated UI must disclose this asset management.
+/// about malformed files or Speech's internal allocation, buffering, or runtime. Transcription
+/// itself never installs assets. The separate install operation below is only called from the
+/// explicit user action; Apple manages any installed assets and may retain or update them.
 public enum SpeechFileTranscriber {
     public static func transcribe(
         localFile: URL, locale: Locale, limits: SpeechFileLimits
@@ -106,6 +106,86 @@ public enum SpeechFileTranscriber {
             session, limits: validation, maxGroupBytes: maxGroupBytes, sink: sink)
     }
 
+    static var supportedLocales: [Locale] { get async { await SpeechTranscriber.supportedLocales } }
+
+    static func assetStatus(for locale: Locale) async -> SpeechAssetStatus {
+        guard SpeechTranscriber.isAvailable,
+            let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+        else { return .unsupported }
+        let module = makeModule(locale: supported)
+        return status(await AssetInventory.status(forModules: [module]))
+    }
+
+    /// Starts an Apple-managed locale-asset download only when explicitly called by the UI.
+    static func installAssets(for locale: Locale) async throws -> SpeechAssetStatus {
+        try Task.checkCancellation()
+        guard SpeechTranscriber.isAvailable else { throw SpeechFileError.unavailable(.unsupported) }
+        let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+        try Task.checkCancellation()
+        guard let supported else { throw SpeechFileError.unavailable(.unsupported) }
+        let module = makeModule(locale: supported)
+        let before = await AssetInventory.status(forModules: [module])
+        try Task.checkCancellation()
+        switch before {
+        case .installed:
+            return .installed
+        case .unsupported:
+            throw SpeechFileError.unavailable(.unsupported)
+        case .downloading:
+            throw SpeechFileError.unavailable(.downloading)
+        case .supported:
+            break
+        @unknown default:
+            throw SpeechFileError.unavailable(.unknown)
+        }
+        try Task.checkCancellation()
+        let request: AssetInstallationRequest?
+        do {
+            request = try await AssetInventory.assetInstallationRequest(supporting: [module])
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard let request else {
+            let after = await AssetInventory.status(forModules: [module])
+            try Task.checkCancellation()
+            guard after == .installed else { throw SpeechFileError.unavailable(status(after)) }
+            return .installed
+        }
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler {
+            do {
+                try Task.checkCancellation()
+                try await request.downloadAndInstall()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                throw error
+            }
+        } onCancel: {
+            request.progress.cancel()
+        }
+        try Task.checkCancellation()
+        let after = await AssetInventory.status(forModules: [module])
+        guard after == .installed else { throw SpeechFileError.unavailable(status(after)) }
+        return .installed
+    }
+
+    private static func makeModule(locale: Locale) -> SpeechTranscriber {
+        SpeechTranscriber(
+            locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
+    }
+
+    private static func status(_ status: AssetInventory.Status) -> SpeechAssetStatus {
+        switch status {
+        case .unsupported: .unsupported
+        case .supported: .supported
+        case .downloading: .downloading
+        case .installed: .installed
+        @unknown default: .unknown
+        }
+    }
+
     private static func prepare(
         localFile: URL, locale: Locale, limits: SpeechFileLimits
     ) async throws -> (AppleSpeechFileSession, TranscriptValidationLimits) {
@@ -131,8 +211,7 @@ public enum SpeechFileTranscriber {
         let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
         try Task.checkCancellation()
         guard let supported else { throw SpeechFileError.unavailable(.unsupported) }
-        let module = SpeechTranscriber(
-            locale: supported, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
+        let module = makeModule(locale: supported)
         let status = await AssetInventory.status(forModules: [module])
         try Task.checkCancellation()
         try checkAssetStatus(status)
