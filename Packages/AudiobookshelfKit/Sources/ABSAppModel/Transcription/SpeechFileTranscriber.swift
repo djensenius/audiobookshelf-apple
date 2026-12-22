@@ -119,11 +119,13 @@ public enum SpeechFileTranscriber {
     /// Starts an Apple-managed locale-asset download only when explicitly called by the UI.
     static func installAssets(for locale: Locale) async throws -> SpeechAssetStatus {
         try Task.checkCancellation()
-        guard SpeechTranscriber.isAvailable,
-            let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
-        else { throw SpeechFileError.unavailable(.unsupported) }
+        guard SpeechTranscriber.isAvailable else { throw SpeechFileError.unavailable(.unsupported) }
+        let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+        try Task.checkCancellation()
+        guard let supported else { throw SpeechFileError.unavailable(.unsupported) }
         let module = makeModule(locale: supported)
         let before = await AssetInventory.status(forModules: [module])
+        try Task.checkCancellation()
         switch before {
         case .installed:
             return .installed
@@ -136,13 +138,25 @@ public enum SpeechFileTranscriber {
         @unknown default:
             throw SpeechFileError.unavailable(.unknown)
         }
-        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) else {
+        try Task.checkCancellation()
+        let request: AssetInstallationRequest?
+        do {
+            request = try await AssetInventory.assetInstallationRequest(supporting: [module])
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard let request else {
             let after = await AssetInventory.status(forModules: [module])
+            try Task.checkCancellation()
             guard after == .installed else { throw SpeechFileError.unavailable(status(after)) }
             return .installed
         }
+        try Task.checkCancellation()
         try await withTaskCancellationHandler {
             do {
+                try Task.checkCancellation()
                 try await request.downloadAndInstall()
             } catch {
                 if Task.isCancelled { throw CancellationError() }

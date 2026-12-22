@@ -573,33 +573,37 @@
             #expect(checkedLocales.withLock { $0 } == [locale.identifier, locale.identifier])
         }
 
-        @Test func speechAssetInstallCanBeCancelledAndBlocksGenerationWhileActive() async throws {
-            let started = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        @Test func speechAssetInstallCanBeCancelledOffMainAndBlocksSameLocaleGeneration() async throws {
+            let cancellation = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let installs = Mutex(0)
-            let cancellationObserved = Mutex(false)
             let locale = Locale(identifier: "en-US")
+            let cancellationGate = GenerateGate()
             let harness = try await setup(installAssets: { _ in
                 installs.withLock { $0 += 1 }
-                started.continuation.yield(())
-                do {
-                    try await Task.sleep(for: .seconds(10))
-                } catch is CancellationError {
-                    cancellationObserved.withLock { $0 = true }
-                    throw CancellationError()
+                return try await withTaskCancellationHandler {
+                    await cancellationGate.wait()
+                    try Task.checkCancellation()
+                    return .installed
+                } onCancel: {
+                    cancellation.continuation.yield(Thread.isMainThread)
+                    cancellation.continuation.finish()
                 }
-                throw URLError(.cannotConnectToHost)
             })
             let install = Task { await harness.model.installSpeechAssets(for: locale) }
-            var events = started.stream.makeAsyncIterator()
+            var events = cancellationGate.entered.stream.makeAsyncIterator()
             _ = await events.next()
-            #expect(harness.model.isInstallingSpeechAssets)
+            #expect(harness.model.isInstallingSpeechAssets(for: locale))
             #expect(!harness.model.generate(for: harness.input.key, locale: locale))
             await harness.model.installSpeechAssets(for: locale)
             #expect(installs.withLock { $0 } == 1)
             harness.model.cancelSpeechAssetInstall()
+            var cancellationEvents = cancellation.stream.makeAsyncIterator()
+            let cancellationWasMain = await cancellationEvents.next()
+            #expect(cancellationWasMain == false)
+            #expect(harness.model.isInstallingSpeechAssets(for: locale))
+            await cancellationGate.open()
             await install.value
             #expect(!harness.model.isInstallingSpeechAssets && !harness.model.speechAssetInstallFailed)
-            #expect(cancellationObserved.withLock { $0 })
             #expect(harness.control.linkCount == 0 && harness.control.calls.isEmpty)
         }
 
@@ -633,7 +637,7 @@
             #expect(harness.model.speechAssetStatus == .unknown && harness.model.speechAssetInstallFailed)
         }
 
-        @Test func staleLocaleStatusCannotOverwriteNewSelection() async throws {
+        @Test func localeAssetStatusStaysScopedAcrossConcurrentSelectionsAndInstall() async throws {
             let oldGate = GenerateGate()
             let newGate = GenerateGate()
             let installRaceGate = GenerateGate()
@@ -662,8 +666,8 @@
             await newRefresh.value
             await oldGate.open()
             await oldRefresh.value
-            #expect(harness.model.speechAssetStatusLocaleIdentifier == newLocale.identifier)
-            #expect(harness.model.speechAssetStatus == .installed)
+            #expect(harness.model.assetStatus(for: newLocale) == .installed)
+            #expect(harness.model.assetStatus(for: oldLocale) == .supported)
 
             let staleRefresh = Task { await harness.model.refreshSpeechAssetStatus(for: staleLocale) }
             var staleEntered = installRaceGate.entered.stream.makeAsyncIterator()
@@ -671,8 +675,86 @@
             await harness.model.installSpeechAssets(for: newLocale)
             await installRaceGate.open()
             await staleRefresh.value
-            #expect(harness.model.speechAssetStatusLocaleIdentifier == newLocale.identifier)
-            #expect(harness.model.speechAssetStatus == .installed)
+            #expect(harness.model.assetStatus(for: newLocale) == .installed)
+            #expect(harness.model.assetStatus(for: staleLocale) == .supported)
+        }
+
+        @Test func installingOneLocaleDoesNotBlockAnotherInstalledLocale() async throws {
+            let installGate = GenerateGate()
+            let english = Locale(identifier: "en-US")
+            let japanese = Locale(identifier: "ja-JP")
+            let harness = try await setup(
+                speechLocales: { [english, japanese] },
+                assetStatus: { $0.identifier == english.identifier ? .supported : .installed },
+                installAssets: { _ in
+                    await installGate.wait()
+                    return .installed
+                })
+            await harness.model.loadSupportedSpeechLocales()
+            await harness.model.refreshSpeechAssetStatus(for: english)
+            await harness.model.refreshSpeechAssetStatus(for: japanese)
+            let installing = Task { await harness.model.installSpeechAssets(for: english) }
+            var entered = installGate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            #expect(harness.model.isInstallingSpeechAssets(for: english))
+            #expect(!harness.model.isInstallingSpeechAssets(for: japanese))
+            #expect(harness.model.assetStatus(for: japanese) == .installed)
+            #expect(harness.model.generate(for: harness.input.key, locale: japanese))
+            await harness.model.waitForAttempt()
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Genuine captured audio"]
+            )
+            await installGate.open()
+            await installing.value
+            #expect(harness.model.assetStatus(for: english) == .installed)
+            #expect(harness.model.assetStatus(for: japanese) == .installed)
+        }
+
+        @Test func olderSameLocaleRefreshCannotOverwriteNewerAssetStatus() async throws {
+            let olderGate = GenerateGate()
+            let newerGate = GenerateGate()
+            let lookups = Mutex(0)
+            let locale = Locale(identifier: "en-US")
+            let harness = try await setup(assetStatus: { _ in
+                let lookup = lookups.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if lookup == 1 {
+                    await olderGate.wait()
+                    return .supported
+                }
+                await newerGate.wait()
+                return .installed
+            })
+            let older = Task { await harness.model.refreshSpeechAssetStatus(for: locale) }
+            var olderEntered = olderGate.entered.stream.makeAsyncIterator()
+            _ = await olderEntered.next()
+            let newer = Task { await harness.model.refreshSpeechAssetStatus(for: locale) }
+            var newerEntered = newerGate.entered.stream.makeAsyncIterator()
+            _ = await newerEntered.next()
+            await newerGate.open()
+            await newer.value
+            await olderGate.open()
+            await older.value
+            #expect(harness.model.assetStatus(for: locale) == .installed)
+        }
+
+        @Test func installFailureForOneLocaleDoesNotAffectAnotherLocale() async throws {
+            let english = Locale(identifier: "en-US")
+            let japanese = Locale(identifier: "ja-JP")
+            let harness = try await setup(
+                assetStatus: { $0.identifier == english.identifier ? .supported : .installed },
+                installAssets: { _ in throw URLError(.cannotConnectToHost) })
+            await harness.model.refreshSpeechAssetStatus(for: japanese)
+            await harness.model.installSpeechAssets(for: english)
+            #expect(harness.model.assetStatus(for: english) == .supported)
+            #expect(harness.model.assetInstallFailed(for: english))
+            #expect(harness.model.assetStatus(for: japanese) == .installed)
+            #expect(!harness.model.assetInstallFailed(for: japanese))
+            await harness.model.refreshSpeechAssetStatus(for: japanese)
+            #expect(harness.model.assetInstallFailed(for: english))
+            #expect(!harness.model.assetInstallFailed(for: japanese))
         }
 
         @Test func installIsIgnoredWhileGenerationOwnsTheModel() async throws {
