@@ -14,7 +14,7 @@ public struct ReaderProvisionalText: Sendable {
 @MainActor
 public final class ReaderContentSource {
     public let request: EbookFileRequest
-    private let account: SessionIdentity
+    let account: SessionIdentity
     private let activation: ReaderAccountActivation
     private let sessionID: UInt64
     private let bookLifetime = UUID()

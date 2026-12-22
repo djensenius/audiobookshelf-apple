@@ -330,4 +330,86 @@ extension EPUBFollowAlongTests {
         #expect(style["color"] as? String == (control == "changed" ? "rgb(91, 70, 54)" : "rgb(0, 0, 0)"))
     }
 
+    @Test func liveNodeStartCFIResolutionDistinguishesExactAndContainingPageWithoutAutoNavigation() async throws {
+        let h = try await Harness()
+        defer { h.close() }
+        // Opening and preparation never auto-pair or auto-navigate.
+        #expect(h.session.pairCandidate == nil && h.session.currentMatchedCues.isEmpty)
+        #expect(!(await h.session.navigateToAlignedCue(0)))
+        var verified: [EPUBVerifiedCommandResult] = []
+        var ledger = EPUBCommandLedger()
+        let settings = try EPUBSettingsJSON(
+            encoding: ReaderSettingsPayload(
+                settings: ReaderSettings(margins: 10), resolvedAppearance: .light, layout: .single))
+        let openCommand = EPUBBridgeCommand.open(
+            url: URL(string: "absreader://book/test.epub")!, location: nil,
+            locations: #"["epubcfi(/6/2!/4/2/1:0)"]"#, settings: settings)
+        let original = h.session.controller.onEvent
+        h.session.controller.onEvent = { data in
+            original(data)
+            if case .commandLocationResult(let snapshot) = try? EPUBBridgeEvent.decode(data),
+                let result = ledger.verify(snapshot)
+            {
+                verified.append(result)
+            }
+        }
+        let beforeOpen = h.fixture.relocationCount
+        let openContext = ledger.record(openCommand, purpose: .open)
+        try await h.session.controller.send(openCommand.jsonData(context: openContext))
+        try await h.fixture.wait("correlated open result") {
+            verified.contains { $0.context.commandID == openContext.commandID }
+                && h.fixture.relocationCount > beforeOpen
+        }
+        _ = try await h.fixture.js(
+            "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return {}")
+        let reopenedCFI = try #require(h.fixture.currentCFI)
+        let prepared = try await h.session.controller.prepareSection(at: reopenedCFI)
+        let segments = try #require(prepared.segments)
+        #expect(segments.count >= 2)
+        let receipt = EPUBSectionAlignmentMap.PreparedReceipt(
+            requestID: try #require(prepared.requestID), rendererEpoch: try #require(prepared.rendererEpoch),
+            openGeneration: try #require(prepared.openGeneration), locationCFI: reopenedCFI)
+        guard
+            case .ok(let topStart) = try await h.session.controller.resolvePreparedNodeStartCFI(
+                receipt: receipt, segmentCFI: segments[0].cfi),
+            case .ok(let midStart) = try await h.session.controller.resolvePreparedNodeStartCFI(
+                receipt: receipt, segmentCFI: segments[1].cfi)
+        else { Issue.record("Expected live node-start CFI resolution"); return }
+        #expect(topStart != midStart && topStart.hasPrefix("epubcfi(") && midStart.hasPrefix("epubcfi("))
+        #expect(
+            try await h.session.controller.resolvePreparedNodeStartCFI(
+                receipt: receipt, segmentCFI: "epubcfi(/6/2!/4/999/1:0)") == .unavailable)
+        var resultsByTarget: [String: EPUBVerifiedCommandResult] = [:]
+        for target in [topStart, midStart] {
+            let command = EPUBBridgeCommand.display(target: target)
+            let context = ledger.record(
+                command, purpose: .userNavigation, userInitiated: true, targetOrigin: .nativeGenerated)
+            try await h.session.controller.send(command.jsonData(context: context))
+            try await h.fixture.wait("verified display for \(context.commandID)") {
+                verified.contains { $0.context.commandID == context.commandID }
+            }
+            resultsByTarget[target] = try #require(verified.first { $0.context.commandID == context.commandID })
+        }
+        let topResult = try #require(resultsByTarget[topStart])
+        let midResult = try #require(resultsByTarget[midStart])
+        #expect(topResult.explicitTargetCFI == topStart && topResult.containingPageTargetCFI == nil)
+        #expect(midResult.explicitTargetCFI == nil && midResult.containingPageTargetCFI == midStart)
+    }
+
+    @Test func liveDOMMutationInvalidatesPreparedNodeStartCFIAsStale() async throws {
+        let h = try await Harness()
+        defer { h.close() }
+        let cfi = try #require(h.fixture.currentCFI)
+        let prepared = try await h.session.controller.prepareSection(at: cfi)
+        let segment = try #require(prepared.segments?.first)
+        let receipt = EPUBSectionAlignmentMap.PreparedReceipt(
+            requestID: try #require(prepared.requestID), rendererEpoch: try #require(prepared.rendererEpoch),
+            openGeneration: try #require(prepared.openGeneration), locationCFI: cfi)
+        _ = try await h.fixture.js(
+            "document.querySelector('iframe').contentDocument.querySelector('p').append('x'); return {}")
+        #expect(
+            try await h.session.controller.resolvePreparedNodeStartCFI(
+                receipt: receipt, segmentCFI: segment.cfi) == .stale)
+    }
+
 }

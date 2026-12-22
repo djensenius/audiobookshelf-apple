@@ -1,3 +1,4 @@
+import ABSAppModel
 import Foundation
 import SwiftUI
 import WebKit
@@ -167,6 +168,33 @@ final class EPUBReaderController {
         }
         accepted = result.status == .prepared
         return result
+    }
+
+    enum NodeStartCFIResolution: Sendable, Equatable { case ok(String), stale, unavailable }
+    private struct NodeStartCFIPayload: Decodable { let status: String; let cfi: String? }
+
+    /// Resolves a native-owned segment CFI from an active prepared receipt to its collapsed node-start
+    /// point CFI on the live frame, revalidating `preparationCurrent` before and after in JS.
+    func resolvePreparedNodeStartCFI(
+        receipt: EPUBSectionAlignmentMap.PreparedReceipt, segmentCFI: String
+    ) async throws -> NodeStartCFIResolution {
+        guard !isClosed else { throw CommandError.closed }
+        guard completedPreparationID == receipt.requestID else { return .stale }
+        let raw = try await inspect(
+            "return JSON.stringify(window.absReader.preparedNodeStartCFI(requestID, epoch, openGeneration, segmentCFI))",
+            arguments: [
+                "requestID": receipt.requestID, "epoch": receipt.rendererEpoch,
+                "openGeneration": receipt.openGeneration, "segmentCFI": segmentCFI,
+            ])
+        try Task.checkCancellation()
+        guard !isClosed else { throw CommandError.closed }
+        guard completedPreparationID == receipt.requestID else { return .stale }
+        guard raw.utf8.count <= 4096 else { throw CommandError.invalidInspectionResult }
+        let payload = try JSONDecoder().decode(NodeStartCFIPayload.self, from: Data(raw.utf8))
+        if payload.status == "ok", let cfi = payload.cfi, cfi.hasPrefix("epubcfi("), cfi.utf16.count <= 2048 {
+            return .ok(cfi)
+        }
+        return payload.status == "stale" ? .stale : .unavailable
     }
 
     private func inspect(

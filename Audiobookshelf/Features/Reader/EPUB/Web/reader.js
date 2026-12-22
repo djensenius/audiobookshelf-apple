@@ -79,6 +79,9 @@
     return {
       pendingDisplays: 0,
       lastDisplay: Promise.resolve(),
+      commandRevision: 0,
+      viewEpoch: 0,
+      openContext: null,
       fontApplied: false,
       themeRulesKey: null,
       coarse: false,
@@ -92,9 +95,97 @@
     if (handler) handler.postMessage(event)
   }
 
-  function postError(phase, error) {
+  function postError(phase, error, context) {
     const message = (error && (error.message || String(error))) || 'Unknown error'
-    post({ type: 'error', message: message, phase: phase })
+    post({ type: 'error', message: message, phase: phase,
+      correlation: context && context.metadata ? {
+        context: context.metadata, openGeneration: context.metadata.openGeneration, cause: 'commandResult'
+      } : null })
+  }
+
+  // Operation identity is an immutable native echo, NEVER authority authored in the web page.
+  function commandMetadata(value) {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    if (!value || !uuid.test(value.commandID) || !uuid.test(value.openID) ||
+      !Number.isSafeInteger(value.openGeneration) || value.openGeneration < 1 ||
+      !['open', 'restore', 'follow', 'settings', 'userNavigation', 'bookNavigation'].includes(value.purpose)) return null
+    return Object.freeze({ commandID: value.commandID, openID: value.openID,
+      openGeneration: value.openGeneration, purpose: value.purpose })
+  }
+
+  function interruptCommandResult() {
+    if (session) session.viewEpoch++
+  }
+
+  // Bounded current-frame DOM-order and viewport containment check for a native-owned node-start
+  // target whose containing page begins at an earlier CFI. Never proves exact-CFI settlement.
+  function commandTargetContainedOnCurrentPage(view, location, target) {
+    try {
+      const doc = view.document, body = doc && doc.body, contents = view.contents
+      const viewer = document.getElementById('viewer')
+      if (!body || !contents || !viewer || typeof location.start.cfi !== 'string' ||
+        typeof location.end.cfi !== 'string' || target.length > 2048) return false
+      const startRange = contents.range(location.start.cfi), endRange = contents.range(location.end.cfi)
+      const targetRange = contents.range(target)
+      if (!startRange || !endRange || !targetRange || !targetRange.collapsed ||
+        targetRange.startContainer.nodeType !== Node.TEXT_NODE || targetRange.startOffset !== 0 ||
+        targetRange.startContainer.length === 0 || !body.contains(startRange.startContainer) ||
+        !body.contains(endRange.endContainer) || !body.contains(targetRange.startContainer) ||
+        startRange.compareBoundaryPoints(Range.START_TO_START, targetRange) > 0 ||
+        targetRange.compareBoundaryPoints(Range.END_TO_END, endRange) > 0) return false
+      const viewerRect = viewer.getBoundingClientRect(), frameRect = view.iframe.getBoundingClientRect()
+      if (!(viewerRect.width > 0 && viewerRect.height > 0 && frameRect.width > 0 && frameRect.height > 0)) return false
+      const probe = doc.createRange()
+      probe.setStart(targetRange.startContainer, 0); probe.setEnd(targetRange.startContainer, targetRange.startContainer.length)
+      const rects = probe.getClientRects()
+      if (!rects || rects.length === 0 || rects.length > 256) return false
+      for (const rect of rects) {
+        if (!(Number.isFinite(rect.left) && Number.isFinite(rect.top) && rect.width > 0 && rect.height > 0)) continue
+        const left = frameRect.left + rect.left, top = frameRect.top + rect.top
+        if (left + rect.width > viewerRect.left && left < viewerRect.right &&
+          top + rect.height > viewerRect.top && top < viewerRect.bottom) return true
+      }
+      return false
+    } catch (_) { return false }
+  }
+
+  // A direct explicit-target snapshot, NOT settled-scroll/reading proof. In particular epub.js's
+  // promises finish before reportLocation's rAF; we never label that later generic event as owned.
+  // next/prev, hrefs and gestures have no positive target evidence and remain unqualified.
+  function postCommandLocation(command, context) {
+    const state = context.state, metadata = context.metadata, shown = rendition
+    if (!state || state !== session || context.generation !== generation || !metadata ||
+      !state.openContext || state.openContext.openID !== metadata.openID ||
+      metadata.openGeneration !== state.openContext.openGeneration || context.revision !== state.commandRevision ||
+      !shown) return
+    const location = shown.currentLocation()
+    if (!location || !location.start || !location.end || typeof location.then === 'function') return
+    // Native open ordinal and renderer generation are independent (a rejected open need not render).
+    const correlation = { context: metadata, openGeneration: metadata.openGeneration, cause: 'commandResult' }
+    const selected = preparationView(shown), view = selected.view
+    if (context.viewEpoch === state.viewEpoch && !displaying && !state.pendingDisplays &&
+      metadata.purpose === 'userNavigation' && command.type === 'display' &&
+      typeof command.target === 'string' && command.target.startsWith('epubcfi(') &&
+      view && view.displayed && view.iframe && view.iframe.isConnected &&
+      view.document && view.iframe.contentDocument === view.document && view.contents &&
+      view.contents.document === view.document && book.spine.get(command.target) === view.section) {
+      if (location.start.cfi === command.target) {
+        correlation.cause = 'explicitTarget'
+        correlation.target = command.target
+      } else if (commandTargetContainedOnCurrentPage(view, location, command.target)) {
+        correlation.cause = 'containingPageTarget'
+        correlation.target = command.target
+      }
+    }
+    // currentLocation can itself update layout. Never promote interrupted evidence to target intent.
+    if (state !== session || context.generation !== generation || context.revision !== state.commandRevision) return
+    if (context.viewEpoch !== state.viewEpoch) { correlation.cause = 'commandResult'; delete correlation.target }
+    // No await between SAME actual frame/document/target checks and the emitted snapshot. A later
+    // map must independently revalidate its endpoints, frame and live source before any use.
+    const event = relocationEvent(location)
+    event.type = 'commandLocationResult'
+    event.correlation = correlation
+    post(event) // Separate channel: NEVER changes ordinary renderer dedup or saved reading place.
   }
 
   // A navigation document's links are relative to it, but epub.js's spine (and `relocated`'s href)
@@ -155,9 +246,8 @@
     })
   }
 
-  function postRelocated(location) {
-    if (!location || !location.start || !location.end) return
-    const event = {
+  function relocationEvent(location) {
+    return {
       type: 'relocated',
       startCfi: location.start.cfi,
       endCfi: location.end.cfi,
@@ -167,11 +257,17 @@
       atEnd: Boolean(location.atEnd),
       // The book's page-progression-direction, which epub.js lays the pages out by; the app turns
       // pages toward the matching edge.
-      rightToLeft: Boolean(rendition && rendition.settings && rendition.settings.direction === 'rtl')
+      rightToLeft: Boolean(rendition && rendition.settings && rendition.settings.direction === 'rtl'),
+      // Generic renderer/resize/font/reflow/scroll events NEVER borrow an active/latest command ID.
+      correlation: null,
+      rendererGeneration: generation
     }
-    const same = function (key) {
-      return lastRelocation[key] === event[key]
-    }
+  }
+
+  function postRelocated(location) {
+    if (!location || !location.start || !location.end) return
+    const event = relocationEvent(location)
+    const same = function (key) { return lastRelocation[key] === event[key] }
     if (lastRelocation && Object.keys(event).every(same)) return
     lastRelocation = event
     post(event)
@@ -346,6 +442,7 @@
   // A tap or click at a point in the reader, on a section or in the margins. One on a link or that
   // ends a selection is the book's, not a page turn or a toolbar toggle.
   function onTap(x, y) {
+    interruptCommandResult()
     cancelPreparation()
     const selected = selectedAtTouch || hasSelection()
     selectedAtTouch = false
@@ -369,6 +466,7 @@
   // elsewhere, the touches reach this page itself (`onMarginTouch`) or the snapper's scroller.
   let swiping = false
   function onSwipe(phase, x, y) {
+    interruptCommandResult()
     cancelPreparation()
     const snapper = rendition && rendition.manager && rendition.manager.snapper
     if (phase === 'start') {
@@ -389,6 +487,7 @@
   // twice. Only once the snapper listens itself (paginated, with touch), so the margins swipe
   // exactly when the page does.
   function onMarginTouch(event) {
+    interruptCommandResult()
     cancelPreparation()
     if (!rendition) return
     const target = event.target
@@ -792,6 +891,11 @@
     const state = session
     const current = ++generation
     context.generation = current
+    context.state = state
+    context.revision = ++state.commandRevision
+    context.viewEpoch = state.viewEpoch
+    state.openContext = context.metadata
+    Object.freeze(context)
     const isCurrent = function () {
       return current === generation
     }
@@ -831,6 +935,7 @@
     // behind the bridge's, so a `displayerror` reaches the display it belongs to; theirs is posted.
     shown.unqueuedDisplay = shown.display
     shown.display = function (target) {
+      if (isCurrent()) interruptCommandResult()
       return display(state, shown, target).catch(function (error) {
         if (isCurrent()) postError('display', error)
       })
@@ -850,6 +955,8 @@
     shown.on('relocated', function (location) {
       if (isCurrent() && !displaying) postRelocated(location)
     })
+    shown.on('resized', function () { if (isCurrent()) interruptCommandResult() })
+    shown.on('layout', function () { if (isCurrent()) interruptCommandResult() })
     shown.on('displayerror', function (error) {
       // One of epub.js's own displays (a command's display reports its failure itself).
       if (!isCurrent() || state.pendingDisplays > 0) return
@@ -1886,7 +1993,8 @@
         !doc.documentElement.isEqualNode(binding.baseline)) return { status: 'stale' }
       completed = true
       preparedReceipt = { requestID: requestID, epoch: epoch, generation: openGeneration,
-        state: state, metadata: metadata, mutations: mutations, resize: resize, box: initialBox, viewport: viewport }
+        state: state, metadata: metadata, mutations: mutations, resize: resize, box: initialBox, viewport: viewport,
+        segmentCFIs: new Set(segments.map(function (segment) { return segment.cfi })) }
       return { status: 'prepared', segments: segments, rendererEpoch: epoch,
         openGeneration: openGeneration, requestID: requestID }
     } catch (error) {
@@ -1898,6 +2006,37 @@
       state.preparationCandidate = null
       if (activePreparation === intent) activePreparation = null
     }
+  }
+
+  // Bounded live-frame conversion from one recorded full-node segment range CFI to its collapsed
+  // node-start point CFI. Revalidates preparationCurrent before and after; zero CFI string edits.
+  function preparedNodeStartCFI(requestID, epoch, openGeneration, segmentCFI) {
+    if (typeof segmentCFI !== 'string' || segmentCFI.length === 0 || segmentCFI.length > 2048 ||
+      !segmentCFI.startsWith('epubcfi(')) return { status: 'unavailable' }
+    if (!preparationCurrent(requestID, epoch, openGeneration)) return { status: 'stale' }
+    const receipt = preparedReceipt, metadata = receipt && receipt.metadata
+    if (!receipt || !metadata || !receipt.segmentCFIs || !receipt.segmentCFIs.has(segmentCFI)) {
+      return { status: 'unavailable' }
+    }
+    const doc = metadata.document, contents = metadata.view && metadata.view.contents
+    if (!doc || !doc.body || !contents) return { status: 'stale' }
+    try {
+      const restored = contents.range(segmentCFI)
+      if (!restored || restored.startContainer !== restored.endContainer ||
+        restored.startContainer.nodeType !== Node.TEXT_NODE || restored.startOffset !== 0 ||
+        restored.endOffset !== restored.startContainer.length || !doc.body.contains(restored.startContainer)) {
+        return { status: 'stale' }
+      }
+      const startRange = doc.createRange()
+      startRange.setStart(restored.startContainer, 0); startRange.collapse(true)
+      const startCfi = contents.cfiFromRange(startRange)
+      const roundtrip = typeof startCfi === 'string' && startCfi.length > 0 && startCfi.length <= 2048 &&
+        startCfi.startsWith('epubcfi(') ? contents.range(startCfi) : null
+      if (!roundtrip || roundtrip.startContainer !== restored.startContainer ||
+        roundtrip.endContainer !== restored.startContainer ||
+        roundtrip.startOffset !== 0 || roundtrip.endOffset !== 0) return { status: 'unavailable' }
+      return preparationCurrent(requestID, epoch, openGeneration) ? { status: 'ok', cfi: startCfi } : { status: 'stale' }
+    } catch (_) { return { status: 'unavailable' } }
   }
 
   function requireRendition() {
@@ -1991,14 +2130,23 @@
     /** Runs one command; resolves with nothing once it's done. */
     handle: async function (command) {
       if (!command || typeof command !== 'object') throw new Error('Invalid command')
+      command = Object.freeze(Object.assign({}, command))
       // The book this command belongs to; `open` moves it to the new one. A failure a later `open`
       // has superseded still rejects its command but posts nothing into the new book's events.
-      const context = { generation: generation }
+      // Capture BEFORE enqueue. No delayed callback reads a global latest command ID.
+      const context = { generation: generation, metadata: commandMetadata(command.context), state: session }
+      if (command.type !== 'open' && session) {
+        context.revision = ++session.commandRevision
+        context.viewEpoch = session.viewEpoch
+      }
+      if (command.type !== 'open') Object.freeze(context)
       try {
         await run(command, context)
+        // Unavailable snapshot/CFI evidence must not fail successful ordinary navigation.
+        try { postCommandLocation(command, context) } catch (_) { /* No correlated result. */ }
       } catch (error) {
         const failure = asError(error)
-        if (context.generation === generation) postError(failure.phase || String(command.type), failure)
+        if (context.generation === generation) postError(failure.phase || String(command.type), failure, context)
         throw failure
       }
     },
@@ -2009,8 +2157,10 @@
     prepareSection: prepareSection,
     cancelPreparation: cancelPreparation,
     preparationCurrent: preparationCurrent,
+    preparedNodeStartCFI: preparedNodeStartCFI,
     /** A touch or click on the reader began (before WebKit acts on it). */
     touchBegan: function () {
+      interruptCommandResult()
       cancelPreparation()
       selectedAtTouch = hasSelection()
     },
@@ -2024,8 +2174,8 @@
     }
   }
 
-  window.addEventListener('resize', cancelPreparation)
-  document.addEventListener('visibilitychange', cancelPreparation)
+  window.addEventListener('resize', function () { interruptCommandResult(); cancelPreparation() })
+  document.addEventListener('visibilitychange', function () { interruptCommandResult(); cancelPreparation() })
 
   for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
     document.addEventListener(type, onMarginTouch, { passive: true })

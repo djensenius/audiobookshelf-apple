@@ -98,6 +98,7 @@ struct AudiobookshelfApp: App {
                     .task { await environment.lifecycle.start() }
                     .modifier(ReaderProgressEnvironment(participant: environment.playback.participant))
                     .environment(settings)
+                    .environment(environment.transcription)
                     .environment(\.downloadedEbookFile, downloadedEbookFile)
                     .environment(\.ebookCredentials, ebookCredentials)
                     .modifier(

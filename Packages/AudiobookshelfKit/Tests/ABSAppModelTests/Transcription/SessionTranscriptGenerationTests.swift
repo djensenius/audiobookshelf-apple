@@ -29,7 +29,7 @@
     }
 
     @MainActor @Observable
-    private final class GenerateAccounts: AccountSessionSource {
+    final class GenerateAccounts: AccountSessionSource {
         let accounts: AccountManager
         let store: ServerConnectionStore
         let keychain = InMemoryKeychain()
@@ -75,7 +75,7 @@
     }
 
     /// Real generated audio, shared-store provenance and protected issuer. No fabricated binding.
-    private final class GenerateInput: Sendable {
+    final class GenerateInput: Sendable {
         private struct Engine: DownloadEngineControlling {
             var updates: AsyncStream<DownloadUpdate> { AsyncStream { $0.finish() } }
             var progress: AsyncStream<DownloadProgress> { AsyncStream { $0.finish() } }

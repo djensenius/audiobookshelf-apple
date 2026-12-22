@@ -21861,6 +21861,257 @@
         }
       }
     },
+    "ButtonReaderConfirmCurrentPair" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Confirm Current Pair"
+          }
+        }
+      }
+    },
     "ButtonReaderGoToPage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22359,6 +22610,257 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Hide Controls"
+          }
+        }
+      }
+    },
+    "ButtonReaderJumpToMatchedPassage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Go to Matching Passage"
           }
         }
       }
@@ -23112,6 +23614,257 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Previous Page"
+          }
+        }
+      }
+    },
+    "ButtonReaderRevokeCurrentPair" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Pair"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear Pair"
           }
         }
       }
@@ -43443,6 +44196,257 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "RSS 源已打開"
+          }
+        }
+      }
+    },
+    "HeaderReaderLinkedPassages" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Matched Transcript Passages (Experimental)"
           }
         }
       }
@@ -182936,6 +183940,1763 @@
         }
       }
     },
+    "MessageReaderLinkedCoarseNavigation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Choosing a passage jumps to the start of its first matching text block in this section. Playback is not started, paused, or sought."
+          }
+        }
+      }
+    },
+    "MessageReaderLinkedInvalidTiming" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage has incomplete or invalid timing and cannot be aligned."
+          }
+        }
+      }
+    },
+    "MessageReaderLinkedLimitExceeded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current transcript passage exceeds the experimental alignment limits for this section."
+          }
+        }
+      }
+    },
+    "MessageReaderLinkedMissingIdentity" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Linked passages are unavailable because this ebook or downloaded audiobook is missing library or file identity metadata."
+          }
+        }
+      }
+    },
+    "MessageReaderLinkedNoCurrentCue" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current audio playback position is not inside a timed transcript passage. Move playback to a spoken passage and try again."
+          }
+        }
+      }
+    },
+    "MessageReaderLinkedNoMatch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "No unambiguous match was found in this prepared section near the current audio position."
+          }
+        }
+      }
+    },
+    "MessageReaderLinkedUnavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This prepared section, pair, or session transcript is no longer current. Prepare the section again or confirm the current pair."
+          }
+        }
+      }
+    },
     "MessageReaderLoadFailed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -183434,6 +186195,257 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "This PDF is password protected, so it can't be opened here."
+          }
+        }
+      }
+    },
+    "MessageReaderPairConfirmation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Temporarily pair the ebook \"%1$@\" with the session transcript for \"%2$@\" near the current audio position? This applies only to this prepared section, is not saved, and does not verify that they are the same edition or narration."
           }
         }
       }
