@@ -120,7 +120,17 @@ public final class SessionTranscriptModel: SessionParticipant {
     public private(set) var failed = false
     public private(set) var limitationReached = false
     public private(set) var unavailable: SpeechAssetStatus?
+    public private(set) var supportedSpeechLocales: [Locale] = []
+    public private(set) var didLoadSupportedSpeechLocales = false
+    public private(set) var speechAssetStatus: SpeechAssetStatus?
+    public private(set) var speechAssetStatusLocaleIdentifier: String?
+    public private(set) var isInstallingSpeechAssets = false
+    public private(set) var speechAssetInstallFailed = false
+    public private(set) var installingSpeechLocale: Locale?
     public var isAvailable: Bool { engine != nil || production?.isSupported == true }
+
+    @ObservationIgnored private var speechAssetStatusRequestID: UUID?
+    @ObservationIgnored private var speechAssetInstallTask: Task<SpeechAssetStatus, any Error>?
 
     typealias Engine = @Sendable (PlaybackTimeline) async throws -> SessionTranscriptBuffer
 
@@ -237,13 +247,13 @@ public final class SessionTranscriptModel: SessionParticipant {
         attempt?.mailbox.request(.cancel)
     }
 
-    @discardableResult public func generate(for key: MediaKey) -> Bool {
-        guard isAvailable, !isBusy, let session,
+    @discardableResult public func generate(for key: MediaKey, locale: Locale = .current) -> Bool {
+        guard isAvailable, !isBusy, !isInstallingSpeechAssets, let session,
             session.identity.connectionID == key.serverConnectionID,
             let binding = capture(key: key)
         else { return false }
         // Capture the ORIGINAL proof synchronously, before reserving or suspending.
-        let admission = production?.capture(identity: session.identity, sessionID: session.id)
+        let admission = production?.capture(identity: session.identity, sessionID: session.id, locale: locale)
         guard production == nil || admission != nil else { return false }
         cancel()
         let token = generation
@@ -313,6 +323,63 @@ public final class SessionTranscriptModel: SessionParticipant {
             self.attemptKey = nil
         }
         return true
+    }
+
+    public func loadSupportedSpeechLocales() async {
+        guard !didLoadSupportedSpeechLocales || supportedSpeechLocales.isEmpty else { return }
+        guard let production, production.isSupported else {
+            didLoadSupportedSpeechLocales = true
+            return
+        }
+        supportedSpeechLocales = await production.supportedLocales
+        didLoadSupportedSpeechLocales = true
+    }
+
+    public func refreshSpeechAssetStatus(for locale: Locale) async {
+        guard let production, production.isSupported, !isInstallingSpeechAssets else { return }
+        let requestID = UUID()
+        speechAssetStatusRequestID = requestID
+        speechAssetStatusLocaleIdentifier = locale.identifier
+        speechAssetStatus = nil
+        unavailable = nil
+        speechAssetInstallFailed = false
+        let status = await production.assetStatus(for: locale)
+        guard speechAssetStatusRequestID == requestID else { return }
+        speechAssetStatus = status
+    }
+
+    /// An explicit user action is required before Apple-managed locale assets are downloaded.
+    public func installSpeechAssets(for locale: Locale) async {
+        guard let production, production.isSupported, !isBusy, !isInstallingSpeechAssets else { return }
+        isInstallingSpeechAssets = true
+        installingSpeechLocale = locale
+        unavailable = nil
+        speechAssetInstallFailed = false
+        speechAssetStatusRequestID = nil
+        speechAssetStatusLocaleIdentifier = locale.identifier
+        let installTask = Task { try await production.installAssets(for: locale) }
+        speechAssetInstallTask = installTask
+        defer {
+            speechAssetInstallTask = nil
+            isInstallingSpeechAssets = false
+            installingSpeechLocale = nil
+        }
+        do {
+            speechAssetStatus = try await installTask.value
+            speechAssetInstallFailed = speechAssetStatus != .installed && speechAssetStatus != .downloading
+        } catch let SpeechFileError.unavailable(status) {
+            speechAssetStatus = status
+            speechAssetInstallFailed = status != .downloading
+        } catch is CancellationError {
+            speechAssetStatus = await production.assetStatus(for: locale)
+        } catch {
+            speechAssetStatus = await production.assetStatus(for: locale)
+            speechAssetInstallFailed = speechAssetStatus != .installed && speechAssetStatus != .downloading
+        }
+    }
+
+    public func cancelSpeechAssetInstall() {
+        speechAssetInstallTask?.cancel()
     }
 
     public func dismiss(for key: MediaKey) {

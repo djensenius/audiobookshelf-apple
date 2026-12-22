@@ -26,6 +26,9 @@ final class SessionTranscriptGeneration {
     let downloads: DownloadManager
     private let testingBeforeCredentialRead: (@Sendable () async -> Void)?
     private let testingSpeech: SessionSpeechTranscriber.Stream?
+    private let speechLocales: @Sendable () async -> [Locale]
+    private let speechAssetStatus: @Sendable (Locale) async -> SpeechAssetStatus
+    private let installSpeechAssets: @Sendable (Locale) async throws -> SpeechAssetStatus
 
     var isSupported: Bool {
         #if os(macOS)
@@ -45,22 +48,50 @@ final class SessionTranscriptGeneration {
         self.downloads = downloads
         testingSpeech = nil
         testingBeforeCredentialRead = nil
+        speechLocales = { await SpeechFileTranscriber.supportedLocales }
+        speechAssetStatus = { await SpeechFileTranscriber.assetStatus(for: $0) }
+        installSpeechAssets = { try await SpeechFileTranscriber.installAssets(for: $0) }
     }
 
     /// Test-only Speech boundary; all credential admission, capture, ownership and linking stay real.
     init(
         accounts: AccountManager, lifecycle: SessionLifecycle, downloads: DownloadManager,
         testingBeforeCredentialRead: (@Sendable () async -> Void)? = nil,
-        testingSpeech: @escaping SessionSpeechTranscriber.Stream
+        testingSpeech: @escaping SessionSpeechTranscriber.Stream,
+        testingSpeechLocales: @escaping @Sendable () async -> [Locale] = { [Locale(identifier: "en-US")] },
+        testingSpeechAssetStatus: @escaping @Sendable (Locale) async -> SpeechAssetStatus = { _ in .installed },
+        testingInstallSpeechAssets: @escaping @Sendable (Locale) async throws -> SpeechAssetStatus = { _ in .installed }
     ) {
         self.accounts = accounts
         self.lifecycle = lifecycle
         self.downloads = downloads
         self.testingSpeech = testingSpeech
         self.testingBeforeCredentialRead = testingBeforeCredentialRead
+        speechLocales = testingSpeechLocales
+        speechAssetStatus = testingSpeechAssetStatus
+        installSpeechAssets = testingInstallSpeechAssets
     }
 
-    func capture(identity: SessionIdentity, sessionID: UInt64) -> Admission? {
+    var supportedLocales: [Locale] { get async { await speechLocales() } }
+
+    func assetStatus(for locale: Locale) async -> SpeechAssetStatus {
+        await speechAssetStatus(locale)
+    }
+
+    func installAssets(for locale: Locale) async throws -> SpeechAssetStatus {
+        try await installSpeechAssets(locale)
+    }
+
+    func requireInstalledAssets(for admission: Admission) async throws {
+        try admission.checkPermission()
+        guard isCurrent(admission) else { throw CancellationError() }
+        let status = await speechAssetStatus(admission.locale)
+        try admission.checkPermission()
+        guard isCurrent(admission) else { throw CancellationError() }
+        guard status == .installed else { throw SpeechFileError.unavailable(status) }
+    }
+
+    func capture(identity: SessionIdentity, sessionID: UInt64, locale: Locale = .current) -> Admission? {
         guard let ready = lifecycle.readerContentReadiness?.session,
             ready.identity.connectionID == identity.connectionID,
             ready.identity.userID.utf8.elementsEqual(identity.userID.utf8), ready.sessionID == sessionID,
@@ -70,7 +101,7 @@ final class SessionTranscriptGeneration {
         else { return nil }
         return Admission(
             ready: ready, activation: activation, address: connection.address,
-            userID: connection.userId, locale: Locale.current)
+            userID: connection.userId, locale: locale)
     }
 
     func isCurrent(_ admission: Admission) -> Bool {
@@ -142,6 +173,9 @@ extension SessionTranscriptModel {
         }
         try checkOriginal()
         try await production.checkCredentials(admission)
+        try checkOriginal()
+        // Check locale assets before acquiring/linking audio so a missing model cannot unload playback.
+        try await production.requireInstalledAssets(for: admission)
         try checkOriginal()
         // DownloadManager's actor owns capture; no UI/account object or callback enters its locks.
         let input: TranscriptionInputOwner
