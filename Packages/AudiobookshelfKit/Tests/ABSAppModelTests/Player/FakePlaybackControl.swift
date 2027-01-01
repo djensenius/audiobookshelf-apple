@@ -69,6 +69,8 @@ final class FakePlaybackControl: PlayerPlaybackControlling {
     var linksIssuedAudio = false
     var linkHold: (@MainActor () async -> Void)?
     var linkFails = false
+    /// Refuses before changing player state, like a coordinator preflight refusal.
+    var linkRefusesWithoutChange = false
     private(set) var linkCount = 0
     private(set) var linkTaskWasCancelled = false
     private(set) var linkAttemptedURLs: [URL] = []
@@ -86,7 +88,9 @@ final class FakePlaybackControl: PlayerPlaybackControlling {
             loadedAudioSet = nil
             return false
         }
-        guard phase == .loaded, mediaKey == binding.key else { return false }
+        guard pendingPlayKey == nil, phase == .loaded, mediaKey == binding.key,
+            !linkRefusesWithoutChange
+        else { return false }
         loadedAudioSet = binding
         startGeneration += 1
         return true

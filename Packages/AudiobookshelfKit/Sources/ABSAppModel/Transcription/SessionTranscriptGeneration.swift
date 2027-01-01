@@ -133,7 +133,8 @@ final class SessionTranscriptGeneration {
     }
 
     func transcriber(
-        admission: Admission, checkCancellation: @escaping @Sendable () throws -> Void
+        admission: Admission, checkCancellation: @escaping @Sendable () throws -> Void,
+        reportProgress: @escaping @Sendable (SessionTranscriptProgress) async -> Void
     ) -> SessionSpeechTranscriber {
         let limits = SpeechFileLimits(
             maxFileBytes: 4 * 1024 * 1024 * 1024, maxFrames: Int64(86_400) * 192_000,
@@ -146,10 +147,11 @@ final class SessionTranscriptGeneration {
         if let testingSpeech {
             return SessionSpeechTranscriber(
                 locale: admission.locale, limits: limits, checkAuthority: checkAuthority,
-                testingStream: testingSpeech)
+                reportProgress: reportProgress, testingStream: testingSpeech)
         }
         return SessionSpeechTranscriber(
-            locale: admission.locale, limits: limits, checkAuthority: checkAuthority)
+            locale: admission.locale, limits: limits, checkAuthority: checkAuthority,
+            reportProgress: reportProgress)
     }
 }
 
@@ -158,25 +160,35 @@ extension SessionTranscriptModel {
         let input: TranscriptionInputOwner
         let binding: Binding
         let adapter: SessionSpeechTranscriber
+        let checkPlayback: @Sendable () async throws -> Void
     }
 
     func prepare(
         production: SessionTranscriptGeneration, admission: SessionTranscriptGeneration.Admission,
         session: Session, token: UInt64, original: Binding,
-        checkCancellation: @escaping @Sendable () throws -> Void
+        checkCancellation: @escaping @Sendable () throws -> Void,
+        reportProgress: @escaping @Sendable (SessionTranscriptProgress) async -> Void
     ) async throws -> Prepared {
         @MainActor func checkOriginal() throws {
             try checkCancellation()
             try admission.checkPermission()
-            guard generation == token, self.session == session, production.isCurrent(admission), matches(original)
-            else { throw CancellationError() }
+            guard generation == token, self.session == session, production.isCurrent(admission) else {
+                throw CancellationError()
+            }
+            guard matches(original) else {
+                recordPlaybackChanged(key: original.key, title: attemptTitle, generation: token)
+                throw SessionTranscriptExecutionError.playbackChanged
+            }
         }
+        startPlaybackObserver(binding: original, input: nil, key: original.key, title: attemptTitle, generation: token)
         try checkOriginal()
+        await reportProgress(SessionTranscriptProgress(phase: .checkingSession))
         try await production.checkCredentials(admission)
         try checkOriginal()
         // Check locale assets before acquiring/linking audio so a missing model cannot unload playback.
         try await production.requireInstalledAssets(for: admission)
         try checkOriginal()
+        await reportProgress(SessionTranscriptProgress(phase: .preparingAudio))
         // DownloadManager's actor owns capture; no UI/account object or callback enters its locks.
         let input: TranscriptionInputOwner
         do {
@@ -187,6 +199,9 @@ extension SessionTranscriptModel {
         }
         do {
             try checkOriginal()
+            playbackObserver?.cancel()
+            playbackObserver = nil
+            await reportProgress(SessionTranscriptProgress(phase: .linkingAudio))
             // Own and join this unstructured MainActor command: cancelling Speech preparation
             // must not cancel a playback reload after teardown. New player commands still win.
             let link = Task { @MainActor in
@@ -196,18 +211,56 @@ extension SessionTranscriptModel {
             let linked = try await link.value
             try checkCancellation()
             try admission.checkPermission()
-            guard generation == token, self.session == session, production.isCurrent(admission),
-                playback.current === original.control, playback.bindingGeneration == original.bindingGeneration,
-                playback.mediaKey == original.key
-            else { throw CancellationError() }
-            guard linked else { throw GenerationError.linkFailed }
+            guard generation == token, self.session == session, production.isCurrent(admission) else {
+                throw CancellationError()
+            }
+            guard playback.current === original.control, playback.bindingGeneration == original.bindingGeneration,
+                playback.mediaKey == original.key, playback.timeline == original.timeline
+            else {
+                recordPlaybackChanged(key: original.key, title: attemptTitle, generation: token)
+                throw SessionTranscriptExecutionError.playbackChanged
+            }
+            guard linked else {
+                if playback.startGeneration != original.startGeneration || playback.phase != .loaded
+                    || playback.pendingPlayKey != nil
+                {
+                    recordPlaybackChanged(key: original.key, title: attemptTitle, generation: token)
+                    throw SessionTranscriptExecutionError.playbackChanged
+                }
+                throw GenerationError.linkFailed
+            }
+            guard playback.startGeneration == original.startGeneration &+ 1 else {
+                recordPlaybackChanged(key: original.key, title: attemptTitle, generation: token)
+                throw SessionTranscriptExecutionError.playbackChanged
+            }
             // A successful explicit link increments startGeneration. Snapshot only AFTER it.
             guard playback.loadedAudioSet === input.binding, let final = capture(key: original.key),
                 matches(final, input: input)
-            else { throw CancellationError() }
+            else {
+                recordPlaybackChanged(key: original.key, title: attemptTitle, generation: token)
+                throw SessionTranscriptExecutionError.playbackChanged
+            }
+            let activeTitle = attemptTitle
+            startPlaybackObserver(
+                binding: final, input: input, key: original.key, title: activeTitle, generation: token)
+            let checkPlayback: @Sendable () async throws -> Void = { [weak self] in
+                let state = await MainActor.run { () -> Bool? in
+                    guard let self, self.generation == token, self.session == session else { return nil }
+                    return self.matches(final, input: input)
+                }
+                guard let state else { throw CancellationError() }
+                guard state else {
+                    await MainActor.run {
+                        self?.recordPlaybackChanged(key: original.key, title: activeTitle, generation: token)
+                    }
+                    throw SessionTranscriptExecutionError.playbackChanged
+                }
+            }
             return Prepared(
                 input: input, binding: final,
-                adapter: production.transcriber(admission: admission, checkCancellation: checkCancellation))
+                adapter: production.transcriber(
+                    admission: admission, checkCancellation: checkCancellation, reportProgress: reportProgress),
+                checkPlayback: checkPlayback)
         } catch {
             // Abandonment can do blocking cleanup; join it off-main even on stale/cancelled work.
             await Self.abandon(input)

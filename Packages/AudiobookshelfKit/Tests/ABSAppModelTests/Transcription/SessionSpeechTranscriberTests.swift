@@ -142,9 +142,20 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url) }
         let sessions = [Session(), Session(), Session()]
         let order = Order()
+        let progress = Mutex<[SessionTranscriptProgress]>([])
         let adapter = transcriber(sessions: sessions, order: order)
-        let result = try await adapter.transcribeTracks(tracks(url), checkInput: {}, verifyTrack: {})
+        let result = try await adapter.transcribeTracks(
+            tracks(url), checkInput: {}, verifyTrack: {},
+            reportProgress: { update in progress.withLock { $0.append(update) } })
         #expect(order.values.withLock { $0 } == [0, 1, 2])
+        let trackProgress = progress.withLock { $0.filter { $0.phase == .transcribing } }
+        #expect(trackProgress.map(\.currentTrack).compactMap { $0 }.contains(1))
+        #expect(trackProgress.map(\.currentTrack).compactMap { $0 }.contains(2))
+        #expect(trackProgress.map(\.currentTrack).compactMap { $0 }.contains(3))
+        let fractions = trackProgress.compactMap(\.fractionCompleted)
+        #expect(fractions == fractions.sorted())
+        #expect(fractions.last == 1)
+        #expect(progress.withLock { $0.last?.phase } == .finalizing)
         #expect(result.cues.map(\.segment.sourceIndex) == [1, 0, 2])
         #expect(result.cues.map(\.start) == [0, 10, 30])
         #expect(result.cues.map(\.end) == [1, 11, 31])

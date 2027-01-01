@@ -240,6 +240,7 @@
             #expect(harness.model.generate(for: harness.input.key))
             #expect(harness.model.isBusy)
             #expect(!harness.model.generate(for: harness.input.key))
+            #expect(harness.model.startIssue(for: harness.input.key) == .alreadyRunning)
             await harness.model.waitForAttempt()
             #expect(harness.current.startGeneration == start + 1)
             #expect(harness.control.linkCount == 1)
@@ -254,6 +255,61 @@
             #expect(harness.control.calls == [.seek(7)])
             #expect(!harness.control.isPlaybackRequested)
             #expect(StubURLProtocol.requests(host: harness.source.host).count == requests)
+        }
+
+        @Test func streamedSpeechReportsApproximateAudioCoverageWithoutAnETA() async throws {
+            let gate = GenerateGate()
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                try await sink(.init(text: "Progress sample", start: 0, end: 1))
+                await gate.wait()
+            })
+            #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+
+            let progress = try #require(harness.model.generationProgress)
+            #expect(progress.phase == .transcribing)
+            #expect(progress.currentTrack == 1 && progress.trackCount == 1)
+            #expect(abs(try #require(progress.fractionCompleted) - 0.5) < 0.001)
+
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy && harness.model.generationProgress == nil)
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+        }
+
+        @Test func unavailableSessionAdmissionIsExplainedBeforeAudioCapture() async throws {
+            let harness = try await setup()
+            let key = harness.input.key
+            harness.source.accounts.endActivation(of: key.serverConnectionID)
+
+            #expect(!harness.model.generate(for: key))
+            #expect(harness.model.startIssue(for: key) == .sessionNotReady)
+            #expect(harness.control.linkCount == 0)
+            #expect(harness.model.transcript(for: key) == nil)
+        }
+
+        @Test func playbackChangesDuringCredentialCheckAreReportedBeforeAudioCapture() async throws {
+            let gate = GenerateGate()
+            let harness = try await setup(beforeCredentialRead: { await gate.wait() })
+            let key = harness.input.key
+            #expect(harness.model.generate(for: key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+
+            harness.current.bind(harness.control)
+            for _ in 0..<1_000 where harness.model.notice(for: key)?.kind != .playbackChanged {
+                await Task.yield()
+            }
+            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
+            #expect(harness.model.isBusy)
+            #expect(harness.control.linkCount == 0)
+
+            await gate.open()
+            await harness.model.waitForAttempt()
+            #expect(!harness.model.isBusy)
+            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
+            #expect(harness.control.linkCount == 0)
         }
 
         @Test func credentialAwaitRetainsOriginalActivationEvenWhenLifecycleStillLooksReady() async throws {
@@ -326,7 +382,7 @@
             #expect(harness.model.generate(for: harness.input.key))
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()
-            harness.model.handle(scenePhase: .background)
+            harness.model.cancel()
             #expect(harness.model.isBusy)
             #expect(!harness.model.generate(for: harness.input.key))
             #expect(harness.model.transcript(for: harness.input.key) == nil)
@@ -344,7 +400,7 @@
         }
 
         // Cancel-sensitive orchestration fake, NOT a real-coordinator runtime qualification.
-        @Test(arguments: ["cancel", "dismiss", "background", "pause", "stop", "activation", "rebind"])
+        @Test(arguments: ["cancel", "pause", "stop", "activation", "rebind"])
         func staleDuringExplicitLinkAbandonsBeforeSpeech(change: String) async throws {
             let gate = GenerateGate()
             let calls = Mutex(0)
@@ -362,8 +418,6 @@
             _ = await entered.next()
             switch change {
             case "cancel": harness.model.cancel()
-            case "dismiss": harness.model.dismiss(for: harness.input.key)
-            case "background": harness.model.handle(scenePhase: .background)
             case "pause":
                 harness.model.cancel()
                 harness.control.pause()
@@ -373,7 +427,7 @@
             case "activation": harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
             default: harness.current.bind(harness.control)
             }
-            if ["cancel", "dismiss", "background", "pause", "stop"].contains(change) {
+            if ["cancel", "pause", "stop"].contains(change) {
                 var acknowledgments = cancelled.stream.makeAsyncIterator()
                 // Actual worker.cancel() returned while the link is STILL held. No sleep/poll.
                 let handlerWasMain = await acknowledgments.next()
@@ -405,46 +459,87 @@
             await next.abandonBeforeStart()
         }
 
-        @Test func dismissDuringStartingLinkScopesCancellationToAttemptKeyAndJoins() async throws {
+        @Test func dismissDuringStartingLinkKeepsTheAppOwnedAttemptAlive() async throws {
             let gate = GenerateGate()
             let calls = Mutex(0)
-            let cancelled = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            let harness = try await setup(
-                didCancel: {
-                    cancelled.continuation.yield(Thread.isMainThread)
-                    cancelled.continuation.finish()
-                }, speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
+            let harness = try await setup(speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
             harness.control.linkHold = { [weak control = harness.control] in
                 guard let control else { return }
                 control.phase = .starting
                 await gate.wait()
                 control.phase = .loaded
             }
-            #expect(harness.model.generate(for: harness.input.key))
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()
             #expect(harness.current.phase == .starting && harness.model.capture(key: harness.input.key) == nil)
+            #expect(harness.model.activeKey == harness.input.key)
+            #expect(harness.model.activeTitle == "Generated book")
             let generation = harness.model.generation
             let other = MediaKey(
                 serverConnectionID: harness.input.key.serverConnectionID, libraryItemId: "other")
             harness.model.dismiss(for: other)
-            #expect(harness.model.generation == generation && harness.model.isBusy)
             harness.model.dismiss(for: harness.input.key)
-            var acknowledgments = cancelled.stream.makeAsyncIterator()
-            let handlerWasMain = await acknowledgments.next()
-            #expect(handlerWasMain == false)
-            #expect(harness.model.generation != generation && harness.model.isBusy)
+            #expect(harness.model.generation == generation && harness.model.isBusy)
             #expect(!harness.model.generate(for: harness.input.key))
+
             await gate.open()
             await harness.model.waitForAttempt()
             #expect(!harness.model.isBusy && !harness.control.linkTaskWasCancelled)
             #expect(harness.control.phase == .loaded && harness.control.loadedAudioSet != nil)
-            #expect(calls.withLock { $0 } == 0 && harness.control.calls.isEmpty)
-            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(calls.withLock { $0 } == 1)
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
             let urls = harness.control.linkAttemptedURLs
+            await harness.model.sessionWillEnd(.signOut)
             harness.control.loadedAudioSet = nil
             try await harness.input.storage.retryCleanup()
             #expect(!urls.isEmpty && urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        }
+
+        @Test func sameItemRestartDuringLinkGetsPlaybackChangedNotice() async throws {
+            let speechCalls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, _ in speechCalls.withLock { $0 += 1 } })
+            harness.control.linkHold = { [weak control = harness.control] in
+                control?.start(FakePlaybackControl.bookSession())
+            }
+
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+
+            #expect(speechCalls.withLock { $0 } == 0)
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .playbackChanged)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+        }
+
+        @Test func playbackRebindCancelsSpeechAndLeavesAVisibleScopedNotice() async throws {
+            let gate = GenerateGate()
+            let speech: SessionSpeechTranscriber.Stream = { _, _, _, _, sink in
+                try await sink(.init(text: "first", start: 0, end: 0.5))
+                await gate.wait()
+                try await sink(.init(text: "stale", start: 0.5, end: 1))
+            }
+            let harness = try await setup(speech: speech)
+            let key = harness.input.key
+            #expect(harness.model.generate(for: key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+
+            harness.current.bind(harness.control)  // Same object, new binding generation.
+            for _ in 0..<1_000 where harness.model.notice(for: key)?.kind != .playbackChanged {
+                await Task.yield()
+            }
+            #expect(harness.model.generationProgress?.phase == .cancelling)
+            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
+            #expect(harness.model.isBusy)
+
+            await gate.open()
+            await harness.model.waitForAttempt()
+
+            #expect(!harness.model.isBusy)
+            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
+            #expect(!harness.model.failed(for: key))
+            #expect(harness.model.transcript(for: key) == nil)
+            #expect(harness.control.calls.isEmpty)
         }
 
         @Test func sameMetadataDifferentGenuineBindingCannotReadOrSeekAndDismissReleasesSlotOwner() async throws {
@@ -594,6 +689,7 @@
             _ = await events.next()
             #expect(harness.model.isInstallingSpeechAssets(for: locale))
             #expect(!harness.model.generate(for: harness.input.key, locale: locale))
+            #expect(harness.model.startIssue(for: harness.input.key) == .installingSpeechAssets)
             await harness.model.installSpeechAssets(for: locale)
             #expect(installs.withLock { $0 } == 1)
             harness.model.cancelSpeechAssetInstall()
@@ -730,13 +826,37 @@
             let older = Task { await harness.model.refreshSpeechAssetStatus(for: locale) }
             var olderEntered = olderGate.entered.stream.makeAsyncIterator()
             _ = await olderEntered.next()
+            #expect(harness.model.isRefreshingSpeechAssetStatus(for: locale))
             let newer = Task { await harness.model.refreshSpeechAssetStatus(for: locale) }
             var newerEntered = newerGate.entered.stream.makeAsyncIterator()
             _ = await newerEntered.next()
             await newerGate.open()
             await newer.value
+            #expect(!harness.model.isRefreshingSpeechAssetStatus(for: locale))
             await olderGate.open()
             await older.value
+            #expect(harness.model.assetStatus(for: locale) == .installed)
+            #expect(!harness.model.isRefreshingSpeechAssetStatus(for: locale))
+        }
+
+        @Test func installingSpeechAssetsSupersedesAndClearsALocaleStatusCheck() async throws {
+            let gate = GenerateGate()
+            let locale = Locale(identifier: "en-US")
+            let harness = try await setup(assetStatus: { _ in
+                await gate.wait()
+                return .supported
+            })
+            let refresh = Task { await harness.model.refreshSpeechAssetStatus(for: locale) }
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            #expect(harness.model.isRefreshingSpeechAssetStatus(for: locale))
+
+            await harness.model.installSpeechAssets(for: locale)
+            #expect(!harness.model.isRefreshingSpeechAssetStatus(for: locale))
+            #expect(harness.model.assetStatus(for: locale) == .installed)
+            await gate.open()
+            await refresh.value
+            #expect(!harness.model.isRefreshingSpeechAssetStatus(for: locale))
             #expect(harness.model.assetStatus(for: locale) == .installed)
         }
 
@@ -775,6 +895,46 @@
             await harness.model.waitForAttempt()
         }
 
+        @Test func pendingPlayRefusalDuringLinkGetsPlaybackChangedNotice() async throws {
+            let speechCalls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, _ in speechCalls.withLock { $0 += 1 } })
+            harness.control.linkHold = { [weak control = harness.control] in
+                control?.pendingPlayKey = MediaKey(
+                    serverConnectionID: UUID(), libraryItemId: "another-item")
+            }
+
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+
+            #expect(speechCalls.withLock { $0 } == 0)
+            #expect(harness.control.linkCount == 1)
+            #expect(harness.control.loadedAudioSet == nil)
+            #expect(!harness.model.failed(for: harness.input.key))
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .playbackChanged)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+        }
+
+        @Test func unchangedLinkRefusalIsReportedAsFailureWithoutSpeech() async throws {
+            let calls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
+            harness.control.linkRefusesWithoutChange = true
+
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+
+            #expect(calls.withLock { $0 } == 0)
+            #expect(harness.control.linkCount == 1)
+            #expect(harness.control.phase == .loaded)
+            #expect(harness.control.loadedAudioSet == nil)
+            #expect(!harness.model.isBusy && harness.control.calls.isEmpty)
+            #expect(harness.control.startGeneration == 0)
+            #expect(harness.model.failed(for: harness.input.key))
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .failed)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            let next = try await harness.input.issue()
+            await next.abandonBeforeStart()
+        }
+
         @Test func linkFailureHasNoSpeechSeekOrOrdinaryFallback() async throws {
             let calls = Mutex(0)
             let harness = try await setup(speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
@@ -782,7 +942,8 @@
             #expect(harness.model.generate(for: harness.input.key))
             await harness.model.waitForAttempt()
             #expect(harness.control.phase == .unloaded)
-            #expect(harness.model.failed && !harness.model.isBusy)
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .playbackChanged)
+            #expect(!harness.model.isBusy)
             #expect(harness.model.transcript(for: harness.input.key) == nil)
             #expect(calls.withLock { $0 } == 0 && harness.control.calls.isEmpty)
             let next = try await harness.input.issue()
@@ -833,7 +994,7 @@
             #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
         }
 
-        @Test(arguments: ["activation", "rebind", "dismiss"])
+        @Test(arguments: ["activation", "rebind"])
         func ignoredSpeechBoundaryCannotPublishAfterAwait(change: String) async throws {
             let gate = GenerateGate()
             let harness = try await setup(speech: { _, _, _, _, sink in
@@ -843,10 +1004,10 @@
             #expect(harness.model.generate(for: harness.input.key))
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()
-            switch change {
-            case "activation": harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
-            case "rebind": harness.current.bind(harness.control)
-            default: harness.model.dismiss(for: harness.input.key)
+            if change == "activation" {
+                harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
+            } else {
+                harness.current.bind(harness.control)
             }
             #expect(harness.model.isBusy)
             #expect(!harness.model.generate(for: harness.input.key))

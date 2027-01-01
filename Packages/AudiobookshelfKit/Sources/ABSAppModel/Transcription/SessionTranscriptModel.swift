@@ -121,7 +121,63 @@ private final class SpeechAssetInstallAttempt: Sendable {
     func outcome() async -> Outcome { await drain.value }
 }
 
-/// One joined foreground attempt and one account- and source-fenced session-memory slot.
+/// Observable progress for the current foreground transcription attempt. The fraction measures
+/// finalized audio-timeline coverage, not processing time or an ETA; it may pause while Speech
+/// produces no finalized segment.
+public struct SessionTranscriptProgress: Sendable, Equatable {
+    public enum Phase: Sendable, Equatable {
+        case checkingSession
+        case preparingAudio
+        case linkingAudio
+        case transcribing
+        case finalizing
+        case cancelling
+    }
+
+    public let phase: Phase
+    public let currentTrack: Int?
+    public let trackCount: Int
+    public let fractionCompleted: Double?
+
+    init(phase: Phase, currentTrack: Int? = nil, trackCount: Int = 0, fractionCompleted: Double? = nil) {
+        self.phase = phase
+        self.currentTrack = currentTrack
+        self.trackCount = trackCount
+        self.fractionCompleted = fractionCompleted.map { min(max($0, 0), 1) }
+    }
+}
+
+/// Why an explicit Generate request was rejected before starting work.
+public enum SessionTranscriptStartIssue: Sendable, Equatable {
+    case unavailable
+    case alreadyRunning
+    case installingSpeechAssets
+    case noActiveSession
+    case differentAccount
+    case playbackNotReady
+    case sessionNotReady
+}
+
+public struct SessionTranscriptNotice: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable { case cancelled, failed, limitationReached, playbackChanged }
+
+    public let key: MediaKey
+    public let title: String?
+    public let kind: Kind
+
+    init(key: MediaKey, title: String?, kind: Kind) {
+        self.key = key
+        self.title = title
+        self.kind = kind
+    }
+}
+
+enum SessionTranscriptExecutionError: Error, Sendable {
+    case playbackChanged
+}
+
+/// One app-owned attempt and one account- and source-fenced session-memory transcript slot.
+/// The attempt outlives the transcript sheet, but not the authenticated session or app process.
 @MainActor @Observable
 public final class SessionTranscriptModel: SessionParticipant {
     /// Opaque, immutable capture of one completed session-memory transcript slot.
@@ -156,8 +212,10 @@ public final class SessionTranscriptModel: SessionParticipant {
     public enum ScrollPhase: Sendable, Equatable { case idle, tracking, interacting, decelerating, animating }
     public private(set) var generation: UInt64 = 0
     public private(set) var isBusy = false
-    public private(set) var failed = false
-    public private(set) var limitationReached = false
+    public private(set) var generationProgress: SessionTranscriptProgress?
+    public private(set) var notice: SessionTranscriptNotice?
+    private(set) var failed = false
+    private(set) var limitationReached = false
     private(set) var unavailable: SpeechAssetStatus?
     private var unavailableLocaleIdentifier: String?
     public private(set) var supportedSpeechLocales: [Locale] = []
@@ -171,6 +229,7 @@ public final class SessionTranscriptModel: SessionParticipant {
     public var isAvailable: Bool { engine != nil || production?.isSupported == true }
 
     @ObservationIgnored private var speechAssetStatusRequestIDs: [String: UUID] = [:]
+    public private(set) var speechAssetStatusLoadingLocales: Set<String> = []
     @ObservationIgnored private var speechAssetInstallAttempt: SpeechAssetInstallAttempt?
 
     typealias Engine = @Sendable (PlaybackTimeline) async throws -> SessionTranscriptBuffer
@@ -223,10 +282,17 @@ public final class SessionTranscriptModel: SessionParticipant {
     var session: Session?
     private var slot: Slot?
     private var attemptKey: MediaKey?
+    private var attemptSession: Session?
+    var attemptTitle: String?
+    private var startIssueValue: SessionTranscriptStartIssue?
+    private var startIssueKey: MediaKey?
+    private var failedKey: MediaKey?
+    private var limitationKey: MediaKey?
     private var lastSought: ParagraphID?
     @ObservationIgnored private var testingDidCancelAttempt: (@Sendable () -> Void)?
     @ObservationIgnored private var attempt: TranscriptOwnedAttempt?
     @ObservationIgnored private var join: Task<Void, Never>?
+    @ObservationIgnored var playbackObserver: Task<Void, Never>?
 
     /// Engine-free for previews, fixtures and hosts without account/download services.
     public init(playback: CurrentPlayback) {
@@ -261,64 +327,143 @@ public final class SessionTranscriptModel: SessionParticipant {
         self.testingDidCancelAttempt = testingDidCancelAttempt
     }
 
+    private var attemptBelongsToCurrentSession: Bool {
+        guard let session else { return false }
+        return session == attemptSession
+    }
+
+    public var activeKey: MediaKey? { isBusy && attemptBelongsToCurrentSession ? attemptKey : nil }
+    public var activeTitle: String? { isBusy && attemptBelongsToCurrentSession ? attemptTitle : nil }
+
+    public func startIssue(for key: MediaKey) -> SessionTranscriptStartIssue? {
+        startIssueKey == key ? startIssueValue : nil
+    }
+
+    public func failed(for key: MediaKey) -> Bool { failed && failedKey == key }
+    public func limitationReached(for key: MediaKey) -> Bool { limitationReached && limitationKey == key }
+    public func notice(for key: MediaKey) -> SessionTranscriptNotice? { notice?.key == key ? notice : nil }
+
+    public func clearStartIssue() {
+        startIssueValue = nil
+        startIssueKey = nil
+    }
+
+    public func clearNotice() { notice = nil }
+
     public func sessionDidStart(_ context: SessionContext) async {
+        notice = nil
         cancel()
+        clearTerminalState()
         session = Session(identity: context.identity, id: context.sessionID)
     }
 
     public func sessionWillEnd(_ reason: SessionEndReason) async {
         // Hide and invalidate before any suspension; never invoke arbitrary cancel handlers here.
         session = nil
+        notice = nil
         cancel()
+        clearTerminalState()
     }
 
     public func handle(scenePhase: SessionScenePhase) {
-        guard scenePhase == .background, isBusy else { return }
-        cancel()
+        // The app-owned attempt remains live when a view or scene leaves the foreground. iOS may
+        // suspend or terminate the process; this is best-effort, not durable/background execution.
+        // Session retirement still cancels and joins the attempt through sessionWillEnd().
+        _ = scenePhase
     }
 
     public func cancel() {
         generation &+= 1
         slot = nil
         lastSought = nil
-        failed = false
+        startIssueValue = nil
+        startIssueKey = nil
         unavailable = nil
         unavailableLocaleIdentifier = nil
-        limitationReached = false
+        if isBusy {
+            generationProgress = SessionTranscriptProgress(phase: .cancelling)
+        } else {
+            generationProgress = nil
+        }
+        playbackObserver?.cancel()
+        playbackObserver = nil
         // Never touch engine Task status locks on MainActor, including via await registration.
         attempt?.mailbox.request(.cancel)
     }
 
-    @discardableResult public func generate(for key: MediaKey, locale: Locale = .current) -> Bool {
-        guard isAvailable, !isBusy, !isInstallingSpeechAssets(for: locale), let session,
-            session.identity.connectionID == key.serverConnectionID,
-            let binding = capture(key: key)
-        else { return false }
+    private func clearTerminalState() {
+        failed = false
+        failedKey = nil
+        limitationReached = false
+        limitationKey = nil
+    }
+
+    /// The user-facing Cancel action records a scoped result before requesting joined cancellation.
+    public func cancelByUser() {
+        guard generationProgress?.phase != .cancelling else { return }
+        if let attemptKey, isBusy {
+            notice = SessionTranscriptNotice(key: attemptKey, title: attemptTitle, kind: .cancelled)
+        }
+        cancel()
+    }
+
+    @discardableResult public func generate(
+        for key: MediaKey, locale: Locale = .current, itemTitle: String? = nil
+    ) -> Bool {
+        clearStartIssue()
+        func reject(_ issue: SessionTranscriptStartIssue) -> Bool {
+            startIssueValue = issue
+            startIssueKey = key
+            return false
+        }
+        guard isAvailable else { return reject(.unavailable) }
+        guard !isBusy else { return reject(.alreadyRunning) }
+        guard !isInstallingSpeechAssets(for: locale) else { return reject(.installingSpeechAssets) }
+        guard let session else { return reject(.noActiveSession) }
+        guard session.identity.connectionID == key.serverConnectionID else { return reject(.differentAccount) }
+        guard let binding = capture(key: key) else { return reject(.playbackNotReady) }
         // Capture the ORIGINAL proof synchronously, before reserving or suspending.
         let admission = production?.capture(identity: session.identity, sessionID: session.id, locale: locale)
-        guard production == nil || admission != nil else { return false }
+        guard production == nil || admission != nil else { return reject(.sessionNotReady) }
         cancel()
+        clearStartIssue()
+        notice = nil
+        if failedKey == key { failed = false; failedKey = nil }
+        if limitationKey == key { limitationReached = false; limitationKey = nil }
         let token = generation
+        let candidateTitle = itemTitle ?? playback.loadedAudioSet?.item.title
+        let activeTitle = candidateTitle.flatMap { title in
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
         isBusy = true
+        generationProgress = SessionTranscriptProgress(phase: .checkingSession)
         attemptKey = key
+        attemptSession = session
+        attemptTitle = activeTitle
         let timeline = binding.timeline
         let engine = engine
         let production = production
+        let reportProgress: @Sendable (SessionTranscriptProgress) async -> Void = { [weak self] value in
+            await self?.recordProgress(value, generation: token)
+        }
         let attempt = TranscriptOwnedAttempt(testingDidCancel: testingDidCancelAttempt) {
             [weak self] checkCancellation in
             if let engine {
                 var buffer = try await engine(timeline)
+                await reportProgress(SessionTranscriptProgress(phase: .finalizing))
                 let index = try buffer.finish(timeline: timeline)
                 return Completed(transcript: index, binding: binding, input: nil, admission: nil)
             }
             guard let production, let admission, let self else { throw CancellationError() }
             let prepared = try await self.prepare(
                 production: production, admission: admission, session: session, token: token, original: binding,
-                checkCancellation: checkCancellation)
+                checkCancellation: checkCancellation, reportProgress: reportProgress)
             do {
                 try checkCancellation()
                 try admission.checkPermission()
-                let index = try await prepared.adapter.transcribe(prepared.input)
+                let index = try await prepared.adapter.transcribe(
+                    prepared.input, checkPlayback: prepared.checkPlayback)
                 return Completed(
                     transcript: index, binding: prepared.binding, input: prepared.input, admission: admission)
             } catch {
@@ -345,9 +490,15 @@ public final class SessionTranscriptModel: SessionParticipant {
                             session: session, binding: result.binding, generation: token,
                             transcript: result.transcript, paragraphIDs: paragraphIDs,
                             input: result.input, admission: result.admission)
+                    } else {
+                        self.recordPlaybackChanged(key: key, title: activeTitle, generation: token)
                     }
                 case .failure(let error):
-                    if let error = error as? SpeechFileError, case .unavailable(let status) = error {
+                    if let attemptError = error as? SessionTranscriptExecutionError,
+                        case .playbackChanged = attemptError
+                    {
+                        self.recordPlaybackChanged(key: key, title: activeTitle, generation: token)
+                    } else if let error = error as? SpeechFileError, case .unavailable(let status) = error {
                         self.unavailable = status
                         self.unavailableLocaleIdentifier = admission.map { Self.localeKey($0.locale) }
                         if let admission {
@@ -360,15 +511,24 @@ public final class SessionTranscriptModel: SessionParticipant {
                         || (error as? TranscriptValidationError) == .limitExceeded
                     {
                         self.limitationReached = true
+                        self.limitationKey = key
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .limitationReached)
                     } else if !(error is CancellationError) {
                         self.failed = true
+                        self.failedKey = key
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .failed)
                     }
                 }
             }
+            self.playbackObserver?.cancel()
+            self.playbackObserver = nil
             self.attempt = nil
             self.join = nil
             self.isBusy = false
+            self.generationProgress = nil
             self.attemptKey = nil
+            self.attemptSession = nil
+            self.attemptTitle = nil
         }
         return true
     }
@@ -402,6 +562,13 @@ public final class SessionTranscriptModel: SessionParticipant {
         let localeIdentifier = Self.localeKey(locale)
         let requestID = UUID()
         speechAssetStatusRequestIDs[localeIdentifier] = requestID
+        speechAssetStatusLoadingLocales.insert(localeIdentifier)
+        defer {
+            if speechAssetStatusRequestIDs[localeIdentifier] == requestID {
+                speechAssetStatusRequestIDs[localeIdentifier] = nil
+                speechAssetStatusLoadingLocales.remove(localeIdentifier)
+            }
+        }
         speechAssetStatuses[localeIdentifier] = nil
         speechAssetInstallFailureLocales.remove(localeIdentifier)
         if unavailableLocaleIdentifier == localeIdentifier {
@@ -413,6 +580,10 @@ public final class SessionTranscriptModel: SessionParticipant {
         recordAssetStatus(status, for: locale, failed: false)
     }
 
+    public func isRefreshingSpeechAssetStatus(for locale: Locale) -> Bool {
+        speechAssetStatusLoadingLocales.contains(Self.localeKey(locale))
+    }
+
     /// An explicit user action is required before Apple-managed locale assets are downloaded.
     public func installSpeechAssets(for locale: Locale) async {
         guard let production, production.isSupported, !isBusy, !isInstallingSpeechAssets else { return }
@@ -420,6 +591,7 @@ public final class SessionTranscriptModel: SessionParticipant {
         isInstallingSpeechAssets = true
         installingSpeechLocale = locale
         speechAssetStatusRequestIDs[localeIdentifier] = nil
+        speechAssetStatusLoadingLocales.remove(localeIdentifier)
         speechAssetStatuses[localeIdentifier] = .downloading
         speechAssetInstallFailureLocales.remove(localeIdentifier)
         if unavailableLocaleIdentifier == localeIdentifier {
@@ -472,13 +644,61 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     public func dismiss(for key: MediaKey) {
-        // Attempt identity survives link's .starting phase, when capture(key:) cannot succeed.
-        if isBusy {
-            if attemptKey == key { cancel() }
-            return
+        // The transcript sheet is not the owner of generation: the process-level AppEnvironment
+        // keeps the attempt running while the listener browses other screens. Explicit Cancel and
+        // session retirement still cancel. Closing a stale completed presentation only clears it.
+        guard !isBusy, slot?.binding.key == key, validSlot(key: key) == nil else { return }
+        cancel()
+    }
+
+    private func recordProgress(_ value: SessionTranscriptProgress, generation token: UInt64) {
+        guard generation == token, isBusy else { return }
+        generationProgress = value
+    }
+
+    func startPlaybackObserver(
+        binding: Binding, input: TranscriptionInputOwner?, key: MediaKey, title: String?, generation token: UInt64
+    ) {
+        playbackObserver?.cancel()
+        playbackObserver = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled, self.generation == token, self.isBusy {
+                let change = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                // CurrentPlayback's forwarding getters observe bindingEpoch as well as the bound
+                // coordinator's observable fields, so rebinds and playback replacement wake us.
+                // startGeneration and currentAudioSet are intentionally not observable. The
+                // coordinator also updates phase/mediaKey on ordinary start/stop paths; Speech's
+                // playback checks and the final authority fence backstop this observer if an
+                // otherwise valid future mutation doesn't emit an observation here.
+                withObservationTracking {
+                    _ = self.matches(binding, input: input)
+                } onChange: {
+                    change.continuation.yield(())
+                    change.continuation.finish()
+                }
+                guard self.generation == token, self.isBusy else { return }
+                guard self.matches(binding, input: input) else {
+                    self.recordPlaybackChanged(key: key, title: title, generation: token)
+                    return
+                }
+                await withTaskCancellationHandler {
+                    for await _ in change.stream { break }
+                } onCancel: {
+                    change.continuation.finish()
+                }
+            }
         }
-        // Closing a valid completed presentation keeps the one session-memory slot for reopening.
-        if slot?.binding.key == key, validSlot(key: key) == nil { cancel() }
+    }
+
+    func recordPlaybackChanged(key: MediaKey, title: String?, generation token: UInt64) {
+        guard generation == token, isBusy else { return }
+        generation &+= 1  // Fence queued progress and any late completion before notifying the view.
+        generationProgress = SessionTranscriptProgress(phase: .cancelling)
+        notice = SessionTranscriptNotice(key: key, title: title, kind: .playbackChanged)
+        playbackObserver?.cancel()
+        playbackObserver = nil
+        // Cancellation is requested through the same nonblocking mailbox as user cancellation.
+        attempt?.mailbox.request(.cancel)
     }
 
     func waitForAttempt() async { await join?.value }

@@ -121326,6 +121326,257 @@
         }
       }
     },
+    "LabelTranscriptInProgress" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcription in progress"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription in progress"
+          }
+        }
+      }
+    },
     "LabelTranscriptLanguage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -121573,6 +121824,257 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Transcription Language"
+          }
+        }
+      }
+    },
+    "LabelTranscriptLanguagesLoading" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loading available transcription languages"
           }
         }
       }
@@ -121828,6 +122330,257 @@
         }
       }
     },
+    "LabelTranscriptNotice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcription update"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update"
+          }
+        }
+      }
+    },
     "LabelTranscriptPartialTiming" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -122075,6 +122828,257 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Partial timing"
+          }
+        }
+      }
+    },
+    "LabelTranscriptProgress" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcription progress"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription progress"
           }
         }
       }
@@ -199525,253 +200529,2010 @@
         }
       }
     },
+    "MessageTranscriptAnotherItemRunning" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription for %1$@ is already running. Let it finish, or go to a main tab to check or cancel it."
+          }
+        }
+      }
+    },
+    "MessageTranscriptCanBrowseWhileGenerating" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Closing this sheet won't stop transcription; progress is available on the main tabs. Browsing is fine, but changing or stopping the player's audio cancels this attempt. The operating system may suspend or stop it in the background. There is no saved checkpoint yet, so if the app is terminated or the job is interrupted, retrying starts over."
+          }
+        }
+      }
+    },
+    "MessageTranscriptCancelled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription stopped. No partial transcript was kept."
+          }
+        }
+      }
+    },
+    "MessageTranscriptCancelling" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Stopping transcription…"
+          }
+        }
+      }
+    },
+    "MessageTranscriptCheckingSession" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking your session and transcription access…"
+          }
+        }
+      }
+    },
+    "MessageTranscriptDifferentAccount" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This item belongs to a different server account. Switch to that account to transcribe it."
+          }
+        }
+      }
+    },
+    "MessageTranscriptFinalizing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Finalizing transcript…"
+          }
+        }
+      }
+    },
     "MessageTranscriptGenerationFailed" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "be" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "bg" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "bn" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "ca" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "cs" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "el" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "et" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "gu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "he" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "hu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "is" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "lt" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "lv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "sk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "sl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "ta" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "This transcript could not be generated. Audio may be unloaded after linking. To listen again, reopen this book in the player. No playback fallback was started."
+            "value" : "No transcript was kept because generation couldn't finish. Check that the item's audio is downloaded and available, then try again."
           }
         }
       }
@@ -200278,6 +203039,1763 @@
         }
       }
     },
+    "MessageTranscriptLinkingAudio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing the player's private audio copy…"
+          }
+        }
+      }
+    },
+    "MessageTranscriptNoticeForItem" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcription update for %1$@: %2$@"
+          }
+        }
+      }
+    },
+    "MessageTranscriptPlaybackChanged" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Playback changed during transcription. Its incomplete transcript was discarded. Load the intended item and try again."
+          }
+        }
+      }
+    },
+    "MessageTranscriptPlaybackNotReady" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Load this downloaded item in the player first, then try Generate again."
+          }
+        }
+      }
+    },
+    "MessageTranscriptPreparingAudio" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Preparing downloaded audio…"
+          }
+        }
+      }
+    },
+    "MessageTranscriptPreviousSessionStopping" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A transcription from the previous session is still stopping. Wait for it to finish before starting another."
+          }
+        }
+      }
+    },
+    "MessageTranscriptRunningForItem" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing %1$@: %2$@"
+          }
+        }
+      }
+    },
     "MessageTranscriptSessionEmpty" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -200529,6 +205047,257 @@
         }
       }
     },
+    "MessageTranscriptSessionNotReady" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The current server session isn't ready to transcribe. Wait for it to connect, then try again."
+          }
+        }
+      }
+    },
     "MessageTranscriptSessionOnly" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -200776,6 +205545,257 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Only the current completed transcript is kept in app-session memory, not saved for later app launches. Paragraph timing is approximate. Generate links the player to a private copy at your listening position. Choose a supported language; speech assets download only after you ask. Apple manages shared assets. Maximum 24 hours per file, 128 tracks and 4 GiB total; text limits also apply."
+          }
+        }
+      }
+    },
+    "MessageTranscriptSpeechAssetsChecking" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Checking Speech assets for this language…"
           }
         }
       }
@@ -202784,6 +207804,508 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "No timed text here."
+          }
+        }
+      }
+    },
+    "MessageTranscriptTrackProgress" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@; Speech has returned finalized text through about %3$@ of the audio."
+          }
+        }
+      }
+    },
+    "MessageTranscriptTrackProgressIndeterminate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Transcribing track %1$@ of %2$@. Audio progress is not available yet."
           }
         }
       }

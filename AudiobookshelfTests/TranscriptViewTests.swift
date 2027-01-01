@@ -14,6 +14,12 @@
     // Share serialized foreground-window ownership with the native browser-rAF tests.
     @MainActor
     extension EPUBFollowAlongTests {
+        @Test func runningTranscriptStatusIncludesItemAndProgress() {
+            let message = TranscriptView.runningMessage(title: "Dune", progress: "Transcribing track 2 of 3")
+            #expect(message.contains("Dune"))
+            #expect(message.contains("Transcribing track 2 of 3"))
+        }
+
         @Test(.timeLimit(.minutes(1)))
         func itemDetailOpensUnavailableTranscriptWithoutMovingPlaybackAndDismisses() async throws {
             try await AccessibilityTree.with {
