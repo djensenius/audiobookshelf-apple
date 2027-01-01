@@ -110,6 +110,7 @@ struct MainTabView<Root: View>: View {
                         if tab != .downloads {
                             DownloadQueueToolbar(tab: tab)
                         }
+                        TranscriptionActivityToolbar()
                         ConnectionIndicatorToolbar()
                     }
             }

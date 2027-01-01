@@ -36,14 +36,17 @@ struct SessionSpeechTranscriber: Sendable {
     private let limits: SpeechFileLimits
     private let bounds: Bounds
     private let checkAuthority: @Sendable () throws -> Void
+    private let reportProgress: @Sendable (SessionTranscriptProgress) async -> Void
     private let stream: Stream
 
     init(
         locale: Locale, limits: SpeechFileLimits, bounds: Bounds = .init(),
-        checkAuthority: @escaping @Sendable () throws -> Void
+        checkAuthority: @escaping @Sendable () throws -> Void,
+        reportProgress: @escaping @Sendable (SessionTranscriptProgress) async -> Void = { _ in }
     ) {
         self.init(
             locale: locale, limits: limits, bounds: bounds, checkAuthority: checkAuthority,
+            reportProgress: reportProgress,
             testingStream: { url, locale, limits, bytes, sink in
                 try await SpeechFileTranscriber.streamCoarse(
                     localFile: url, locale: locale, limits: limits, maxGroupBytes: bytes, sink: sink)
@@ -53,16 +56,22 @@ struct SessionSpeechTranscriber: Sendable {
     /// Internal fixture seam: tests drive real SpeechSessionRunner with controlled sessions.
     init(
         locale: Locale, limits: SpeechFileLimits, bounds: Bounds = .init(),
-        checkAuthority: @escaping @Sendable () throws -> Void, testingStream: @escaping Stream
+        checkAuthority: @escaping @Sendable () throws -> Void,
+        reportProgress: @escaping @Sendable (SessionTranscriptProgress) async -> Void = { _ in },
+        testingStream: @escaping Stream
     ) {
         self.locale = locale
         self.limits = limits
         self.bounds = bounds
         self.checkAuthority = checkAuthority
+        self.reportProgress = reportProgress
         stream = testingStream
     }
 
-    func transcribe(_ input: TranscriptionInputOwner) async throws -> TimedTranscript {
+    func transcribe(
+        _ input: TranscriptionInputOwner,
+        checkPlayback: @escaping @Sendable () async throws -> Void = {}
+    ) async throws -> TimedTranscript {
         // The usage scope consumes issuance even if limits/account/locale admission later fails.
         // Its ACK occurs only after the task, prepare frames, real runner and listener have joined.
         let index = try await input.withSpeechUsage { entries, cancellation in
@@ -77,7 +86,8 @@ struct SessionSpeechTranscriber: Sendable {
                 }
                 return try await transcribeTracks(
                     tracks, checkInput: { try input.checkSpeechAdmission() },
-                    verifyTrack: { try input.verifyBeforeSpeechTrack() })
+                    verifyTrack: { try input.verifyBeforeSpeechTrack() }, checkPlayback: checkPlayback,
+                    reportProgress: reportProgress)
             }
             try input.checkSpeechAdmission()
             try checkAuthority()
@@ -120,7 +130,9 @@ struct SessionSpeechTranscriber: Sendable {
     /// existing final index normalizes playback overlap/offsets, without inventing timing in gaps.
     func transcribeTracks(
         _ tracks: [Track], checkInput: @escaping @Sendable () throws -> Void,
-        verifyTrack: @escaping @Sendable () throws -> Void
+        verifyTrack: @escaping @Sendable () throws -> Void,
+        checkPlayback: @escaping @Sendable () async throws -> Void = {},
+        reportProgress: @escaping @Sendable (SessionTranscriptProgress) async -> Void = { _ in }
     ) async throws -> TimedTranscript {
         try limits.validate()
         try bounds.validate()
@@ -133,22 +145,40 @@ struct SessionSpeechTranscriber: Sendable {
             })
         else { throw SpeechFileError.invalidLocalFile }
         let output = Output(bounds: bounds)
-        for track in tracks {
+        let totalDuration = tracks.reduce(0.0) { $0 + $1.duration }
+        let progress = SessionTranscriptionProgressCounter(totalDuration: totalDuration)
+        for (trackOffset, track) in tracks.enumerated() {
             try Task.checkCancellation()
             try checkAuthority()
+            try await checkPlayback()
             try verifyTrack()
             try checkInput()
+            await reportProgress(
+                await progress.beginTrack(
+                    number: trackOffset + 1, count: tracks.count, duration: track.duration))
             // streamCoarse.prepare opens AVAudioFile: the hold and checks above precede that open.
             try await stream(track.url, locale, limits, bounds.groupUTF16 * 4) { run in
                 try Task.checkCancellation()
                 try checkAuthority()
                 try checkInput()
+                try await checkPlayback()
                 try await output.append(run, sourceIndex: track.sourceIndex)
+                if let update = await progress.reportRunEnd(
+                    run.end, trackDuration: track.duration, number: trackOffset + 1, count: tracks.count)
+                {
+                    await reportProgress(update)
+                }
+            }
+            try await checkPlayback()
+            if let update = await progress.finishTrack(number: trackOffset + 1, count: tracks.count) {
+                await reportProgress(update)
             }
         }
         try Task.checkCancellation()
         try checkAuthority()
         try checkInput()
+        try await checkPlayback()
+        await reportProgress(SessionTranscriptProgress(phase: .finalizing))
         let timeline = PlaybackTimeline(
             tracks: tracks.map { AudioTrack(startOffset: $0.start, duration: $0.duration) }, chapters: [])
         let index = try await output.index(timeline: timeline)
@@ -156,6 +186,54 @@ struct SessionSpeechTranscriber: Sendable {
         try checkAuthority()
         try checkInput()
         return index
+    }
+
+    private actor SessionTranscriptionProgressCounter {
+        private let totalDuration: Double
+        private var completedDuration = 0.0
+        private var currentTrackDuration = 0.0
+        private var furthestAudioDuration = 0.0
+        private var lastReportedPercent = -1
+
+        init(totalDuration: Double) { self.totalDuration = totalDuration }
+
+        func beginTrack(number: Int, count: Int, duration: Double) -> SessionTranscriptProgress {
+            currentTrackDuration = duration
+            let previousAudioFraction = completedDuration > 0 ? fraction(completedDuration) : nil
+            return makeProgress(number: number, count: count, fraction: previousAudioFraction)
+        }
+
+        func reportRunEnd(
+            _ end: Double, trackDuration: Double, number: Int, count: Int
+        ) -> SessionTranscriptProgress? {
+            let inTrack = min(max(end, 0), min(trackDuration, currentTrackDuration))
+            furthestAudioDuration = max(furthestAudioDuration, completedDuration + inTrack)
+            let value = fraction(furthestAudioDuration)
+            let percent = value.map { Int($0 * 100) } ?? -1
+            guard percent != lastReportedPercent else { return nil }
+            lastReportedPercent = percent
+            return makeProgress(number: number, count: count, fraction: value)
+        }
+
+        func finishTrack(number: Int, count: Int) -> SessionTranscriptProgress? {
+            completedDuration = min(totalDuration, completedDuration + currentTrackDuration)
+            furthestAudioDuration = max(furthestAudioDuration, completedDuration)
+            let value = fraction(furthestAudioDuration)
+            let percent = value.map { Int($0 * 100) } ?? -1
+            guard percent != lastReportedPercent else { return nil }
+            lastReportedPercent = percent
+            return makeProgress(number: number, count: count, fraction: value)
+        }
+
+        private func fraction(_ audioSeconds: Double) -> Double? {
+            guard totalDuration.isFinite, totalDuration > 0, audioSeconds.isFinite else { return nil }
+            return min(max(audioSeconds / totalDuration, 0), 1)
+        }
+
+        private func makeProgress(number: Int, count: Int, fraction: Double?) -> SessionTranscriptProgress {
+            SessionTranscriptProgress(
+                phase: .transcribing, currentTrack: number, trackCount: count, fractionCompleted: fraction)
+        }
     }
 
     private actor Output {

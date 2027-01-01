@@ -3,6 +3,7 @@ import ABSData
 import ABSPlayback
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ABSAppModel
@@ -61,8 +62,64 @@ struct SessionTranscriptModelTests {
         let current = CurrentPlayback()
         let model = SessionTranscriptModel(playback: current)
         await model.sessionDidStart(context())
+        let key = FakePlaybackControl.key()
         #expect(!model.isAvailable)
-        #expect(!model.generate(for: FakePlaybackControl.key()))
+        #expect(!model.generate(for: key))
+        #expect(model.startIssue(for: key) == .unavailable)
+        #expect(!model.isBusy)
+    }
+
+    @Test(arguments: ["limit", "failure"])
+    func terminalStateFromOneItemDoesNotLeakIntoAnotherItem(kind: String) async throws {
+        let current = CurrentPlayback()
+        let control = FakePlaybackControl()
+        control.load(FakePlaybackControl.bookSession())
+        current.bind(control)
+        let calls = Mutex(0)
+        let model = SessionTranscriptModel(playback: current) { _ in
+            let call = calls.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if call == 1 {
+                if kind == "limit" { throw TranscriptValidationError.limitExceeded }
+                throw URLError(.cannotLoadFromNetwork)
+            }
+            return try transcriptBuffer()
+        }
+        await model.sessionDidStart(context())
+        let first = FakePlaybackControl.key()
+        #expect(model.generate(for: first))
+        await model.waitForAttempt()
+        #expect(model.limitationReached(for: first) == (kind == "limit"))
+        #expect(model.failed(for: first) == (kind == "failure"))
+        if kind == "limit" {
+            model.clearNotice()
+            #expect(model.limitationReached(for: first))  // UI still explains why Generate is disabled.
+        }
+
+        let second = FakePlaybackControl.key(item: "second-book")
+        control.mediaKey = second
+        #expect(!model.limitationReached(for: second))
+        #expect(!model.failed(for: second))
+        #expect(model.notice(for: second) == nil)
+        #expect(model.generate(for: second))
+        await model.waitForAttempt()
+        #expect(model.transcript(for: second) != nil)
+        #expect(model.limitationReached(for: first) == (kind == "limit"))
+        #expect(model.failed(for: first) == (kind == "failure"))
+    }
+
+    @Test func generateExplainsWhenTheLifecycleSessionIsNotReady() {
+        let current = CurrentPlayback()
+        let control = FakePlaybackControl()
+        control.load(FakePlaybackControl.bookSession())
+        current.bind(control)
+        let model = SessionTranscriptModel(playback: current) { _ in try transcriptBuffer() }
+
+        let key = FakePlaybackControl.key()
+        #expect(!model.generate(for: key))
+        #expect(model.startIssue(for: key) == .noActiveSession)
         #expect(!model.isBusy)
     }
 
@@ -144,6 +201,55 @@ struct SessionTranscriptModelTests {
         #expect(control.currentTime == 30)
     }
 
+    @Test func appOwnedAttemptSurvivesTranscriptDismissalAndBackgroundWhileProcessLives() async throws {
+        let current = CurrentPlayback()
+        let control = FakePlaybackControl()
+        control.load(FakePlaybackControl.bookSession())
+        current.bind(control)
+        let gate = TranscriptEngineGate()
+        let model = SessionTranscriptModel(playback: current) { _ in try await gate.run() }
+        let key = FakePlaybackControl.key()
+        await model.sessionDidStart(context())
+        #expect(model.generate(for: key))
+        var entered = gate.entered.stream.makeAsyncIterator()
+        _ = await entered.next()
+
+        model.dismiss(for: key)
+        model.handle(scenePhase: .background)
+        #expect(model.isBusy)
+        #expect(model.generationProgress?.phase == .checkingSession)
+        #expect(!model.generate(for: key))
+
+        await gate.release()
+        await model.waitForAttempt()
+        #expect(!model.isBusy)
+        #expect(model.transcript(for: key) != nil)
+    }
+
+    @Test func explicitCancelLeavesAVisibleCancelledNoticeWithoutPartialTranscript() async throws {
+        let current = CurrentPlayback()
+        let control = FakePlaybackControl()
+        control.load(FakePlaybackControl.bookSession())
+        current.bind(control)
+        let gate = TranscriptEngineGate()
+        let model = SessionTranscriptModel(playback: current) { _ in try await gate.run() }
+        let key = FakePlaybackControl.key()
+        await model.sessionDidStart(context())
+        #expect(model.generate(for: key))
+        var entered = gate.entered.stream.makeAsyncIterator()
+        _ = await entered.next()
+
+        model.cancelByUser()
+        #expect(model.generationProgress?.phase == .cancelling)
+        #expect(model.notice(for: key)?.kind == .cancelled)
+        await gate.release()
+        await model.waitForAttempt()
+
+        #expect(!model.isBusy)
+        #expect(model.notice(for: key)?.kind == .cancelled)
+        #expect(model.transcript(for: key) == nil)
+    }
+
     @Test func onlyOptedInSettledGesturesSeek() async throws {
         let (model, _, control) = try await setup()
         let key = FakePlaybackControl.key()
@@ -199,7 +305,7 @@ struct SessionTranscriptModelTests {
         #expect(control.calls == [.seek(30)])
     }
 
-    @Test(arguments: ["cancel", "background", "end", "sessionABA", "timeline", "binding"])
+    @Test(arguments: ["cancel", "end", "sessionABA", "timeline", "binding"])
     func ignoredCancellationCannotPublishAndOwnsOneDrainingSlot(change: String) async throws {
         let current = CurrentPlayback()
         let control = FakePlaybackControl()
@@ -221,7 +327,6 @@ struct SessionTranscriptModelTests {
         _ = await entered.next()
         switch change {
         case "cancel": model.cancel()
-        case "background": model.handle(scenePhase: .background)
         case "end": await model.sessionWillEnd(.signOut)
         case "sessionABA":
             await model.sessionWillEnd(.switch)
@@ -230,9 +335,12 @@ struct SessionTranscriptModelTests {
         default: current.bind(control)
         }
         #expect(model.isBusy)
+        if change == "end" || change == "sessionABA" {
+            #expect(model.activeKey == nil && model.activeTitle == nil)
+        }
         #expect(!model.generate(for: key))
         #expect(model.transcript(for: key) == nil)
-        if ["cancel", "background", "end", "sessionABA"].contains(change) {
+        if ["cancel", "end", "sessionABA"].contains(change) {
             var events = cancelled.stream.makeAsyncIterator()
             let handlerWasMain = await events.next()
             #expect(handlerWasMain == false)
@@ -339,12 +447,18 @@ struct SessionTranscriptModelTests {
         let control = FakePlaybackControl()
         current.bind(control)
         let model = SessionTranscriptModel(playback: current) { _ in try transcriptBuffer() }
-        #expect(!model.generate(for: FakePlaybackControl.key()))
+        let key = FakePlaybackControl.key()
+        #expect(!model.generate(for: key))
+        #expect(model.startIssue(for: key) == .noActiveSession)
         await model.sessionDidStart(context())
-        #expect(!model.generate(for: FakePlaybackControl.key()))
+        #expect(!model.generate(for: key))
+        #expect(model.startIssue(for: key) == .playbackNotReady)
         control.start(FakePlaybackControl.bookSession())
-        #expect(!model.generate(for: FakePlaybackControl.key()))
+        #expect(!model.generate(for: key))
+        #expect(model.startIssue(for: key) == .playbackNotReady)
         control.load(FakePlaybackControl.bookSession())
-        #expect(!model.generate(for: MediaKey(serverConnectionID: UUID(), libraryItemId: "li_book")))
+        let wrongAccountKey = MediaKey(serverConnectionID: UUID(), libraryItemId: "li_book")
+        #expect(!model.generate(for: wrongAccountKey))
+        #expect(model.startIssue(for: wrongAccountKey) == .differentAccount)
     }
 }

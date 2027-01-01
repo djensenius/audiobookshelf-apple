@@ -53,7 +53,7 @@ final class AppEnvironment {
     let player: PlayerViewModel
     /// Each signed-in account's playback scope and the player's playback (#183).
     let playback: AppPlayback
-    /// Experimental session-memory transcript UI; production generation remains unavailable.
+    /// Experimental session-memory transcript UI and app-owned on-device generation model.
     let transcription: SessionTranscriptModel
     /// The download stack, or `nil` when the store couldn't be opened. Its lifecycle is
     /// launched here, so a launch without a window (CarPlay, a background wake) has an engine.

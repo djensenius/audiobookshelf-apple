@@ -113,21 +113,17 @@ struct TranscriptView: View {
         }
         .task {
             await model.loadSupportedSpeechLocales()
-            let needsDefaultSelection = selectedLocaleIdentifier.isEmpty
-            if needsDefaultSelection,
+            guard selectedLocaleIdentifier.isEmpty,
                 let current = model.supportedSpeechLocales.first(where: {
                     Self.normalizedLocaleID($0.identifier) == Self.normalizedLocaleID(Locale.current.identifier)
                 })
-            {
-                selectedLocaleIdentifier = current.identifier
-            }
-            if !needsDefaultSelection, let selectedLocale {
-                await model.refreshSpeechAssetStatus(for: selectedLocale)
-            }
+            else { return }
+            selectedLocaleIdentifier = current.identifier
         }
-        .onChange(of: selectedLocaleIdentifier) { _, _ in
+        .task(id: selectedLocaleIdentifier) {
+            model.clearStartIssue()
             guard let selectedLocale else { return }
-            Task { await model.refreshSpeechAssetStatus(for: selectedLocale) }
+            await model.refreshSpeechAssetStatus(for: selectedLocale)
         }
         .onChange(of: model.isInstallingSpeechAssets) { wasInstalling, isInstalling in
             guard wasInstalling, !isInstalling, let selectedLocale,
@@ -158,6 +154,8 @@ struct TranscriptView: View {
                         }
                     } else if !model.didLoadSupportedSpeechLocales {
                         ProgressView()
+                            .accessibilityLabel(
+                                Text(verbatim: L10n.string("LabelTranscriptLanguagesLoading")))
                     } else {
                         Picker(selection: $selectedLocaleIdentifier) {
                             Text(verbatim: L10n.string("LabelTranscriptChooseLanguage")).tag("")
@@ -175,12 +173,16 @@ struct TranscriptView: View {
                 }
                 Button {
                     guard let selectedLocale else { return }
-                    model.generate(for: key, locale: selectedLocale)
+                    model.generate(for: key, locale: selectedLocale, itemTitle: title)
                 } label: {
-                    Text(verbatim: L10n.string("ButtonTranscriptGenerate"))
+                    if model.failed(for: key) || model.notice(for: key)?.kind == .playbackChanged {
+                        Text(verbatim: L10n.string("ButtonRetry"))
+                    } else {
+                        Text(verbatim: L10n.string("ButtonTranscriptGenerate"))
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canGenerate)
+                .disabled(!canGenerate || model.limitationReached(for: key))
                 speechAssetActions
             }
             if !model.isAvailable {
@@ -188,20 +190,75 @@ struct TranscriptView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if model.isBusy {
-                ProgressView()
-                Button {
-                    model.cancel()
-                } label: {
-                    Text(verbatim: L10n.string("ButtonCancel"))
+            if model.isBusy, model.activeKey == key {
+                if let progress = model.generationProgress {
+                    VStack(alignment: .leading, spacing: ABSSpacing.small) {
+                        if let fraction = progress.fractionCompleted {
+                            ProgressView(value: fraction)
+                                .accessibilityLabel(Text(verbatim: L10n.string("LabelTranscriptProgress")))
+                                .accessibilityValue(Text(verbatim: Self.progressValue(fraction)))
+                        } else {
+                            ProgressView()
+                                .accessibilityLabel(Text(verbatim: L10n.string("LabelTranscriptInProgress")))
+                        }
+                        Text(
+                            verbatim: Self.runningMessage(
+                                title: model.activeTitle ?? title,
+                                progress: Self.progressMessage(progress))
+                        )
+                        .font(.callout)
+                        if progress.phase != .cancelling {
+                            Text(verbatim: L10n.string("MessageTranscriptCanBrowseWhileGenerating"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    ProgressView()
+                        .accessibilityLabel(Text(verbatim: L10n.string("LabelTranscriptInProgress")))
+                }
+                if model.generationProgress?.phase != .cancelling {
+                    Button {
+                        model.cancelByUser()
+                    } label: {
+                        Text(verbatim: L10n.string("ButtonCancel"))
+                    }
+                }
+            } else if model.isBusy {
+                if let activeTitle = model.activeTitle {
+                    Text(verbatim: L10n.string("MessageTranscriptAnotherItemRunning", activeTitle))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: L10n.string("MessageTranscriptPreviousSessionStopping"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
             }
-            if model.limitationReached {
-                Text(verbatim: L10n.string("MessageTranscriptLimitsReached"))
+            if let notice = model.notice(for: key) {
+                VStack(alignment: .leading, spacing: ABSSpacing.small) {
+                    Text(
+                        verbatim: L10n.string(
+                            "MessageTranscriptNoticeForItem", notice.title ?? title,
+                            Self.noticeMessage(notice.kind))
+                    )
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    Button(L10n.string("ButtonDone")) { model.clearNotice() }
+                        .buttonStyle(.bordered)
+                }
+            } else if !model.isBusy, model.limitationReached(for: key) {
+                Text(verbatim: Self.noticeMessage(.limitationReached))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if !model.isBusy, model.failed(for: key) {
+                Text(verbatim: Self.noticeMessage(.failed))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if model.failed {
-                Text(verbatim: L10n.string("MessageTranscriptGenerationFailed"))
+            if let startIssueMessage {
+                Text(verbatim: startIssueMessage)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
         }
@@ -218,6 +275,64 @@ struct TranscriptView: View {
 
     private var canGenerate: Bool {
         model.isAvailable && !model.isBusy && selectedLocale != nil && effectiveAssetStatus == .installed
+    }
+
+    private var startIssueMessage: String? {
+        switch model.startIssue(for: key) {
+        case .unavailable, .alreadyRunning, .installingSpeechAssets, .none:
+            nil
+        case .noActiveSession, .sessionNotReady:
+            L10n.string("MessageTranscriptSessionNotReady")
+        case .differentAccount:
+            L10n.string("MessageTranscriptDifferentAccount")
+        case .playbackNotReady:
+            L10n.string("MessageTranscriptPlaybackNotReady")
+        }
+    }
+
+    private static func noticeMessage(_ kind: SessionTranscriptNotice.Kind) -> String {
+        switch kind {
+        case .cancelled:
+            L10n.string("MessageTranscriptCancelled")
+        case .failed:
+            L10n.string("MessageTranscriptGenerationFailed")
+        case .limitationReached:
+            L10n.string("MessageTranscriptLimitsReached")
+        case .playbackChanged:
+            L10n.string("MessageTranscriptPlaybackChanged")
+        }
+    }
+
+    static func runningMessage(title: String, progress: String) -> String {
+        L10n.string("MessageTranscriptRunningForItem", title, progress)
+    }
+
+    private static func progressMessage(_ progress: SessionTranscriptProgress) -> String {
+        switch progress.phase {
+        case .checkingSession:
+            return L10n.string("MessageTranscriptCheckingSession")
+        case .preparingAudio:
+            return L10n.string("MessageTranscriptPreparingAudio")
+        case .linkingAudio:
+            return L10n.string("MessageTranscriptLinkingAudio")
+        case .transcribing:
+            guard let track = progress.currentTrack else { return L10n.string("LabelTranscriptInProgress") }
+            if let fraction = progress.fractionCompleted {
+                return L10n.string(
+                    "MessageTranscriptTrackProgress", track.formatted(), progress.trackCount.formatted(),
+                    progressValue(fraction))
+            }
+            return L10n.string(
+                "MessageTranscriptTrackProgressIndeterminate", track.formatted(), progress.trackCount.formatted())
+        case .finalizing:
+            return L10n.string("MessageTranscriptFinalizing")
+        case .cancelling:
+            return L10n.string("MessageTranscriptCancelling")
+        }
+    }
+
+    private static func progressValue(_ fraction: Double) -> String {
+        fraction.formatted(.percent.precision(.fractionLength(0)))
     }
 
     @ViewBuilder private var speechAssetInstallProgress: some View {
@@ -244,6 +359,11 @@ struct TranscriptView: View {
                         Text(verbatim: L10n.string("ButtonTranscriptDownloadSpeechAssets", Self.localeName(locale)))
                     }
                     .disabled(model.isBusy || model.isInstallingSpeechAssets)
+                case .none where model.isRefreshingSpeechAssetStatus(for: locale):
+                    HStack {
+                        ProgressView()
+                        Text(verbatim: L10n.string("MessageTranscriptSpeechAssetsChecking"))
+                    }
                 case .downloading where !model.isInstallingSpeechAssets(for: locale):
                     Text(verbatim: L10n.string("MessageTranscriptSpeechDownloading"))
                         .font(.callout)
@@ -264,7 +384,15 @@ struct TranscriptView: View {
                     Text(verbatim: L10n.string("MessageTranscriptSpeechUnsupported"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                case .downloading, .installed, .none:
+                case .none:
+                    Text(verbatim: L10n.string("MessageTranscriptSpeechUnknown"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button(L10n.string("ButtonRetry")) {
+                        Task { await model.refreshSpeechAssetStatus(for: locale) }
+                    }
+                    .disabled(model.isBusy)
+                case .downloading, .installed:
                     EmptyView()
                 }
                 if model.assetInstallFailed(for: locale) {
