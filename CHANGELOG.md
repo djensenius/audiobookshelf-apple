@@ -13,6 +13,7 @@ entries into a new version section with `mise run release:version` and the tag d
 
 ### Added
 
+- Experimental on-device transcription from a downloaded book without changing playback, with optional player linking for synchronized reading.
 - A native SwiftUI app for iPhone, iPad and Mac, replacing the Capacitor app.
 - Server connection and sign-in, including OpenID Connect, with several saved servers
   and accounts.
