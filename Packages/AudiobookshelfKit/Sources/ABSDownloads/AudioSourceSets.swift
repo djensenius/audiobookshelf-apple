@@ -176,6 +176,7 @@ public final class TranscriptionInputOwner: Sendable {
     private let storage: AudioSnapshotStorage
     private let cancellation: SpeechInputCancellation
     package let binding: LocalAudioSetBinding
+    package var cleanupStorage: AudioSnapshotStorage { storage }
 
     // Only ABSDownloads can mint an owner; construction after hold installation cannot fail.
     init(set: OwnedAudioSnapshotSet, storage: AudioSnapshotStorage, cancellation: SpeechInputCancellation) {
@@ -199,6 +200,10 @@ public final class TranscriptionInputOwner: Sendable {
 
     package func checkSpeechAdmission() throws {
         try set.checkSpeech(nonce: cancellation.nonce)
+    }
+
+    package func checkRetainedInput() throws {
+        try set.checkRetainedInput(nonce: cancellation.nonce)
     }
 
     /// Terminal currency check after the joined scope's cleanup await, not a per-group scan.

@@ -158,8 +158,21 @@ public enum SessionTranscriptStartIssue: Sendable, Equatable {
     case sessionNotReady
 }
 
+public enum SessionTranscriptLimitReason: Sendable, Equatable {
+    case downloadedBookBytes
+    case singleAudioFileBytes
+    case singleAudioFileDuration
+    case trackCount
+    case transcriptOutput
+    case downloadCapacity
+    case downloadMetadata
+}
+
 public struct SessionTranscriptNotice: Sendable, Equatable {
-    public enum Kind: Sendable, Equatable { case cancelled, failed, limitationReached, playbackChanged }
+    public enum Kind: Sendable, Equatable {
+        case cancelled, failed, limitationReached, playbackChanged, sourceChanged, downloadRequired, snapshotBusy,
+            snapshotUnavailable
+    }
 
     public let key: MediaKey
     public let title: String?
@@ -174,6 +187,10 @@ public struct SessionTranscriptNotice: Sendable, Equatable {
 
 enum SessionTranscriptExecutionError: Error, Sendable {
     case playbackChanged
+    case sourceChanged
+    case downloadRequired
+    case snapshotUnavailable
+    case unexpectedCancellation
 }
 
 /// One app-owned attempt and one account- and source-fenced session-memory transcript slot.
@@ -241,21 +258,23 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     @MainActor final class Binding {
-        let control: any PlayerPlaybackControlling
+        let control: (any PlayerPlaybackControlling)?
         let bindingGeneration: Int
         let startGeneration: Int
         let key: MediaKey
         let timeline: PlaybackTimeline
+        let sourceAudioSet: LocalAudioSetBinding?
 
         init(
-            control: any PlayerPlaybackControlling, bindingGeneration: Int, startGeneration: Int,
-            key: MediaKey, timeline: PlaybackTimeline
+            control: (any PlayerPlaybackControlling)?, bindingGeneration: Int, startGeneration: Int,
+            key: MediaKey, timeline: PlaybackTimeline, sourceAudioSet: LocalAudioSetBinding? = nil
         ) {
             self.control = control
             self.bindingGeneration = bindingGeneration
             self.startGeneration = startGeneration
             self.key = key
             self.timeline = timeline
+            self.sourceAudioSet = sourceAudioSet
         }
     }
 
@@ -281,6 +300,7 @@ public final class SessionTranscriptModel: SessionParticipant {
     let production: SessionTranscriptGeneration?
     var session: Session?
     private var slot: Slot?
+    private var linkingSlotGeneration: UInt64?
     private var attemptKey: MediaKey?
     private var attemptSession: Session?
     var attemptTitle: String?
@@ -288,6 +308,7 @@ public final class SessionTranscriptModel: SessionParticipant {
     private var startIssueKey: MediaKey?
     private var failedKey: MediaKey?
     private var limitationKey: MediaKey?
+    private var limitationReasonValue: SessionTranscriptLimitReason?
     private var lastSought: ParagraphID?
     @ObservationIgnored private var testingDidCancelAttempt: (@Sendable () -> Void)?
     @ObservationIgnored private var attempt: TranscriptOwnedAttempt?
@@ -341,6 +362,9 @@ public final class SessionTranscriptModel: SessionParticipant {
 
     public func failed(for key: MediaKey) -> Bool { failed && failedKey == key }
     public func limitationReached(for key: MediaKey) -> Bool { limitationReached && limitationKey == key }
+    public func limitationReason(for key: MediaKey) -> SessionTranscriptLimitReason? {
+        limitationKey == key ? limitationReasonValue : nil
+    }
     public func notice(for key: MediaKey) -> SessionTranscriptNotice? { notice?.key == key ? notice : nil }
 
     public func clearStartIssue() {
@@ -372,9 +396,11 @@ public final class SessionTranscriptModel: SessionParticipant {
         _ = scenePhase
     }
 
-    public func cancel() {
+    public func cancel() { cancel(clearCompletedTranscript: true) }
+
+    private func cancel(clearCompletedTranscript: Bool) {
         generation &+= 1
-        slot = nil
+        if clearCompletedTranscript { slot = nil }
         lastSought = nil
         startIssueValue = nil
         startIssueKey = nil
@@ -396,6 +422,34 @@ public final class SessionTranscriptModel: SessionParticipant {
         failedKey = nil
         limitationReached = false
         limitationKey = nil
+        limitationReasonValue = nil
+    }
+
+    private static func limitReason(for error: any Error) -> SessionTranscriptLimitReason? {
+        if let error = error as? AudioSnapshotError {
+            switch error {
+            case .trackLimitExceeded: .trackCount
+            case .logicalBytesLimitExceeded: .downloadedBookBytes
+            case .capacityUnavailable: .downloadCapacity
+            default: nil
+            }
+        } else if let error = error as? SpeechFileError {
+            switch error {
+            case .fileSizeLimitExceeded, .inputLimitExceeded: .singleAudioFileBytes
+            case .durationLimitExceeded: .singleAudioFileDuration
+            default: nil
+            }
+        } else if (error as? SpeechCoarseGroupError) == .groupLimitExceeded {
+            .transcriptOutput
+        } else if (error as? TranscriptValidationError) == .limitExceeded {
+            .transcriptOutput
+        } else if let error = error as? LocalItemStore.StoreError {
+            error == .audioCaptureTrackLimitExceeded
+                ? .trackCount
+                : error == .audioCaptureLimitExceeded ? .downloadMetadata : nil
+        } else {
+            nil
+        }
     }
 
     /// The user-facing Cancel action records a scoped result before requesting joined cancellation.
@@ -404,7 +458,7 @@ public final class SessionTranscriptModel: SessionParticipant {
         if let attemptKey, isBusy {
             notice = SessionTranscriptNotice(key: attemptKey, title: attemptTitle, kind: .cancelled)
         }
-        cancel()
+        cancel(clearCompletedTranscript: false)
     }
 
     @discardableResult public func generate(
@@ -421,17 +475,27 @@ public final class SessionTranscriptModel: SessionParticipant {
         guard !isInstallingSpeechAssets(for: locale) else { return reject(.installingSpeechAssets) }
         guard let session else { return reject(.noActiveSession) }
         guard session.identity.connectionID == key.serverConnectionID else { return reject(.differentAccount) }
-        guard let binding = capture(key: key) else { return reject(.playbackNotReady) }
-        // Capture the ORIGINAL proof synchronously, before reserving or suspending.
+        // Only the injected engine fixture needs a player timeline. Production always transcribes
+        // the selected downloaded source independently; generation never changes the player.
+        let originalPlayback = engine == nil ? nil : capture(key: key)
+        guard engine == nil || originalPlayback != nil else { return reject(.playbackNotReady) }
+        // Capture the ORIGINAL proof synchronously when the requested book is already loaded.
         let admission = production?.capture(identity: session.identity, sessionID: session.id, locale: locale)
         guard production == nil || admission != nil else { return reject(.sessionNotReady) }
-        cancel()
+        // A revoked or untrusted previous source cannot be linked or displayed. Drop that owner
+        // before the next capture so its revoked candidate can be reaped; keep every valid slot.
+        if let existing = slot, validTranscriptSlot(key: existing.binding.key) == nil { slot = nil }
+        cancel(clearCompletedTranscript: false)
         clearStartIssue()
         notice = nil
         if failedKey == key { failed = false; failedKey = nil }
-        if limitationKey == key { limitationReached = false; limitationKey = nil }
+        if limitationKey == key {
+            limitationReached = false
+            limitationKey = nil
+            limitationReasonValue = nil
+        }
         let token = generation
-        let candidateTitle = itemTitle ?? playback.loadedAudioSet?.item.title
+        let candidateTitle = itemTitle ?? (playback.mediaKey == key ? playback.loadedAudioSet?.item.title : nil)
         let activeTitle = candidateTitle.flatMap { title in
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -441,7 +505,7 @@ public final class SessionTranscriptModel: SessionParticipant {
         attemptKey = key
         attemptSession = session
         attemptTitle = activeTitle
-        let timeline = binding.timeline
+        let timeline = originalPlayback?.timeline
         let engine = engine
         let production = production
         let reportProgress: @Sendable (SessionTranscriptProgress) async -> Void = { [weak self] value in
@@ -450,20 +514,48 @@ public final class SessionTranscriptModel: SessionParticipant {
         let attempt = TranscriptOwnedAttempt(testingDidCancel: testingDidCancelAttempt) {
             [weak self] checkCancellation in
             if let engine {
+                guard let originalPlayback, let timeline else { throw CancellationError() }
                 var buffer = try await engine(timeline)
                 await reportProgress(SessionTranscriptProgress(phase: .finalizing))
                 let index = try buffer.finish(timeline: timeline)
-                return Completed(transcript: index, binding: binding, input: nil, admission: nil)
+                return Completed(transcript: index, binding: originalPlayback, input: nil, admission: nil)
             }
             guard let production, let admission, let self else { throw CancellationError() }
             let prepared = try await self.prepare(
-                production: production, admission: admission, session: session, token: token, original: binding,
-                checkCancellation: checkCancellation, reportProgress: reportProgress)
+                production: production, admission: admission, session: session, token: token, key: key,
+                original: originalPlayback, checkCancellation: checkCancellation, reportProgress: reportProgress)
             do {
                 try checkCancellation()
                 try admission.checkPermission()
-                let index = try await prepared.adapter.transcribe(
-                    prepared.input, checkPlayback: prepared.checkPlayback)
+                let index: TimedTranscript
+                do {
+                    index = try await prepared.adapter.transcribe(
+                        prepared.input, checkPlayback: prepared.checkPlayback)
+                } catch {
+                    let sessionCurrent = await MainActor.run {
+                        self.generation == token && self.session == session && production.isCurrent(admission)
+                    }
+                    if sessionCurrent {
+                        do {
+                            try prepared.input.checkRetainedInput()
+                        } catch let snapshotError as AudioSnapshotError {
+                            switch snapshotError {
+                            case .sourceChanged:
+                                throw SessionTranscriptExecutionError.sourceChanged
+                            case .cacheUnavailable:
+                                throw SessionTranscriptExecutionError.snapshotUnavailable
+                            default:
+                                break
+                            }
+                        }
+                        if error is CancellationError {
+                            // A current attempt with a live source was cancelled internally rather
+                            // than by the user or a source/session fence; don't leave a silent idle state.
+                            throw SessionTranscriptExecutionError.unexpectedCancellation
+                        }
+                    }
+                    throw error
+                }
                 return Completed(
                     transcript: index, binding: prepared.binding, input: prepared.input, admission: admission)
             } catch {
@@ -498,6 +590,18 @@ public final class SessionTranscriptModel: SessionParticipant {
                         case .playbackChanged = attemptError
                     {
                         self.recordPlaybackChanged(key: key, title: activeTitle, generation: token)
+                    } else if let attemptError = error as? SessionTranscriptExecutionError,
+                        case .sourceChanged = attemptError
+                    {
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .sourceChanged)
+                    } else if let attemptError = error as? SessionTranscriptExecutionError,
+                        case .downloadRequired = attemptError
+                    {
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .downloadRequired)
+                    } else if let attemptError = error as? SessionTranscriptExecutionError,
+                        case .snapshotUnavailable = attemptError
+                    {
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .snapshotUnavailable)
                     } else if let error = error as? SpeechFileError, case .unavailable(let status) = error {
                         self.unavailable = status
                         self.unavailableLocaleIdentifier = admission.map { Self.localeKey($0.locale) }
@@ -506,12 +610,16 @@ public final class SessionTranscriptModel: SessionParticipant {
                             self.speechAssetStatuses[localeIdentifier] = status
                             self.speechAssetStatus = status
                         }
-                    } else if (error as? SpeechFileError) == .inputLimitExceeded
-                        || (error as? AudioSnapshotError) == .limitExceeded
-                        || (error as? TranscriptValidationError) == .limitExceeded
-                    {
+                    } else if let error = error as? AudioSnapshotError, error == .sourceChanged {
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .sourceChanged)
+                    } else if let error = error as? AudioSnapshotError, error == .cacheUnavailable {
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .snapshotUnavailable)
+                    } else if let error = error as? AudioSnapshotError, error == .busy {
+                        self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .snapshotBusy)
+                    } else if let limit = Self.limitReason(for: error) {
                         self.limitationReached = true
                         self.limitationKey = key
+                        self.limitationReasonValue = limit
                         self.notice = SessionTranscriptNotice(key: key, title: activeTitle, kind: .limitationReached)
                     } else if !(error is CancellationError) {
                         self.failed = true
@@ -647,7 +755,7 @@ public final class SessionTranscriptModel: SessionParticipant {
         // The transcript sheet is not the owner of generation: the process-level AppEnvironment
         // keeps the attempt running while the listener browses other screens. Explicit Cancel and
         // session retirement still cancel. Closing a stale completed presentation only clears it.
-        guard !isBusy, slot?.binding.key == key, validSlot(key: key) == nil else { return }
+        guard !isBusy, slot?.binding.key == key, validTranscriptSlot(key: key) == nil else { return }
         cancel()
     }
 
@@ -706,13 +814,13 @@ public final class SessionTranscriptModel: SessionParticipant {
     /// Opening another book never retires the completed slot. These are gated reads, not authority
     /// to reuse historical text with a newly bound player or a different arrangement.
     public func transcript(for key: MediaKey) -> TimedTranscript? {
-        validSlot(key: key)?.transcript
+        validTranscriptSlot(key: key)?.transcript
     }
 
     /// Captures the currently valid completed session-memory slot backed by a real issued
     /// `LocalAudioSetBinding`. Fails closed when no valid slot or genuine audio-source identity exists.
     public func captureCurrentSlot() -> CurrentSlotCapture? {
-        guard let slot, validSlot(key: slot.binding.key) != nil, let input = slot.input,
+        guard let slot, validPlaybackSlot(key: slot.binding.key) != nil, let input = slot.input,
             let admission = slot.admission, production?.isCurrent(admission) == true,
             playback.loadedAudioSet === input.binding
         else { return nil }
@@ -744,14 +852,15 @@ public final class SessionTranscriptModel: SessionParticipant {
     func currentTranscriptAndPlaybackTime(
         for capture: CurrentSlotCapture
     ) -> (transcript: TimedTranscript, currentTime: Double)? {
-        guard let slot = currentSlot(for: capture) else { return nil }
-        return (slot.transcript, slot.binding.control.currentTime)
+        guard let slot = currentSlot(for: capture), let control = slot.binding.control else { return nil }
+        return (slot.transcript, control.currentTime)
     }
 
     private func currentSlot(for capture: CurrentSlotCapture) -> Slot? {
         guard ObjectIdentifier(self) == capture.owner, let audioSet = capture.audioSet,
-            let slot = validSlot(key: capture.key), slot.session == capture.session,
+            let slot = validPlaybackSlot(key: capture.key), slot.session == capture.session,
             slot.generation == capture.generation, slot.binding === capture.binding,
+            slot.binding.control != nil,
             let input = slot.input, input.binding === audioSet, playback.loadedAudioSet === audioSet,
             let admission = slot.admission, production?.isCurrent(admission) == true
         else { return nil }
@@ -759,7 +868,7 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     public func currentParagraph(for key: MediaKey) -> ParagraphID? {
-        guard let slot = validSlot(key: key),
+        guard let slot = validPlaybackSlot(key: key), playback.mediaKey == key,
             let cue = slot.transcript.cue(at: playback.currentTime),
             let index = slot.transcript.cues.firstIndex(where: { $0.start == cue.start })
         else { return nil }
@@ -767,11 +876,11 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     public func paragraphIDs(for key: MediaKey) -> [ParagraphID] {
-        validSlot(key: key)?.paragraphIDs ?? []
+        validTranscriptSlot(key: key)?.paragraphIDs ?? []
     }
 
     public func paragraphID(at index: Int, for key: MediaKey) -> ParagraphID? {
-        guard let slot = validSlot(key: key), slot.paragraphIDs.indices.contains(index) else { return nil }
+        guard let slot = validTranscriptSlot(key: key), slot.paragraphIDs.indices.contains(index) else { return nil }
         return slot.paragraphIDs[index]
     }
 
@@ -812,14 +921,15 @@ public final class SessionTranscriptModel: SessionParticipant {
         guard target.isFinite, target >= 0 else { return false }
         // Same MainActor turn as the await; call the CAPTURED control, never the forwarding facade.
         lastSought = id
-        _ = await capture.binding.control.seek(to: target)
+        guard let control = capture.binding.control else { return false }
+        _ = await control.seek(to: target)
         // Nil means superseded. No retry, playback-intent restoration or separate progress write.
         return true
     }
 
     private func seekParagraph(_ id: ParagraphID, for key: MediaKey) async {
-        guard let slot = validSlot(key: key), id.generation == slot.generation,
-            slot.transcript.cues.indices.contains(id.cueIndex)
+        guard let slot = validPlaybackSlot(key: key), let control = slot.binding.control,
+            id.generation == slot.generation, slot.transcript.cues.indices.contains(id.cueIndex)
         else { return }
         let target = slot.transcript.cues[id.cueIndex].start
         // Same MainActor turn as the await; call the CAPTURED control, never the forwarding facade.
@@ -827,15 +937,35 @@ public final class SessionTranscriptModel: SessionParticipant {
             slot.admission.map({ production?.isCurrent($0) == true }) ?? true
         else { return }
         lastSought = id
-        _ = await slot.binding.control.seek(to: target)
+        _ = await control.seek(to: target)
         // Nil means superseded. No retry, playback-intent restoration or separate progress write.
     }
 
-    private func validSlot(key: MediaKey) -> Slot? {
-        guard let slot, slot.session == session, slot.generation == generation,
-            slot.binding.key == key, matches(slot.binding, input: slot.input),
+    private func validTranscriptSlot(key: MediaKey) -> Slot? {
+        // Text validity is independent of the player's current load/start generation. A retained
+        // input stays valid across player changes; only player-linked actions use that extra fence.
+        guard let slot, slot.session == session, slot.binding.key == key,
             slot.admission.map({ production?.isCurrent($0) == true }) ?? true
         else { return nil }
+        if let input = slot.input {
+            guard input.binding.key == key else { return nil }
+            if slot.binding.control == nil, slot.binding.sourceAudioSet !== input.binding { return nil }
+            do { try input.checkRetainedInput() } catch { return nil }
+            return slot
+        }
+        if slot.binding.control == nil {
+            // The user may release the retained audio copy while keeping session-only text.
+            return slot.binding.sourceAudioSet == nil ? slot : nil
+        }
+        // Test-only engine slots have no downloaded owner; retain their exact playback fence.
+        return matches(slot.binding) ? slot : nil
+    }
+
+    private func validPlaybackSlot(key: MediaKey) -> Slot? {
+        guard let slot = validTranscriptSlot(key: key), slot.binding.control != nil,
+            matches(slot.binding, input: slot.input)
+        else { return nil }
+        if let input = slot.input, playback.loadedAudioSet !== input.binding { return nil }
         return slot
     }
 
@@ -848,10 +978,128 @@ public final class SessionTranscriptModel: SessionParticipant {
             startGeneration: playback.startGeneration, key: key, timeline: timeline)
     }
 
+    func captureDownloadedSource(_ input: TranscriptionInputOwner) -> Binding {
+        let audioSet = input.binding
+        let tracks = audioSet.entries.map {
+            AudioTrack(startOffset: $0.track.startOffset, duration: $0.track.duration)
+        }
+        let chapters = audioSet.item.media.chapters.map {
+            Chapter(id: $0.id, start: $0.start, end: $0.end, title: $0.title)
+        }
+        return Binding(
+            control: nil, bindingGeneration: playback.bindingGeneration, startGeneration: playback.startGeneration,
+            key: audioSet.key, timeline: PlaybackTimeline(tracks: tracks, chapters: chapters),
+            sourceAudioSet: audioSet)
+    }
+
+    public func isPlaybackLinked(for key: MediaKey) -> Bool {
+        validPlaybackSlot(key: key) != nil
+    }
+
+    public func hasRetainedSource(for key: MediaKey) -> Bool {
+        guard let slot = validTranscriptSlot(key: key) else { return false }
+        return slot.input != nil
+    }
+
+    public func canReleaseRetainedSource(for key: MediaKey) -> Bool {
+        guard !isBusy, linkingSlotGeneration == nil,
+            let slot = validTranscriptSlot(key: key), let input = slot.input,
+            playback.loadedAudioSet !== input.binding
+        else { return false }
+        return true
+    }
+
+    @discardableResult
+    public func releaseRetainedSource(for key: MediaKey) -> Bool {
+        guard canReleaseRetainedSource(for: key), let slot = validTranscriptSlot(key: key),
+            let input = slot.input
+        else { return false }
+        let detached = Binding(
+            control: nil, bindingGeneration: slot.binding.bindingGeneration,
+            startGeneration: slot.binding.startGeneration, key: slot.binding.key,
+            timeline: slot.binding.timeline)
+        let storage = input.cleanupStorage
+        self.slot = Slot(
+            session: slot.session, binding: detached, generation: slot.generation, transcript: slot.transcript,
+            paragraphIDs: slot.paragraphIDs, input: nil, admission: slot.admission)
+        // This MainActor task runs after the local owner references leave this call, so cleanup
+        // sees the released lease and can remove the private copy without blocking the view update.
+        Task { try? await storage.retryCleanup() }
+        return true
+    }
+
+    public func canLinkTranscriptToCurrentPlayback(for key: MediaKey) -> Bool {
+        guard !isBusy, linkingSlotGeneration == nil,
+            let slot = validTranscriptSlot(key: key), slot.input != nil,
+            playback.phase == .loaded, playback.mediaKey == key
+        else { return false }
+        return true
+    }
+
+    /// After the user explicitly loads this book, adopt the transcript's same
+    /// immutable downloaded bytes so read-along and seeking use the source that was transcribed.
+    @discardableResult
+    public func linkTranscriptToCurrentPlayback(for key: MediaKey) async -> Bool {
+        guard !isBusy, linkingSlotGeneration == nil,
+            let slot = validTranscriptSlot(key: key), slot.binding.key == key,
+            slot.session == session, let input = slot.input, let admission = slot.admission,
+            production?.isCurrent(admission) == true, playback.mediaKey == key,
+            playback.phase == .loaded, let original = capture(key: key)
+        else { return false }
+        let generation = slot.generation
+        linkingSlotGeneration = generation
+        defer {
+            if linkingSlotGeneration == generation { linkingSlotGeneration = nil }
+        }
+        let modelGeneration = self.generation
+        let session = slot.session
+        let linked = await playback.linkAudioSet(input.binding)
+        guard self.generation == modelGeneration, self.session == session,
+            self.slot?.generation == generation, self.slot?.input === input,
+            production?.isCurrent(admission) == true
+        else { return false }
+        do {
+            try input.checkRetainedInput()
+        } catch let snapshotError as AudioSnapshotError {
+            if snapshotError == .sourceChanged {
+                notice = SessionTranscriptNotice(key: key, title: nil, kind: .sourceChanged)
+            } else if snapshotError == .cacheUnavailable {
+                notice = SessionTranscriptNotice(key: key, title: nil, kind: .snapshotUnavailable)
+            }
+            return false
+        } catch {
+            return false
+        }
+        guard linked, self.generation == modelGeneration, self.session == session,
+            production?.isCurrent(admission) == true, self.slot?.generation == generation,
+            self.slot?.input === input, playback.loadedAudioSet === input.binding,
+            let final = capture(key: key), matches(final, input: input)
+        else { return false }
+        self.slot = Slot(
+            session: session, binding: final, generation: generation, transcript: slot.transcript,
+            paragraphIDs: slot.paragraphIDs, input: input, admission: admission)
+        lastSought = nil
+        return original.key == key
+    }
+
     func matches(_ binding: Binding, input: TranscriptionInputOwner? = nil) -> Bool {
-        playback.current === binding.control && playback.bindingGeneration == binding.bindingGeneration
-            && playback.startGeneration == binding.startGeneration && playback.mediaKey == binding.key
-            && playback.timeline == binding.timeline && playback.phase == .loaded
-            && (input.map { playback.loadedAudioSet === $0.binding } ?? true)
+        if let control = binding.control {
+            return playback.current === control && playback.bindingGeneration == binding.bindingGeneration
+                && playback.startGeneration == binding.startGeneration && playback.mediaKey == binding.key
+                && playback.timeline == binding.timeline && playback.phase == .loaded
+                && (input.map { playback.loadedAudioSet === $0.binding } ?? true)
+        }
+        // Standalone generation is fenced by its immutable issued snapshot, not unrelated playback.
+        guard let input, binding.sourceAudioSet === input.binding, input.binding.key == binding.key else {
+            return false
+        }
+        // UI reads and per-group Speech admission stay metadata-only. Full currency scans are
+        // reserved for off-main source opens and track boundaries, not frequent render checks.
+        do {
+            try input.checkRetainedInput()
+            return true
+        } catch {
+            return false
+        }
     }
 }

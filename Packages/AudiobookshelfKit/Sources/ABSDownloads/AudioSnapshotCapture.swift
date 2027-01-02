@@ -116,7 +116,7 @@ struct AudioSnapshotCapture: Sendable {
             tracks = item.media.audioTracks
             chapters = item.media.chapters
         }
-        guard tracks.count <= AudioSnapshotStorage.maximumTracks else { throw AudioSnapshotError.limitExceeded }
+        guard tracks.count <= AudioSnapshotStorage.maximumTracks else { throw AudioSnapshotError.trackLimitExceeded }
         guard item.media.snapshotVersion == LocalMediaSnapshot.currentVersion,
             !tracks.isEmpty, audio.count == tracks.count,
             Set(tracks.map(\.index)).count == tracks.count,
@@ -170,7 +170,7 @@ struct AudioSnapshotCapture: Sendable {
             else { throw AudioSnapshotError.unsafeSource }
             let (sum, overflow) = total.addingReportingOverflow(info.st_size)
             guard !overflow, sum <= AudioSnapshotStorage.maximumLogicalBytes else {
-                throw AudioSnapshotError.limitExceeded
+                throw AudioSnapshotError.logicalBytesLimitExceeded
             }
             total = sum
             lengths.append(info.st_size)

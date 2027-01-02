@@ -204,13 +204,22 @@
             control.timeline = PlaybackTimeline(tracks: [AudioTrack(startOffset: 7, duration: 2)], chapters: [])
             control.linksIssuedAudio = true
             current.bind(control)
+            let originalStartGeneration = control.startGeneration
+            let originalMediaKey = control.mediaKey
+            let originalTime = control.currentTime
+            let originalPlayIntent = control.isPlaybackRequested
             let defaultSpeech: SessionSpeechTranscriber.Stream = { url, _, limits, _, sink in
                 #expect(!generateTestIsOnMainThread())
                 #expect(limits.maxFrames == 16_588_800_000 && limits.maxDuration == 86_400)
-                #expect(limits.maxFileBytes == 4 * 1024 * 1024 * 1024)
+                #expect(limits.maxFileBytes == AudioSnapshotStorage.maximumLogicalBytes)
                 await MainActor.run {
-                    #expect(control.linkCount == 1 && control.startGeneration == 1)
-                    #expect(control.loadedAudioSet?.entries.first?.url == url)
+                    #expect(control.linkCount == 0)
+                    #expect(control.startGeneration == originalStartGeneration)
+                    #expect(control.mediaKey == originalMediaKey)
+                    #expect(control.currentTime == originalTime)
+                    #expect(control.isPlaybackRequested == originalPlayIntent)
+                    #expect(control.loadedAudioSet == nil)
+                    #expect(FileManager.default.fileExists(atPath: url.path))
                 }
                 let file = try AVAudioFile(forReading: url)
                 _ = try SpeechFileTranscriber.inputDuration(
@@ -230,7 +239,272 @@
                 source: source, lifecycle: lifecycle, input: input, control: control, current: current, model: model)
         }
 
-        @Test func explicitGenerateLinksBeforeSpeechAndCapturesPostLinkGeneration() async throws {
+        @Test func downloadedBookCanBeTranscribedWhileAnotherBookKeepsPlaying() async throws {
+            let calls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                calls.withLock { $0 += 1 }
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+            })
+            harness.control.load(FakePlaybackControl.bookSession(item: "currently-playing"), at: 123, playing: true)
+            let playingKey = try #require(harness.control.mediaKey)
+
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+
+            #expect(calls.withLock { $0 } == 1)
+            #expect(harness.control.linkCount == 0)
+            #expect(harness.control.mediaKey == playingKey)
+            #expect(harness.control.currentTime == 123)
+            #expect(harness.control.isPlaybackRequested)
+            #expect(!harness.model.isPlaybackLinked(for: harness.input.key))
+            #expect(harness.model.currentParagraph(for: harness.input.key) == nil)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+
+            // A subsequent capture may be blocked while the standalone snapshot is retained for
+            // later linking. Preserve the prior completed transcript and explain that constraint.
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .snapshotBusy)
+            #expect(calls.withLock { $0 } == 1)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+            #expect(harness.model.paragraphIDs(for: harness.input.key).count == 1)
+            #expect(harness.model.canReleaseRetainedSource(for: harness.input.key))
+            #expect(harness.model.releaseRetainedSource(for: harness.input.key))
+            #expect(!harness.model.hasRetainedSource(for: harness.input.key))
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+            #expect(calls.withLock { $0 } == 2)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+
+            harness.control.load(
+                FakePlaybackControl.bookSession(item: harness.input.key.libraryItemId), at: 11, playing: true)
+            harness.control.mediaKey = harness.input.key
+            #expect(harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
+            #expect(await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key))
+            #expect(harness.model.isPlaybackLinked(for: harness.input.key))
+        }
+
+        @Test func standaloneTranscriptLinksOnlyAfterExplicitLoadAndThenSeeksSameSnapshot() async throws {
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+            })
+            harness.control.load(FakePlaybackControl.bookSession(item: "currently-playing"), at: 123, playing: true)
+            let unrelatedKey = try #require(harness.control.mediaKey)
+
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+            #expect(harness.control.linkCount == 0)
+            #expect(harness.control.mediaKey == unrelatedKey && harness.control.currentTime == 123)
+            #expect(harness.control.isPlaybackRequested)
+            #expect(!harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
+
+            harness.control.load(
+                FakePlaybackControl.bookSession(item: harness.input.key.libraryItemId), at: 11, playing: true)
+            harness.control.mediaKey = harness.input.key
+            #expect(harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
+            #expect(await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key))
+            #expect(harness.model.isPlaybackLinked(for: harness.input.key))
+            #expect(harness.control.linkCount == 1)
+            #expect(harness.control.loadedAudioSet != nil)
+            #expect(harness.control.linkAttemptedURLs == harness.control.loadedAudioSet?.entries.map(\.url))
+            #expect(harness.control.currentTime == 11 && harness.control.isPlaybackRequested)
+            #expect(harness.control.calls.isEmpty)
+
+            let paragraph = try #require(harness.model.paragraphID(at: 0, for: harness.input.key))
+            await harness.model.userRead(paragraph, for: harness.input.key)
+            #expect(harness.control.calls == [.seek(7)])
+            #expect(harness.control.isPlaybackRequested)
+
+            harness.control.clearCalls()
+            harness.control.load(FakePlaybackControl.bookSession(item: "currently-playing"), at: 22, playing: true)
+            harness.control.loadedAudioSet = nil
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+            #expect(!harness.model.isPlaybackLinked(for: harness.input.key))
+            #expect(!harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
+
+            harness.control.load(
+                FakePlaybackControl.bookSession(item: harness.input.key.libraryItemId), at: 33, playing: false)
+            harness.control.mediaKey = harness.input.key
+            #expect(harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
+            #expect(await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key))
+            #expect(harness.model.isPlaybackLinked(for: harness.input.key))
+            #expect(harness.control.currentTime == 33 && !harness.control.isPlaybackRequested)
+
+            harness.control.load(FakePlaybackControl.bookSession(item: "currently-playing"), at: 44, playing: true)
+            harness.control.loadedAudioSet = nil
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+            #expect(harness.model.canReleaseRetainedSource(for: harness.input.key))
+            #expect(harness.model.releaseRetainedSource(for: harness.input.key))
+            #expect(!harness.model.hasRetainedSource(for: harness.input.key))
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+        }
+
+        @Test func revokedCompletedSourceIsReleasedBeforeRetryingGeneration() async throws {
+            let calls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                calls.withLock { $0 += 1 }
+                try await sink(.init(text: "Transcript", start: 0, end: 1))
+            })
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+
+            let closure = harness.input.manager.sourceGate.beginClosing(harness.input.key)
+            _ = harness.input.storage.revokeSlots(for: closure)
+            closure.finish()
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+
+            #expect(calls.withLock { $0 } == 2)
+            #expect(harness.model.notice(for: harness.input.key) == nil)
+            #expect(harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Transcript"])
+        }
+
+        @Test func sourceGateClosureDuringCaptureShowsSourceChangedBeforeSpeech() async throws {
+            let managerAndKey = Mutex<(DownloadManager, MediaKey)?>(nil)
+            let armed = Mutex(false)
+            let hooks = AudioSnapshotNamespace.Hooks(beforeCapture: {
+                let shouldClose = armed.withLock { value in
+                    guard value else { return false }
+                    value = false
+                    return true
+                }
+                guard shouldClose, let (manager, key) = managerAndKey.withLock({ $0 }) else { return }
+                let closure = manager.sourceGate.beginClosing(key)
+                closure.finish()
+            })
+            let speechCalls = Mutex(0)
+            let harness = try await setup(
+                hooks: hooks,
+                speech: { _, _, _, _, _ in
+                    speechCalls.withLock { $0 += 1 }
+                })
+            managerAndKey.withLock { $0 = (harness.input.manager, harness.input.key) }
+            armed.withLock { $0 = true }
+
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .sourceChanged)
+            #expect(speechCalls.withLock { $0 } == 0)
+            #expect(!harness.model.isBusy)
+        }
+
+        @Test func gateClosureDuringVerifyIssuedBusyRaceReportsSourceChanged() async throws {
+            let captured = Mutex<(DownloadManager, AudioSnapshotStorage, MediaKey)?>(nil)
+            let armed = Mutex(false)
+            let hooks = AudioSnapshotNamespace.Hooks(beforeCurrency: {
+                let shouldClose = armed.withLock { value in
+                    guard value else { return false }
+                    value = false
+                    return true
+                }
+                guard shouldClose, let (manager, storage, key) = captured.withLock({ $0 }) else { return }
+                let closure = manager.sourceGate.beginClosing(key)
+                _ = storage.revokeSlots(for: closure)
+                closure.finish()
+            })
+            let speechCalls = Mutex(0)
+            let harness = try await setup(
+                hooks: hooks,
+                speech: { _, _, _, _, _ in
+                    speechCalls.withLock { $0 += 1 }
+                })
+            captured.withLock { $0 = (harness.input.manager, harness.input.storage, harness.input.key) }
+            armed.withLock { $0 = true }
+
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .sourceChanged)
+            #expect(speechCalls.withLock { $0 } == 0)
+        }
+
+        @Test func cacheUnavailableAfterJoinedSpeechExplainsRecovery() async throws {
+            let gate = GenerateGate()
+            let failCurrencyCheck = Mutex(false)
+            let hooks = AudioSnapshotNamespace.Hooks(beforeCurrency: {
+                if failCurrencyCheck.withLock({ $0 }) { throw AudioSnapshotError.unsafeSource }
+            })
+            let harness = try await setup(
+                hooks: hooks,
+                speech: { _, _, _, _, sink in
+                    try await sink(.init(text: "Cache check", start: 0, end: 1))
+                    await gate.wait()
+                })
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            failCurrencyCheck.withLock { $0 = true }
+            await gate.open()
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .snapshotUnavailable)
+            #expect(!harness.model.failed(for: harness.input.key))
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+        }
+
+        @Test func revokingStandaloneAudioDuringSpeechShowsSourceChangedNotice() async throws {
+            let gate = GenerateGate()
+            let harness = try await setup(speech: { _, _, _, _, _ in await gate.wait() })
+            harness.control.load(FakePlaybackControl.bookSession(item: "currently-playing"), at: 42, playing: true)
+            let unrelatedKey = try #require(harness.control.mediaKey)
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+
+            let closure = harness.input.manager.sourceGate.beginClosing(harness.input.key)
+            _ = harness.input.storage.revokeSlots(for: closure)
+            closure.finish()
+            await gate.open()
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .sourceChanged)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.control.mediaKey == unrelatedKey && harness.control.currentTime == 42)
+            #expect(harness.control.isPlaybackRequested)
+            #expect(!harness.model.isBusy)
+            try await harness.input.storage.retryCleanup()
+        }
+
+        @Test func revocationDuringPlayerLinkReportsSourceChangedBeforeSpeech() async throws {
+            let gate = GenerateGate()
+            let speechCalls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                speechCalls.withLock { $0 += 1 }
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+            })
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            #expect(speechCalls.withLock { $0 } == 1)
+            #expect(harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
+
+            harness.control.linkHold = {
+                await gate.wait()
+                harness.control.linkRefusesWithoutChange = true
+            }
+            let link = Task { await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key) }
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+            let closure = harness.input.manager.sourceGate.beginClosing(harness.input.key)
+            _ = harness.input.storage.revokeSlots(for: closure)
+            closure.finish()
+            await gate.open()
+
+            let linked = await link.value
+            #expect(!linked)
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .sourceChanged)
+            #expect(speechCalls.withLock { $0 } == 1)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(!harness.model.isPlaybackLinked(for: harness.input.key))
+        }
+
+        @Test func generateFromLoadedItemDoesNotRelinkUntilUserExplicitlyLinks() async throws {
             let harness = try await setup()
             let requests = StubURLProtocol.requests(host: harness.source.host).count
             let start = harness.current.startGeneration
@@ -242,13 +516,20 @@
             #expect(!harness.model.generate(for: harness.input.key))
             #expect(harness.model.startIssue(for: harness.input.key) == .alreadyRunning)
             await harness.model.waitForAttempt()
-            #expect(harness.current.startGeneration == start + 1)
-            #expect(harness.control.linkCount == 1)
-            #expect(harness.current.loadedAudioSet != nil)
+            #expect(harness.current.startGeneration == start)
+            #expect(harness.control.linkCount == 0)
+            #expect(harness.current.loadedAudioSet == nil)
             #expect(
                 harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Genuine captured audio"]
             )
             #expect(harness.model.transcript(for: harness.input.key)?.cues.first?.start == 7)
+            #expect(harness.control.currentTime == 7.5 && !harness.control.isPlaybackRequested)
+            #expect(harness.control.calls.isEmpty)
+            #expect(harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
+
+            #expect(await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key))
+            #expect(harness.current.startGeneration == start + 1)
+            #expect(harness.control.linkCount == 1 && harness.current.loadedAudioSet != nil)
             #expect(harness.control.currentTime == 7.5 && !harness.control.isPlaybackRequested)
             let id = try #require(harness.model.paragraphID(at: 0, for: harness.input.key))
             await harness.model.userRead(id, for: harness.input.key)
@@ -278,6 +559,49 @@
             #expect(harness.model.transcript(for: harness.input.key) != nil)
         }
 
+        @Test func missingDownloadedAudioGetsSpecificActionableNotice() async throws {
+            let harness = try await setup(speech: { _, _, _, _, _ in
+                Issue.record("Speech must not start for an item without a local download")
+            })
+            let missingKey = MediaKey(
+                serverConnectionID: harness.input.key.serverConnectionID, libraryItemId: "not-downloaded")
+
+            #expect(harness.model.generate(for: missingKey, itemTitle: "Missing book"))
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.notice(for: missingKey)?.kind == .downloadRequired)
+            #expect(!harness.model.isBusy)
+            #expect(harness.control.linkCount == 0)
+            #expect(harness.control.calls.isEmpty)
+            #expect(harness.model.transcript(for: missingKey) == nil)
+        }
+
+        @Test func occupiedSnapshotSlotExplainsWhyDownloadedGenerationCouldNotStart() async throws {
+            let speechCalls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, _ in
+                speechCalls.withLock { $0 += 1 }
+            })
+            let retained = try await harness.input.issue()
+
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .snapshotBusy)
+            #expect(speechCalls.withLock { $0 } == 0)
+            #expect(!harness.model.isBusy)
+            await retained.abandonBeforeStart()
+        }
+
+        @Test func unexpectedSpeechCancellationShowsFailureInsteadOfSilentIdle() async throws {
+            let harness = try await setup(speech: { _, _, _, _, _ in throw CancellationError() })
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.failed(for: harness.input.key))
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .failed)
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+        }
+
         @Test func unavailableSessionAdmissionIsExplainedBeforeAudioCapture() async throws {
             let harness = try await setup()
             let key = harness.input.key
@@ -289,27 +613,30 @@
             #expect(harness.model.transcript(for: key) == nil)
         }
 
-        @Test func playbackChangesDuringCredentialCheckAreReportedBeforeAudioCapture() async throws {
+        @Test func playbackChangesDuringCredentialCheckDoNotAffectStandaloneGeneration() async throws {
             let gate = GenerateGate()
-            let harness = try await setup(beforeCredentialRead: { await gate.wait() })
+            let calls = Mutex(0)
+            let harness = try await setup(
+                beforeCredentialRead: { await gate.wait() },
+                speech: { _, _, _, _, sink in
+                    calls.withLock { $0 += 1 }
+                    try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+                })
             let key = harness.input.key
             #expect(harness.model.generate(for: key))
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()
 
-            harness.current.bind(harness.control)
-            for _ in 0..<1_000 where harness.model.notice(for: key)?.kind != .playbackChanged {
-                await Task.yield()
-            }
-            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
-            #expect(harness.model.isBusy)
-            #expect(harness.control.linkCount == 0)
-
+            harness.control.load(FakePlaybackControl.bookSession(item: "changed-during-check"), at: 321, playing: true)
+            let changedKey = try #require(harness.control.mediaKey)
             await gate.open()
             await harness.model.waitForAttempt()
-            #expect(!harness.model.isBusy)
-            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
-            #expect(harness.control.linkCount == 0)
+
+            #expect(harness.model.notice(for: key) == nil)
+            #expect(calls.withLock { $0 } == 1)
+            #expect(harness.model.transcript(for: key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+            #expect(harness.control.mediaKey == changedKey && harness.control.currentTime == 321)
+            #expect(harness.control.isPlaybackRequested && harness.control.linkCount == 0)
         }
 
         @Test func credentialAwaitRetainsOriginalActivationEvenWhenLifecycleStillLooksReady() async throws {
@@ -399,153 +726,111 @@
             #expect(!harness.model.isBusy)
         }
 
-        // Cancel-sensitive orchestration fake, NOT a real-coordinator runtime qualification.
-        @Test(arguments: ["cancel", "pause", "stop", "activation", "rebind"])
-        func staleDuringExplicitLinkAbandonsBeforeSpeech(change: String) async throws {
+        @Test func changingPlayerAudioDoesNotCancelStandaloneGeneration() async throws {
             let gate = GenerateGate()
             let calls = Mutex(0)
-            let cancelled = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            let harness = try await setup(
-                didCancel: {
-                    cancelled.continuation.yield(Thread.isMainThread)
-                    cancelled.continuation.finish()
-                }, speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
-            harness.control.isPlaying = true
-            harness.control.isPlaybackRequested = true
-            harness.control.linkHold = { await gate.wait() }
-            #expect(harness.model.generate(for: harness.input.key))
-            var entered = gate.entered.stream.makeAsyncIterator()
-            _ = await entered.next()
-            switch change {
-            case "cancel": harness.model.cancel()
-            case "pause":
-                harness.model.cancel()
-                harness.control.pause()
-            case "stop":
-                harness.model.cancel()
-                harness.control.stop(reason: .user)
-            case "activation": harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
-            default: harness.current.bind(harness.control)
-            }
-            if ["cancel", "pause", "stop"].contains(change) {
-                var acknowledgments = cancelled.stream.makeAsyncIterator()
-                // Actual worker.cancel() returned while the link is STILL held. No sleep/poll.
-                let handlerWasMain = await acknowledgments.next()
-                #expect(handlerWasMain == false)
-            }
-            #expect(harness.model.isBusy)
-            #expect(!harness.model.generate(for: harness.input.key))
-            await gate.open()
-            await harness.model.waitForAttempt()
-            #expect(!harness.control.linkTaskWasCancelled)
-            #expect(calls.withLock { $0 } == 0)
-            #expect(!harness.model.isBusy && harness.model.transcript(for: harness.input.key) == nil)
-            if change == "stop" {
-                #expect(harness.control.phase == .idle && harness.control.loadedAudioSet == nil)
-                #expect(!harness.control.isPlaybackRequested && harness.control.calls == [.stop(.user)])
-            } else {
-                #expect(harness.control.phase == .loaded && harness.control.loadedAudioSet != nil)
-                #expect(harness.control.isPlaybackRequested == (change != "pause"))
-                #expect(harness.control.isPlaying == (change != "pause"))
-                #expect(harness.control.currentTime == 7.5)
-                #expect(harness.control.calls == (change == "pause" ? [.pause] : []))
-            }
-            // The player may retain the binding, but never a never-started Speech hold.
-            let urls = harness.control.linkAttemptedURLs
-            harness.control.loadedAudioSet = nil
-            try await harness.input.storage.retryCleanup()
-            #expect(!urls.isEmpty && urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
-            let next = try await harness.input.issue()
-            await next.abandonBeforeStart()
-        }
-
-        @Test func dismissDuringStartingLinkKeepsTheAppOwnedAttemptAlive() async throws {
-            let gate = GenerateGate()
-            let calls = Mutex(0)
-            let harness = try await setup(speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
-            harness.control.linkHold = { [weak control = harness.control] in
-                guard let control else { return }
-                control.phase = .starting
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                calls.withLock { $0 += 1 }
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
                 await gate.wait()
-                control.phase = .loaded
-            }
+            })
+            harness.control.load(FakePlaybackControl.bookSession(item: "currently-playing"), at: 123, playing: true)
+            let firstKey = try #require(harness.control.mediaKey)
             #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()
-            #expect(harness.current.phase == .starting && harness.model.capture(key: harness.input.key) == nil)
+
+            harness.control.load(FakePlaybackControl.bookSession(item: "changed-during-speech"), at: 456, playing: true)
+            let changedKey = try #require(harness.control.mediaKey)
+            await gate.open()
+            await harness.model.waitForAttempt()
+
+            #expect(firstKey != changedKey)
+            #expect(harness.control.mediaKey == changedKey && harness.control.currentTime == 456)
+            #expect(harness.control.isPlaybackRequested && harness.control.linkCount == 0)
+            #expect(calls.withLock { $0 } == 1)
+            #expect(harness.model.notice(for: harness.input.key) == nil)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+        }
+
+        @Test func dismissDuringStandaloneGenerationKeepsTheAppOwnedAttemptAlive() async throws {
+            let gate = GenerateGate()
+            let calls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                calls.withLock { $0 += 1 }
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+                await gate.wait()
+            })
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
             #expect(harness.model.activeKey == harness.input.key)
             #expect(harness.model.activeTitle == "Generated book")
             let generation = harness.model.generation
-            let other = MediaKey(
-                serverConnectionID: harness.input.key.serverConnectionID, libraryItemId: "other")
-            harness.model.dismiss(for: other)
             harness.model.dismiss(for: harness.input.key)
             #expect(harness.model.generation == generation && harness.model.isBusy)
             #expect(!harness.model.generate(for: harness.input.key))
 
             await gate.open()
             await harness.model.waitForAttempt()
-            #expect(!harness.model.isBusy && !harness.control.linkTaskWasCancelled)
-            #expect(harness.control.phase == .loaded && harness.control.loadedAudioSet != nil)
+            #expect(!harness.model.isBusy)
+            #expect(harness.control.linkCount == 0 && harness.control.calls.isEmpty)
             #expect(calls.withLock { $0 } == 1)
-            #expect(harness.model.transcript(for: harness.input.key) != nil)
-            let urls = harness.control.linkAttemptedURLs
-            await harness.model.sessionWillEnd(.signOut)
-            harness.control.loadedAudioSet = nil
-            try await harness.input.storage.retryCleanup()
-            #expect(!urls.isEmpty && urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
         }
 
-        @Test func sameItemRestartDuringLinkGetsPlaybackChangedNotice() async throws {
-            let speechCalls = Mutex(0)
-            let harness = try await setup(speech: { _, _, _, _, _ in speechCalls.withLock { $0 += 1 } })
-            harness.control.linkHold = { [weak control = harness.control] in
-                control?.start(FakePlaybackControl.bookSession())
-            }
-
+        @Test func restartingCurrentPlayerDuringStandaloneSpeechDoesNotRelink() async throws {
+            let gate = GenerateGate()
+            let calls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                calls.withLock { $0 += 1 }
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+                await gate.wait()
+            })
             #expect(harness.model.generate(for: harness.input.key))
+            var entered = gate.entered.stream.makeAsyncIterator()
+            _ = await entered.next()
+
+            harness.control.start(FakePlaybackControl.bookSession(), at: 9)
+            await gate.open()
             await harness.model.waitForAttempt()
 
-            #expect(speechCalls.withLock { $0 } == 0)
-            #expect(harness.model.notice(for: harness.input.key)?.kind == .playbackChanged)
-            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(calls.withLock { $0 } == 1)
+            #expect(harness.control.linkCount == 0)
+            #expect(harness.control.phase == .starting && harness.control.isPlaybackRequested)
+            #expect(harness.model.notice(for: harness.input.key) == nil)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
         }
 
-        @Test func playbackRebindCancelsSpeechAndLeavesAVisibleScopedNotice() async throws {
+        @Test func playbackRebindDuringStandaloneSpeechDoesNotHideCompletedText() async throws {
             let gate = GenerateGate()
-            let speech: SessionSpeechTranscriber.Stream = { _, _, _, _, sink in
-                try await sink(.init(text: "first", start: 0, end: 0.5))
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
                 await gate.wait()
-                try await sink(.init(text: "stale", start: 0.5, end: 1))
-            }
-            let harness = try await setup(speech: speech)
+            })
             let key = harness.input.key
             #expect(harness.model.generate(for: key))
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()
 
             harness.current.bind(harness.control)  // Same object, new binding generation.
-            for _ in 0..<1_000 where harness.model.notice(for: key)?.kind != .playbackChanged {
-                await Task.yield()
-            }
-            #expect(harness.model.generationProgress?.phase == .cancelling)
-            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
-            #expect(harness.model.isBusy)
-
             await gate.open()
             await harness.model.waitForAttempt()
 
             #expect(!harness.model.isBusy)
-            #expect(harness.model.notice(for: key)?.kind == .playbackChanged)
-            #expect(!harness.model.failed(for: key))
-            #expect(harness.model.transcript(for: key) == nil)
-            #expect(harness.control.calls.isEmpty)
+            #expect(harness.model.notice(for: key) == nil)
+            #expect(harness.model.transcript(for: key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+            #expect(harness.control.linkCount == 0 && harness.control.calls.isEmpty)
         }
 
-        @Test func sameMetadataDifferentGenuineBindingCannotReadOrSeekAndDismissReleasesSlotOwner() async throws {
+        @Test func sameMetadataDifferentGenuineBindingKeepsTextButCannotReadOrSeek() async throws {
             let harness = try await setup()
             #expect(harness.model.generate(for: harness.input.key))
             await harness.model.waitForAttempt()
+            #expect(await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key))
             let id = try #require(harness.model.paragraphID(at: 0, for: harness.input.key))
             weak var original = harness.control.loadedAudioSet
             let other = try await GenerateInput(
@@ -556,13 +841,15 @@
             #expect(input.binding.entries.map(\.track) == harness.control.loadedAudioSet?.entries.map(\.track))
             harness.control.loadedAudioSet = input.binding
             #expect(original != nil)  // The completed slot still owns its ORIGINAL issued input.
-            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
             #expect(harness.model.currentParagraph(for: harness.input.key) == nil)
-            #expect(harness.model.paragraphIDs(for: harness.input.key).isEmpty)
+            #expect(harness.model.paragraphIDs(for: harness.input.key).count == 1)
             await harness.model.userRead(id, for: harness.input.key)
             #expect(harness.control.calls.isEmpty)
-            harness.model.dismiss(for: harness.input.key)
+            #expect(harness.model.canReleaseRetainedSource(for: harness.input.key))
+            #expect(harness.model.releaseRetainedSource(for: harness.input.key))
             #expect(original == nil)
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
             #expect(harness.control.loadedAudioSet === input.binding)
         }
 
@@ -571,6 +858,7 @@
             let harness = try await setup()
             #expect(harness.model.generate(for: harness.input.key))
             await harness.model.waitForAttempt()
+            #expect(await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key))
             weak var binding = harness.control.loadedAudioSet
             let urls = try #require(binding).entries.map(\.url)
             let generation = harness.model.generation
@@ -895,59 +1183,65 @@
             await harness.model.waitForAttempt()
         }
 
-        @Test func pendingPlayRefusalDuringLinkGetsPlaybackChangedNotice() async throws {
+        @Test func pendingPlayRefusalDuringExplicitLinkKeepsTranscriptWithoutSeeking() async throws {
             let speechCalls = Mutex(0)
-            let harness = try await setup(speech: { _, _, _, _, _ in speechCalls.withLock { $0 += 1 } })
-            harness.control.linkHold = { [weak control = harness.control] in
-                control?.pendingPlayKey = MediaKey(
-                    serverConnectionID: UUID(), libraryItemId: "another-item")
-            }
-
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                speechCalls.withLock { $0 += 1 }
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+            })
             #expect(harness.model.generate(for: harness.input.key))
             await harness.model.waitForAttempt()
+            harness.control.pendingPlayKey = MediaKey(
+                serverConnectionID: UUID(), libraryItemId: "another-item")
 
-            #expect(speechCalls.withLock { $0 } == 0)
+            let linked = await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key)
+            #expect(!linked)
+            #expect(speechCalls.withLock { $0 } == 1)
             #expect(harness.control.linkCount == 1)
             #expect(harness.control.loadedAudioSet == nil)
             #expect(!harness.model.failed(for: harness.input.key))
-            #expect(harness.model.notice(for: harness.input.key)?.kind == .playbackChanged)
-            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+            #expect(harness.control.calls.isEmpty)
         }
 
-        @Test func unchangedLinkRefusalIsReportedAsFailureWithoutSpeech() async throws {
-            let calls = Mutex(0)
-            let harness = try await setup(speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
+        @Test func unchangedExplicitLinkRefusalPreservesTranscriptAndPlayback() async throws {
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+            })
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
             harness.control.linkRefusesWithoutChange = true
 
-            #expect(harness.model.generate(for: harness.input.key))
-            await harness.model.waitForAttempt()
-
-            #expect(calls.withLock { $0 } == 0)
+            let linked = await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key)
+            #expect(!linked)
             #expect(harness.control.linkCount == 1)
-            #expect(harness.control.phase == .loaded)
-            #expect(harness.control.loadedAudioSet == nil)
+            #expect(harness.control.phase == .loaded && harness.control.loadedAudioSet == nil)
             #expect(!harness.model.isBusy && harness.control.calls.isEmpty)
             #expect(harness.control.startGeneration == 0)
-            #expect(harness.model.failed(for: harness.input.key))
-            #expect(harness.model.notice(for: harness.input.key)?.kind == .failed)
-            #expect(harness.model.transcript(for: harness.input.key) == nil)
-            let next = try await harness.input.issue()
-            await next.abandonBeforeStart()
+            #expect(!harness.model.failed(for: harness.input.key))
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
         }
 
-        @Test func linkFailureHasNoSpeechSeekOrOrdinaryFallback() async throws {
-            let calls = Mutex(0)
-            let harness = try await setup(speech: { _, _, _, _, _ in calls.withLock { $0 += 1 } })
-            harness.control.linkFails = true
+        @Test func explicitLinkFailureHasNoSpeechSeekOrOrdinaryFallback() async throws {
+            let speechCalls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                speechCalls.withLock { $0 += 1 }
+                try await sink(.init(text: "Standalone transcript", start: 0, end: 1))
+            })
             #expect(harness.model.generate(for: harness.input.key))
             await harness.model.waitForAttempt()
+            harness.control.linkFails = true
+
+            let linked = await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key)
+            #expect(!linked)
             #expect(harness.control.phase == .unloaded)
-            #expect(harness.model.notice(for: harness.input.key)?.kind == .playbackChanged)
+            #expect(harness.model.notice(for: harness.input.key) == nil)
             #expect(!harness.model.isBusy)
-            #expect(harness.model.transcript(for: harness.input.key) == nil)
-            #expect(calls.withLock { $0 } == 0 && harness.control.calls.isEmpty)
-            let next = try await harness.input.issue()
-            await next.abandonBeforeStart()
+            #expect(
+                harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Standalone transcript"])
+            #expect(speechCalls.withLock { $0 } == 1 && harness.control.calls.isEmpty)
         }
 
         @Test(arguments: [SpeechAssetStatus.unsupported, .supported, .downloading, .unknown])
@@ -973,29 +1267,44 @@
             #expect(harness.control.calls.isEmpty && harness.control.currentTime == 7.5)
         }
 
-        @Test(arguments: ["file", "snapshot", "transcript"])
+        @Test(arguments: ["file", "snapshot", "tracks", "duration", "transcript", "capacity", "metadata", "group"])
         func limitRefusalIsTypedAndNeverReturnsPartialText(kind: String) async throws {
-            // Error classification only: the Speech-boundary injection is NOT a large-file capture test.
+            // This checks classification at the production error boundary, not physical limit behavior.
+            let expectedReason: SessionTranscriptLimitReason
+            switch kind {
+            case "snapshot": expectedReason = .downloadedBookBytes
+            case "tracks": expectedReason = .trackCount
+            case "duration": expectedReason = .singleAudioFileDuration
+            case "transcript", "group": expectedReason = .transcriptOutput
+            case "capacity": expectedReason = .downloadCapacity
+            case "metadata": expectedReason = .downloadMetadata
+            default: expectedReason = .singleAudioFileBytes
+            }
             let harness = try await setup(speech: { _, _, _, _, _ in
                 switch kind {
-                case "snapshot": throw AudioSnapshotError.limitExceeded
+                case "snapshot": throw AudioSnapshotError.logicalBytesLimitExceeded
+                case "tracks": throw LocalItemStore.StoreError.audioCaptureTrackLimitExceeded
+                case "duration": throw SpeechFileError.durationLimitExceeded
                 case "transcript": throw TranscriptValidationError.limitExceeded
-                default: throw SpeechFileError.inputLimitExceeded
+                case "capacity": throw AudioSnapshotError.capacityUnavailable
+                case "metadata": throw LocalItemStore.StoreError.audioCaptureLimitExceeded
+                case "group": throw SpeechCoarseGroupError.groupLimitExceeded
+                default: throw SpeechFileError.fileSizeLimitExceeded
                 }
             })
             #expect(harness.model.generate(for: harness.input.key))
             await harness.model.waitForAttempt()
             #expect(harness.model.limitationReached && !harness.model.failed)
+            #expect(harness.model.limitationReason(for: harness.input.key) == expectedReason)
             #expect(!harness.model.isBusy && harness.model.transcript(for: harness.input.key) == nil)
             #expect(harness.control.calls.isEmpty)
-            let urls = try #require(harness.control.loadedAudioSet).entries.map(\.url)
-            harness.control.loadedAudioSet = nil
+            #expect(harness.control.loadedAudioSet == nil)
             try await harness.input.storage.retryCleanup()
-            #expect(urls.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+            let namespace = harness.input.root.appending(path: "Data/Library/Caches/AudioSourceSets-v2")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: namespace.path).isEmpty)
         }
 
-        @Test(arguments: ["activation", "rebind"])
-        func ignoredSpeechBoundaryCannotPublishAfterAwait(change: String) async throws {
+        @Test func ignoredSpeechBoundaryCannotPublishAfterAccountRevocation() async throws {
             let gate = GenerateGate()
             let harness = try await setup(speech: { _, _, _, _, sink in
                 await gate.wait()
@@ -1004,11 +1313,7 @@
             #expect(harness.model.generate(for: harness.input.key))
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()
-            if change == "activation" {
-                harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
-            } else {
-                harness.current.bind(harness.control)
-            }
+            harness.source.accounts.endActivation(of: harness.input.key.serverConnectionID)
             #expect(harness.model.isBusy)
             #expect(!harness.model.generate(for: harness.input.key))
             await gate.open()

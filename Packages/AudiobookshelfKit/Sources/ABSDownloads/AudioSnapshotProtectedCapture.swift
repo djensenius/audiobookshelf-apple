@@ -32,7 +32,7 @@ extension AudioSnapshotCapture {
         func checkAdmission() throws {
             try Task.checkCancellation()
             try namespace.checkCreating(directory)
-            guard gate.validate(admission, files: paths) else { throw AudioSnapshotError.busy }
+            guard gate.validate(admission, files: paths) else { throw AudioSnapshotError.sourceChanged }
         }
         // Test-only suspension after ALL FDs open; outside store/item holds and all locks.
         if let barrier = namespace.hooks.beforeProtectedCopy { try await barrier() }

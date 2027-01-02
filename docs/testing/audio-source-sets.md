@@ -543,11 +543,12 @@ Static source evidence in `ABSData/Stores/LocalItemStore.swift`:
   publication has no new metadata-size/track cap.
 - Capture adds account/replacement/file checks, bounded post-materialization
   traversal/encoding and DTO file sorting, then the caller's file operations.
-  The new early selected-book limit refuses >128 tracks before `perform`, keeping
-  the downstream source-count ceiling but changing the error visible to internal
-  capture callers: `LocalItemStore.StoreError.audioCaptureLimitExceeded` now escapes
-  instead of the later `AudioSnapshotError.limitExceeded`. This earlier typed store
-  failure is intentional; no Data-to-Downloads error mapping/dependency is added.
+  The early selected-book limit refuses >128 tracks before `perform`, keeping the
+  downstream source-count ceiling. That guard now throws the distinct
+  `LocalItemStore.StoreError.audioCaptureTrackLimitExceeded`, so transcription can
+  report the track-count bound instead of a generic metadata limit. Other metadata
+  bounds still use `audioCaptureLimitExceeded`; no Data-to-Downloads mapping/dependency
+  is added.
   Ordinary reads/downloads are unchanged, and C admission remains OFF. A selected
   podcast episode has one source; its containing podcast's episode count is NOT
   capped at 128. Both metadata/track guards are AFTER materialization, not allocation

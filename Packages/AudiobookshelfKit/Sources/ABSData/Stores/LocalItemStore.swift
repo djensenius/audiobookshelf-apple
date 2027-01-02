@@ -22,6 +22,7 @@ import SwiftData
         case audioCaptureAccountMismatch
         case audioReplacementPending
         case audioCaptureLimitExceeded
+        case audioCaptureTrackLimitExceeded
         case audioCaptureInvalidMetadata
     }
 
@@ -277,7 +278,7 @@ import SwiftData
         if key.episodeId == nil, model.mediaTypeValue == .book,
             media.audioTracks.count > Self.maximumAudioCaptureTracks
         {
-            throw StoreError.audioCaptureLimitExceeded
+            throw StoreError.audioCaptureTrackLimitExceeded
         }
         try AudioCaptureMetadata.validate(media)
         let item = LocalLibraryItemDTO(

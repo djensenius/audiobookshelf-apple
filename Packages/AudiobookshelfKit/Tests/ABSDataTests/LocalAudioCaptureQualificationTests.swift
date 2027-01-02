@@ -34,7 +34,7 @@ import Testing
                     )
                 }
             }
-        } catch LocalItemStore.StoreError.audioCaptureLimitExceeded {
+        } catch LocalItemStore.StoreError.audioCaptureTrackLimitExceeded {
             rejected = true
         }
         #expect(rejected == (tracks == 129))

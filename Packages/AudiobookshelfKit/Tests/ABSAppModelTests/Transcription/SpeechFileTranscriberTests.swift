@@ -399,10 +399,10 @@ import Testing
 
     @Test func validatesInputMetadataBeforeAnalysis() throws {
         #expect(try SpeechFileTranscriber.inputDuration(frames: 100, rate: 25, limits: fileLimits) == 4)
-        #expect(throws: SpeechFileError.inputLimitExceeded) {
+        #expect(throws: SpeechFileError.durationLimitExceeded) {
             try SpeechFileTranscriber.inputDuration(frames: 101, rate: 100, limits: fileLimits)
         }
-        #expect(throws: SpeechFileError.inputLimitExceeded) {
+        #expect(throws: SpeechFileError.durationLimitExceeded) {
             try SpeechFileTranscriber.inputDuration(frames: 100, rate: 20, limits: fileLimits)
         }
         #expect(throws: SpeechFileError.invalidLocalFile) {
@@ -442,7 +442,7 @@ import Testing
                     localFile: url, locale: Locale(identifier: "en_US"), limits: fileLimits)
             }
         }
-        await #expect(throws: SpeechFileError.inputLimitExceeded) {
+        await #expect(throws: SpeechFileError.fileSizeLimitExceeded) {
             try await SpeechFileTranscriber.transcribe(
                 localFile: oversized, locale: Locale(identifier: "en_US"), limits: fileLimits)
         }
