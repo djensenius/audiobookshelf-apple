@@ -343,6 +343,28 @@
             #expect(harness.model.transcript(for: harness.input.key) != nil)
         }
 
+        @Test func revokedCompletedSourceIsReleasedBeforeRetryingGeneration() async throws {
+            let calls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                calls.withLock { $0 += 1 }
+                try await sink(.init(text: "Transcript", start: 0, end: 1))
+            })
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+            #expect(harness.model.transcript(for: harness.input.key) != nil)
+
+            let closure = harness.input.manager.sourceGate.beginClosing(harness.input.key)
+            _ = harness.input.storage.revokeSlots(for: closure)
+            closure.finish()
+            #expect(harness.model.transcript(for: harness.input.key) == nil)
+            #expect(harness.model.generate(for: harness.input.key))
+            await harness.model.waitForAttempt()
+
+            #expect(calls.withLock { $0 } == 2)
+            #expect(harness.model.notice(for: harness.input.key) == nil)
+            #expect(harness.model.transcript(for: harness.input.key)?.cues.map(\.segment.text) == ["Transcript"])
+        }
+
         @Test func sourceGateClosureDuringCaptureShowsSourceChangedBeforeSpeech() async throws {
             let managerAndKey = Mutex<(DownloadManager, MediaKey)?>(nil)
             let armed = Mutex(false)

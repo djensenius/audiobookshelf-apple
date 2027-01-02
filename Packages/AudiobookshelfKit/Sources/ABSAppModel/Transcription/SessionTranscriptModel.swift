@@ -482,6 +482,9 @@ public final class SessionTranscriptModel: SessionParticipant {
         // Capture the ORIGINAL proof synchronously when the requested book is already loaded.
         let admission = production?.capture(identity: session.identity, sessionID: session.id, locale: locale)
         guard production == nil || admission != nil else { return reject(.sessionNotReady) }
+        // A revoked or untrusted previous source cannot be linked or displayed. Drop that owner
+        // before the next capture so its revoked candidate can be reaped; keep every valid slot.
+        if let existing = slot, validTranscriptSlot(key: existing.binding.key) == nil { slot = nil }
         cancel(clearCompletedTranscript: false)
         clearStartIssue()
         notice = nil

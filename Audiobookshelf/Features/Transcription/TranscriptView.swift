@@ -204,7 +204,7 @@ struct TranscriptView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             speechAssetInstallProgress
-            if model.transcript(for: key) == nil {
+            if model.transcript(for: key) == nil || !model.hasRetainedSource(for: key) {
                 if model.isAvailable {
                     if model.didLoadSupportedSpeechLocales && model.supportedSpeechLocales.isEmpty {
                         Text(verbatim: L10n.string("MessageTranscriptSpeechUnsupported"))
