@@ -332,6 +332,36 @@
             #expect(!harness.model.isBusy)
         }
 
+        @Test func gateClosureDuringVerifyIssuedBusyRaceReportsSourceChanged() async throws {
+            let captured = Mutex<(DownloadManager, AudioSnapshotStorage, MediaKey)?>(nil)
+            let armed = Mutex(false)
+            let hooks = AudioSnapshotNamespace.Hooks(beforeCurrency: {
+                let shouldClose = armed.withLock { value in
+                    guard value else { return false }
+                    value = false
+                    return true
+                }
+                guard shouldClose, let (manager, storage, key) = captured.withLock({ $0 }) else { return }
+                let closure = manager.sourceGate.beginClosing(key)
+                _ = storage.revokeSlots(for: closure)
+                closure.finish()
+            })
+            let speechCalls = Mutex(0)
+            let harness = try await setup(
+                hooks: hooks,
+                speech: { _, _, _, _, _ in
+                    speechCalls.withLock { $0 += 1 }
+                })
+            captured.withLock { $0 = (harness.input.manager, harness.input.storage, harness.input.key) }
+            armed.withLock { $0 = true }
+
+            #expect(harness.model.generate(for: harness.input.key, itemTitle: "Generated book"))
+            await harness.model.waitForAttempt()
+
+            #expect(harness.model.notice(for: harness.input.key)?.kind == .sourceChanged)
+            #expect(speechCalls.withLock { $0 } == 0)
+        }
+
         @Test func cacheUnavailableAfterJoinedSpeechExplainsRecovery() async throws {
             let gate = GenerateGate()
             let failCurrencyCheck = Mutex(false)
@@ -381,7 +411,11 @@
 
         @Test func revocationDuringPlayerLinkReportsSourceChangedBeforeSpeech() async throws {
             let gate = GenerateGate()
-            let harness = try await setup()
+            let speechCalls = Mutex(0)
+            let harness = try await setup(speech: { _, _, _, _, sink in
+                speechCalls.withLock { $0 += 1 }
+                try await sink(.init(text: "Should not run", start: 0, end: 1))
+            })
             harness.control.linkHold = { await gate.wait() }
             #expect(harness.model.generate(for: harness.input.key))
             var entered = gate.entered.stream.makeAsyncIterator()
@@ -394,6 +428,7 @@
             await harness.model.waitForAttempt()
 
             #expect(harness.model.notice(for: harness.input.key)?.kind == .sourceChanged)
+            #expect(speechCalls.withLock { $0 } == 0)
             #expect(harness.model.transcript(for: harness.input.key) == nil)
             #expect(!harness.model.isBusy)
         }
