@@ -61,6 +61,8 @@
             await lifecycle.start()
             #expect(transcriptModel.generate(for: input.key))
             await transcriptModel.waitForAttempt()
+            // Follow-along admission is player-linked; generation itself remains standalone.
+            #expect(await transcriptModel.linkTranscriptToCurrentPlayback(for: input.key))
             let root = FileManager.default.temporaryDirectory.appending(path: "map-test-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let request = EbookFileRequest(

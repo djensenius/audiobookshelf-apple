@@ -484,7 +484,10 @@
             #expect(speechCalls.withLock { $0 } == 1)
             #expect(harness.model.canLinkTranscriptToCurrentPlayback(for: harness.input.key))
 
-            harness.control.linkHold = { await gate.wait() }
+            harness.control.linkHold = {
+                await gate.wait()
+                harness.control.linkRefusesWithoutChange = true
+            }
             let link = Task { await harness.model.linkTranscriptToCurrentPlayback(for: harness.input.key) }
             var entered = gate.entered.stream.makeAsyncIterator()
             _ = await entered.next()

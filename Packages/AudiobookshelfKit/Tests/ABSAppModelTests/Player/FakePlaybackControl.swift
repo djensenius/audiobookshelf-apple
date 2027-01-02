@@ -83,7 +83,7 @@ final class FakePlaybackControl: PlayerPlaybackControlling {
         if !linkTaskWasCancelled, let linkHold { await linkHold() }
         linkTaskWasCancelled = linkTaskWasCancelled || Task.isCancelled
         // Model the cancellation-sensitive coordinator start, not an ignoring-cancel link.
-        guard !linkTaskWasCancelled, !linkFails, !binding.isRevoked else {
+        guard !linkTaskWasCancelled, !linkFails else {
             phase = .unloaded
             loadedAudioSet = nil
             return false
