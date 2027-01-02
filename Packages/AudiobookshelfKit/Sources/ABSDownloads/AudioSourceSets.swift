@@ -176,6 +176,7 @@ public final class TranscriptionInputOwner: Sendable {
     private let storage: AudioSnapshotStorage
     private let cancellation: SpeechInputCancellation
     package let binding: LocalAudioSetBinding
+    package var cleanupStorage: AudioSnapshotStorage { storage }
 
     // Only ABSDownloads can mint an owner; construction after hold installation cannot fail.
     init(set: OwnedAudioSnapshotSet, storage: AudioSnapshotStorage, cancellation: SpeechInputCancellation) {

@@ -39,9 +39,13 @@ struct TranscriptView: View {
                         .padding(.horizontal)
                     } else {
                         VStack(alignment: .leading, spacing: ABSSpacing.small) {
-                            Text(verbatim: L10n.string("MessageTranscriptStandaloneReady"))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                            Text(
+                                verbatim: L10n.string(
+                                    model.hasRetainedSource(for: key)
+                                        ? "MessageTranscriptStandaloneReady" : "MessageTranscriptSourceReleased")
+                            )
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                             if model.canLinkTranscriptToCurrentPlayback(for: key) {
                                 Button {
                                     Task {
@@ -68,6 +72,13 @@ struct TranscriptView: View {
                                     }
                                 }
                                 .disabled(isLinkingTranscript)
+                            }
+                            if model.canReleaseRetainedSource(for: key) {
+                                Button {
+                                    _ = model.releaseRetainedSource(for: key)
+                                } label: {
+                                    Text(verbatim: L10n.string("ButtonTranscriptReleaseSource"))
+                                }
                             }
                             if transcriptLinkFailed {
                                 Text(verbatim: L10n.string("MessageTranscriptLinkFailed"))

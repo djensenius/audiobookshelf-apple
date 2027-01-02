@@ -82,6 +82,8 @@
                     outcome = "accepted"
                 } catch LocalItemStore.StoreError.audioCaptureLimitExceeded {
                     outcome = "limitExceeded"
+                } catch LocalItemStore.StoreError.audioCaptureTrackLimitExceeded {
+                    outcome = "limitExceeded"
                 }
             }
             let elapsed = start.duration(to: clock.now)

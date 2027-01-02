@@ -31399,6 +31399,257 @@
         }
       }
     },
+    "ButtonTranscriptReleaseSource" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Release Private Audio Copy"
+          }
+        }
+      }
+    },
     "ButtonUnmaskServerAddress" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -208065,247 +208316,247 @@
         "ar" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "be" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "bg" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "bn" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "ca" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "cs" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "da" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "el" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "et" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "fi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "gu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "he" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "hr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "hu" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "is" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "lt" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "lv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "nb" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "ro" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "sk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "sl" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "ta" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "A private audio snapshot is still held by playback or a completed transcript. For a transcript, load that same book in the player and use Link Transcript to Player; otherwise wait for playback to release its source, then try Generate again."
+            "value" : "A previous transcript or the player still owns a private audio snapshot. For a transcript, open it and either load/link that book in the player or use Release Private Audio Copy; if playback owns it, stop or switch away from that book, then try Generate again."
           }
         }
       }
@@ -208808,6 +209059,257 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "The downloaded audio changed during transcription. Its incomplete transcript was discarded. Update the download and try again."
+          }
+        }
+      }
+    },
+    "MessageTranscriptSourceReleased" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "be" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "bn" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "ca" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "gu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "he" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "is" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "nb" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "ta" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The transcript text remains for this session, but its private audio copy was released. Generate it again before linking or syncing with the player."
           }
         }
       }

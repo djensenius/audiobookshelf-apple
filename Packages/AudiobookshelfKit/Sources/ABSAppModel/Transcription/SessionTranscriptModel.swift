@@ -300,6 +300,7 @@ public final class SessionTranscriptModel: SessionParticipant {
     let production: SessionTranscriptGeneration?
     var session: Session?
     private var slot: Slot?
+    private var linkingSlotGeneration: UInt64?
     private var attemptKey: MediaKey?
     private var attemptSession: Session?
     var attemptTitle: String?
@@ -474,9 +475,9 @@ public final class SessionTranscriptModel: SessionParticipant {
         guard !isInstallingSpeechAssets(for: locale) else { return reject(.installingSpeechAssets) }
         guard let session else { return reject(.noActiveSession) }
         guard session.identity.connectionID == key.serverConnectionID else { return reject(.differentAccount) }
-        let originalPlayback = capture(key: key)
-        // The fake-engine fixture depends on a loaded timeline. Production can use the stable
-        // downloaded source for this book even when another audiobook is playing.
+        // Only the injected engine fixture needs a player timeline. Production always transcribes
+        // the selected downloaded source independently; generation never changes the player.
+        let originalPlayback = engine == nil ? nil : capture(key: key)
         guard engine == nil || originalPlayback != nil else { return reject(.playbackNotReady) }
         // Capture the ORIGINAL proof synchronously when the requested book is already loaded.
         let admission = production?.capture(identity: session.identity, sessionID: session.id, locale: locale)
@@ -751,7 +752,7 @@ public final class SessionTranscriptModel: SessionParticipant {
         // The transcript sheet is not the owner of generation: the process-level AppEnvironment
         // keeps the attempt running while the listener browses other screens. Explicit Cancel and
         // session retirement still cancel. Closing a stale completed presentation only clears it.
-        guard !isBusy, slot?.binding.key == key, validSlot(key: key) == nil else { return }
+        guard !isBusy, slot?.binding.key == key, validTranscriptSlot(key: key) == nil else { return }
         cancel()
     }
 
@@ -810,13 +811,13 @@ public final class SessionTranscriptModel: SessionParticipant {
     /// Opening another book never retires the completed slot. These are gated reads, not authority
     /// to reuse historical text with a newly bound player or a different arrangement.
     public func transcript(for key: MediaKey) -> TimedTranscript? {
-        validSlot(key: key)?.transcript
+        validTranscriptSlot(key: key)?.transcript
     }
 
     /// Captures the currently valid completed session-memory slot backed by a real issued
     /// `LocalAudioSetBinding`. Fails closed when no valid slot or genuine audio-source identity exists.
     public func captureCurrentSlot() -> CurrentSlotCapture? {
-        guard let slot, slot.binding.control != nil, validSlot(key: slot.binding.key) != nil, let input = slot.input,
+        guard let slot, validPlaybackSlot(key: slot.binding.key) != nil, let input = slot.input,
             let admission = slot.admission, production?.isCurrent(admission) == true,
             playback.loadedAudioSet === input.binding
         else { return nil }
@@ -854,7 +855,7 @@ public final class SessionTranscriptModel: SessionParticipant {
 
     private func currentSlot(for capture: CurrentSlotCapture) -> Slot? {
         guard ObjectIdentifier(self) == capture.owner, let audioSet = capture.audioSet,
-            let slot = validSlot(key: capture.key), slot.session == capture.session,
+            let slot = validPlaybackSlot(key: capture.key), slot.session == capture.session,
             slot.generation == capture.generation, slot.binding === capture.binding,
             slot.binding.control != nil,
             let input = slot.input, input.binding === audioSet, playback.loadedAudioSet === audioSet,
@@ -864,7 +865,7 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     public func currentParagraph(for key: MediaKey) -> ParagraphID? {
-        guard let slot = validSlot(key: key), slot.binding.control != nil, playback.mediaKey == key,
+        guard let slot = validPlaybackSlot(key: key), playback.mediaKey == key,
             let cue = slot.transcript.cue(at: playback.currentTime),
             let index = slot.transcript.cues.firstIndex(where: { $0.start == cue.start })
         else { return nil }
@@ -872,11 +873,11 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     public func paragraphIDs(for key: MediaKey) -> [ParagraphID] {
-        validSlot(key: key)?.paragraphIDs ?? []
+        validTranscriptSlot(key: key)?.paragraphIDs ?? []
     }
 
     public func paragraphID(at index: Int, for key: MediaKey) -> ParagraphID? {
-        guard let slot = validSlot(key: key), slot.paragraphIDs.indices.contains(index) else { return nil }
+        guard let slot = validTranscriptSlot(key: key), slot.paragraphIDs.indices.contains(index) else { return nil }
         return slot.paragraphIDs[index]
     }
 
@@ -924,7 +925,7 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     private func seekParagraph(_ id: ParagraphID, for key: MediaKey) async {
-        guard let slot = validSlot(key: key), let control = slot.binding.control,
+        guard let slot = validPlaybackSlot(key: key), let control = slot.binding.control,
             id.generation == slot.generation, slot.transcript.cues.indices.contains(id.cueIndex)
         else { return }
         let target = slot.transcript.cues[id.cueIndex].start
@@ -937,13 +938,31 @@ public final class SessionTranscriptModel: SessionParticipant {
         // Nil means superseded. No retry, playback-intent restoration or separate progress write.
     }
 
-    private func validSlot(key: MediaKey) -> Slot? {
-        // A completed transcript keeps its own generation while a later attempt is starting or
-        // failing. Only lifecycle cancellation clears it; current attempt tokens remain separate.
-        guard let slot, slot.session == session,
-            slot.binding.key == key, matches(slot.binding, input: slot.input),
+    private func validTranscriptSlot(key: MediaKey) -> Slot? {
+        // Text validity is independent of the player's current load/start generation. A retained
+        // input stays valid across player changes; only player-linked actions use that extra fence.
+        guard let slot, slot.session == session, slot.binding.key == key,
             slot.admission.map({ production?.isCurrent($0) == true }) ?? true
         else { return nil }
+        if let input = slot.input {
+            guard input.binding.key == key else { return nil }
+            if slot.binding.control == nil, slot.binding.sourceAudioSet !== input.binding { return nil }
+            do { try input.checkRetainedInput() } catch { return nil }
+            return slot
+        }
+        if slot.binding.control == nil {
+            // The user may release the retained audio copy while keeping session-only text.
+            return slot.binding.sourceAudioSet == nil ? slot : nil
+        }
+        // Test-only engine slots have no downloaded owner; retain their exact playback fence.
+        return matches(slot.binding) ? slot : nil
+    }
+
+    private func validPlaybackSlot(key: MediaKey) -> Slot? {
+        guard let slot = validTranscriptSlot(key: key), slot.binding.control != nil,
+            matches(slot.binding, input: slot.input)
+        else { return nil }
+        if let input = slot.input, playback.loadedAudioSet !== input.binding { return nil }
         return slot
     }
 
@@ -971,15 +990,45 @@ public final class SessionTranscriptModel: SessionParticipant {
     }
 
     public func isPlaybackLinked(for key: MediaKey) -> Bool {
-        guard let slot = validSlot(key: key), slot.binding.control != nil,
-            let input = slot.input, playback.loadedAudioSet === input.binding
+        validPlaybackSlot(key: key) != nil
+    }
+
+    public func hasRetainedSource(for key: MediaKey) -> Bool {
+        guard let slot = validTranscriptSlot(key: key) else { return false }
+        return slot.input != nil
+    }
+
+    public func canReleaseRetainedSource(for key: MediaKey) -> Bool {
+        guard !isBusy, linkingSlotGeneration == nil,
+            let slot = validTranscriptSlot(key: key), let input = slot.input,
+            playback.loadedAudioSet !== input.binding
         else { return false }
         return true
     }
 
+    @discardableResult
+    public func releaseRetainedSource(for key: MediaKey) -> Bool {
+        guard canReleaseRetainedSource(for: key), let slot = validTranscriptSlot(key: key),
+            let input = slot.input
+        else { return false }
+        let detached = Binding(
+            control: nil, bindingGeneration: slot.binding.bindingGeneration,
+            startGeneration: slot.binding.startGeneration, key: slot.binding.key,
+            timeline: slot.binding.timeline)
+        let storage = input.cleanupStorage
+        self.slot = Slot(
+            session: slot.session, binding: detached, generation: slot.generation, transcript: slot.transcript,
+            paragraphIDs: slot.paragraphIDs, input: nil, admission: slot.admission)
+        // This MainActor task runs after the local owner references leave this call, so cleanup
+        // sees the released lease and can remove the private copy without blocking the view update.
+        Task { try? await storage.retryCleanup() }
+        return true
+    }
+
     public func canLinkTranscriptToCurrentPlayback(for key: MediaKey) -> Bool {
-        guard !isBusy, let slot = validSlot(key: key), slot.binding.control == nil,
-            slot.input != nil, playback.phase == .loaded, playback.mediaKey == key
+        guard !isBusy, linkingSlotGeneration == nil,
+            let slot = validTranscriptSlot(key: key), slot.input != nil,
+            playback.phase == .loaded, playback.mediaKey == key
         else { return false }
         return true
     }
@@ -988,15 +1037,22 @@ public final class SessionTranscriptModel: SessionParticipant {
     /// immutable downloaded bytes so read-along and seeking use the source that was transcribed.
     @discardableResult
     public func linkTranscriptToCurrentPlayback(for key: MediaKey) async -> Bool {
-        guard !isBusy, let slot, slot.binding.key == key, slot.binding.control == nil,
+        guard !isBusy, linkingSlotGeneration == nil,
+            let slot = validTranscriptSlot(key: key), slot.binding.key == key,
             slot.session == session, let input = slot.input, let admission = slot.admission,
             production?.isCurrent(admission) == true, playback.mediaKey == key,
             playback.phase == .loaded, let original = capture(key: key)
         else { return false }
         let generation = slot.generation
+        linkingSlotGeneration = generation
+        defer {
+            if linkingSlotGeneration == generation { linkingSlotGeneration = nil }
+        }
+        let modelGeneration = self.generation
         let session = slot.session
         let linked = await playback.linkAudioSet(input.binding)
-        guard self.session == session, self.slot?.generation == generation,
+        guard self.generation == modelGeneration, self.session == session,
+            self.slot?.generation == generation, self.slot?.input === input,
             production?.isCurrent(admission) == true
         else { return false }
         do {
@@ -1011,9 +1067,10 @@ public final class SessionTranscriptModel: SessionParticipant {
         } catch {
             return false
         }
-        guard linked, self.session == session, production?.isCurrent(admission) == true,
-            self.slot?.generation == generation,
-            playback.loadedAudioSet === input.binding, let final = capture(key: key), matches(final, input: input)
+        guard linked, self.generation == modelGeneration, self.session == session,
+            production?.isCurrent(admission) == true, self.slot?.generation == generation,
+            self.slot?.input === input, playback.loadedAudioSet === input.binding,
+            let final = capture(key: key), matches(final, input: input)
         else { return false }
         self.slot = Slot(
             session: session, binding: final, generation: generation, transcript: slot.transcript,
