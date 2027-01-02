@@ -5,7 +5,8 @@ import Foundation
 import Synchronization
 
 package enum AudioSnapshotError: Error, Equatable {
-    case unsupportedPlatform, unsafeSource, unsafeNamespace, invalidMetadata, limitExceeded
+    case unsupportedPlatform, unsafeSource, unsafeNamespace, invalidMetadata, sourceChanged
+    case trackLimitExceeded, logicalBytesLimitExceeded
     case capacityUnavailable, busy, cacheUnavailable
     case system(String, Int32)
 }
@@ -38,6 +39,7 @@ package final class OwnedAudioSnapshotSet: Sendable {
     func abandonUnissuedProtection() { namespace.abandonUnissuedProtection(id) }
     func beginSpeech(nonce: UUID) throws { try namespace.beginSpeech(id, nonce: nonce) }
     func checkSpeech(nonce: UUID) throws { try namespace.checkSpeech(id, nonce: nonce) }
+    func checkRetainedInput(nonce: UUID) throws { try namespace.checkRetainedInput(id, nonce: nonce) }
     func cancelSpeech() { namespace.cancelSpeech(id) }
     @discardableResult
     func endSpeech(nonce: UUID, running: Bool) -> Bool {
@@ -55,6 +57,8 @@ package final class OwnedAudioSnapshotSet: Sendable {
 /// Bounded immutable capture; explicit Speech issuance does not install ordinary playback.
 package actor AudioSnapshotStorage {
     package static let maximumTracks = 128
+    /// A conservative session-snapshot cap. Keep this unchanged until real-device memory,
+    /// storage and duration behavior justify relaxing the experimental bound.
     package static let maximumLogicalBytes: Int64 = 4 * 1024 * 1024 * 1024
     private let namespace: AudioSnapshotNamespace
     private let capacity: any StorageCapacityProviding
@@ -140,7 +144,7 @@ package actor AudioSnapshotStorage {
                     let frozen = try AudioSnapshotCapture.freeze(
                         item: item, key: key, namespace: namespace, capacity: available)
                     guard manager.sourceGate.validate(admission, files: Set(frozen.files.map(\.relativePath))) else {
-                        throw AudioSnapshotError.busy
+                        throw AudioSnapshotError.sourceChanged
                     }
                     return frozen
                 }
@@ -156,7 +160,7 @@ package actor AudioSnapshotStorage {
                 ) { item in
                     try Task.checkCancellation()
                     guard manager.sourceGate.validate(admission, files: Set(frozen.files.map(\.relativePath))) else {
-                        throw AudioSnapshotError.busy
+                        throw AudioSnapshotError.sourceChanged
                     }
                     try frozen.verifyFinal(item: item, namespace: namespace)
                     try namespace.commitCapture(directory, files: copied.files)
@@ -171,6 +175,13 @@ package actor AudioSnapshotStorage {
             // A cleanup failure remains in its slot and blocks new admission; it is NOT lost
             // when the primary capture error is rethrown. retryCleanup surfaces it separately.
             try? namespace.reap()
+            // A gate closure can race a metadata `busy` check, e.g. between source validation
+            // and Speech-hold installation. Preserve its more actionable source-change result.
+            if let snapshotError = error as? AudioSnapshotError, snapshotError == .busy,
+                !manager.sourceGate.validate(admission)
+            {
+                throw AudioSnapshotError.sourceChanged
+            }
             // Preserve cancellation and other typed errors; only disk/quota declines are capacity.
             if case AudioTrackCopyError.capacityDeclined(let code) = error,
                 code == ENOSPC || code == EDQUOT
@@ -191,7 +202,7 @@ package actor AudioSnapshotStorage {
         let set = OwnedAudioSnapshotSet(id: directory.id, key: key, capture: capture, namespace: namespace)
         guard manager.sourceGate.validate(admission, files: Set(set.entries.map(\.file.relativePath))) else {
             try? set.revokeAndUnlink()
-            throw AudioSnapshotError.busy
+            throw AudioSnapshotError.sourceChanged
         }
         try namespace.verifyIssued(directory.id)
         if let speech {
@@ -517,6 +528,20 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
         }
     }
 
+    /// Metadata-only validity for a retained transcript source. The joined Speech hold has
+    /// intentionally ended by publication, but explicit player-linking may still use the owner.
+    func checkRetainedInput(_ id: UUID, nonce: UUID) throws {
+        try state.withLock { state in
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
+            guard let slot = state.slots[id], !slot.revoked, !slot.released, !slot.unlinked else {
+                throw AudioSnapshotError.sourceChanged
+            }
+            guard slot.speechHold == nil || slot.speechHold?.cancellation.nonce == nonce else {
+                throw AudioSnapshotError.busy
+            }
+        }
+    }
+
     /// Running ACK is a trusted claim that the outer adapter joined ALL resources. Abandonment
     /// acknowledges only an issued use, never a running operation. Lost/wrong ACKs retain the slot.
     @discardableResult
@@ -807,9 +832,10 @@ final class AudioSnapshotNamespace: @unchecked Sendable {
     /// Metadata only, safe between copy chunks. No filesystem/callback/gate work under state.
     func checkCreating(_ directory: Directory) throws {
         try state.withLock { state in
-            guard !state.cacheUnavailable, let slot = state.slots[directory.id], slot.creating,
+            guard !state.cacheUnavailable else { throw AudioSnapshotError.cacheUnavailable }
+            guard let slot = state.slots[directory.id], slot.creating,
                 !slot.revoked, !slot.released, !slot.unlinked, !slot.committed
-            else { throw AudioSnapshotError.busy }
+            else { throw AudioSnapshotError.sourceChanged }
         }
     }
 

@@ -201,6 +201,10 @@ public final class TranscriptionInputOwner: Sendable {
         try set.checkSpeech(nonce: cancellation.nonce)
     }
 
+    package func checkRetainedInput() throws {
+        try set.checkRetainedInput(nonce: cancellation.nonce)
+    }
+
     /// Terminal currency check after the joined scope's cleanup await, not a per-group scan.
     package func verifyRetainedInput() throws { try set.verifyCurrent() }
 

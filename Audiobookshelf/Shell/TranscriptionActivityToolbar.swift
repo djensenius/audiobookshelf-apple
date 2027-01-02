@@ -27,7 +27,9 @@ struct TranscriptionActivityToolbar: ToolbarContent {
                         }
                     }
                     if let notice = transcription.notice {
-                        Text(verbatim: Self.noticeMessage(notice))
+                        Text(
+                            verbatim: Self.noticeMessage(
+                                notice, limit: transcription.limitationReason(for: notice.key)))
                         Button(L10n.string("ButtonDone")) { transcription.clearNotice() }
                     }
                 } label: {
@@ -84,7 +86,9 @@ struct TranscriptionActivityToolbar: ToolbarContent {
         return L10n.string("MessageTranscriptRunningForItem", title, detail)
     }
 
-    private static func noticeMessage(_ notice: SessionTranscriptNotice) -> String {
+    private static func noticeMessage(
+        _ notice: SessionTranscriptNotice, limit: SessionTranscriptLimitReason? = nil
+    ) -> String {
         let detail: String
         switch notice.kind {
         case .cancelled:
@@ -92,9 +96,26 @@ struct TranscriptionActivityToolbar: ToolbarContent {
         case .failed:
             detail = L10n.string("MessageTranscriptGenerationFailed")
         case .limitationReached:
-            detail = L10n.string("MessageTranscriptLimitsReached")
+            switch limit {
+            case .downloadedBookBytes: detail = L10n.string("MessageTranscriptBookTooLarge")
+            case .downloadCapacity: detail = L10n.string("MessageTranscriptCapacityLimit")
+            case .singleAudioFileBytes: detail = L10n.string("MessageTranscriptInputFileTooLarge")
+            case .singleAudioFileDuration: detail = L10n.string("MessageTranscriptDurationLimit")
+            case .trackCount: detail = L10n.string("MessageTranscriptTrackLimit")
+            case .transcriptOutput: detail = L10n.string("MessageTranscriptOutputLimit")
+            case .downloadMetadata: detail = L10n.string("MessageTranscriptMetadataLimit")
+            case .none: detail = L10n.string("MessageTranscriptLimitsReached")
+            }
         case .playbackChanged:
             detail = L10n.string("MessageTranscriptPlaybackChanged")
+        case .sourceChanged:
+            detail = L10n.string("MessageTranscriptSourceChanged")
+        case .downloadRequired:
+            detail = L10n.string("MessageTranscriptDownloadRequired")
+        case .snapshotBusy:
+            detail = L10n.string("MessageTranscriptSnapshotBusy")
+        case .snapshotUnavailable:
+            detail = L10n.string("MessageTranscriptSnapshotUnavailable")
         }
         guard let title = notice.title else { return detail }
         return L10n.string("MessageTranscriptNoticeForItem", title, detail)
@@ -104,7 +125,9 @@ struct TranscriptionActivityToolbar: ToolbarContent {
         if transcription.isBusy, let progress = transcription.generationProgress {
             return status(progress, title: transcription.activeTitle)
         }
-        if let notice = transcription.notice { return noticeMessage(notice) }
+        if let notice = transcription.notice {
+            return noticeMessage(notice, limit: transcription.limitationReason(for: notice.key))
+        }
         return L10n.string("LabelTranscriptInProgress")
     }
 }

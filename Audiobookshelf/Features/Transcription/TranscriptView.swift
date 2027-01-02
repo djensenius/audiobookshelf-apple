@@ -10,6 +10,8 @@ struct TranscriptView: View {
     let title: String
     @Environment(\.dismiss) private var dismiss
     @State private var linked = false
+    @State private var isLinkingTranscript = false
+    @State private var transcriptLinkFailed = false
     @State private var followsAudio = true
     @State private var gestureActive = false
     @State private var top: SessionTranscriptModel.ParagraphID?
@@ -22,25 +24,66 @@ struct TranscriptView: View {
                 disclosure
                     .padding(.horizontal)
                 if let transcript = model.transcript(for: key) {
-                    HStack {
-                        Toggle(isOn: $linked) {
-                            Text(verbatim: L10n.string("LabelTranscriptLinkedReading"))
+                    if model.isPlaybackLinked(for: key) {
+                        HStack {
+                            Toggle(isOn: $linked) {
+                                Text(verbatim: L10n.string("LabelTranscriptLinkedReading"))
+                            }
+                            Button {
+                                followsAudio = true
+                                follow(currentParagraph)
+                            } label: {
+                                Text(verbatim: L10n.string("ButtonTranscriptFollowAudio"))
+                            }
                         }
-                        Button {
-                            followsAudio = true
-                            follow(currentParagraph)
-                        } label: {
-                            Text(verbatim: L10n.string("ButtonTranscriptFollowAudio"))
+                        .padding(.horizontal)
+                    } else {
+                        VStack(alignment: .leading, spacing: ABSSpacing.small) {
+                            Text(verbatim: L10n.string("MessageTranscriptStandaloneReady"))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            if model.canLinkTranscriptToCurrentPlayback(for: key) {
+                                Button {
+                                    Task {
+                                        isLinkingTranscript = true
+                                        transcriptLinkFailed = false
+                                        let didLink = await model.linkTranscriptToCurrentPlayback(for: key)
+                                        isLinkingTranscript = false
+                                        transcriptLinkFailed = !didLink
+                                        // Linking the audio source does not silently opt into
+                                        // transcript-driven seeking/progress; keep the existing
+                                        // explicit linked-reading toggle as the separate choice.
+                                        if didLink {
+                                            followsAudio = true
+                                            linked = false
+                                        }
+                                    }
+                                } label: {
+                                    if isLinkingTranscript {
+                                        ProgressView()
+                                            .accessibilityLabel(
+                                                Text(verbatim: L10n.string("LabelTranscriptLinkingPlayer")))
+                                    } else {
+                                        Text(verbatim: L10n.string("ButtonTranscriptLinkPlayer"))
+                                    }
+                                }
+                                .disabled(isLinkingTranscript)
+                            }
+                            if transcriptLinkFailed {
+                                Text(verbatim: L10n.string("MessageTranscriptLinkFailed"))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        .padding(.horizontal)
                     }
-                    .padding(.horizontal)
-                    if linked {
+                    if linked && model.isPlaybackLinked(for: key) {
                         Text(verbatim: L10n.string("MessageTranscriptLinkedReading"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
                     }
-                    if currentParagraph == nil {
+                    if model.isPlaybackLinked(for: key), currentParagraph == nil {
                         Text(verbatim: L10n.string("MessageTranscriptTimingGap"))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
@@ -49,27 +92,34 @@ struct TranscriptView: View {
                         LazyVStack(alignment: .leading, spacing: ABSSpacing.medium) {
                             ForEach(model.paragraphIDs(for: key), id: \.self) { id in
                                 let cue = transcript.cues[id.cueIndex]
-                                Button {
-                                    Task { await model.userRead(id, for: key) }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: ABSSpacing.small) {
-                                        Text(verbatim: cue.segment.text)
-                                            .font(.body)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                        if cue.isClipped {
-                                            Text(verbatim: L10n.string("LabelTranscriptPartialTiming"))
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
+                                let content = VStack(alignment: .leading, spacing: ABSSpacing.small) {
+                                    Text(verbatim: cue.segment.text)
+                                        .font(.body)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if cue.isClipped {
+                                        Text(verbatim: L10n.string("LabelTranscriptPartialTiming"))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
-                                    .padding()
-                                    .background(
-                                        currentParagraph == id
-                                            ? Color.accentColor.opacity(0.12) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 12))
                                 }
-                                .buttonStyle(.plain)
-                                .id(id)
+                                .padding()
+                                .background(
+                                    currentParagraph == id && model.isPlaybackLinked(for: key)
+                                        ? Color.accentColor.opacity(0.12) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 12))
+                                if model.isPlaybackLinked(for: key) {
+                                    Button {
+                                        Task { await model.userRead(id, for: key) }
+                                    } label: {
+                                        content
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(id)
+                                } else {
+                                    content
+                                        .accessibilityAddTraits(.isStaticText)
+                                        .id(id)
+                                }
                             }
                         }
                         .scrollTargetLayout()
@@ -80,7 +130,7 @@ struct TranscriptView: View {
                         gestureActive = new == .tracking || new == .interacting || new == .decelerating
                         if new == .interacting { followsAudio = false }
                         let settledTop = top
-                        let wasLinked = linked
+                        let wasLinked = linked && model.isPlaybackLinked(for: key)
                         Task {
                             await model.scrollSettled(
                                 from: Self.phase(old), to: Self.phase(new), top: settledTop,
@@ -175,14 +225,17 @@ struct TranscriptView: View {
                     guard let selectedLocale else { return }
                     model.generate(for: key, locale: selectedLocale, itemTitle: title)
                 } label: {
-                    if model.failed(for: key) || model.notice(for: key)?.kind == .playbackChanged {
+                    if model.failed(for: key)
+                        || model.notice(for: key)?.kind == .playbackChanged
+                        || model.notice(for: key)?.kind == .sourceChanged
+                    {
                         Text(verbatim: L10n.string("ButtonRetry"))
                     } else {
                         Text(verbatim: L10n.string("ButtonTranscriptGenerate"))
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canGenerate || model.limitationReached(for: key))
+                .disabled(!canGenerate)
                 speechAssetActions
             }
             if !model.isAvailable {
@@ -240,7 +293,7 @@ struct TranscriptView: View {
                     Text(
                         verbatim: L10n.string(
                             "MessageTranscriptNoticeForItem", notice.title ?? title,
-                            Self.noticeMessage(notice.kind))
+                            Self.noticeMessage(notice.kind, limit: model.limitationReason(for: key)))
                     )
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -248,7 +301,7 @@ struct TranscriptView: View {
                         .buttonStyle(.bordered)
                 }
             } else if !model.isBusy, model.limitationReached(for: key) {
-                Text(verbatim: Self.noticeMessage(.limitationReached))
+                Text(verbatim: Self.noticeMessage(.limitationReached, limit: model.limitationReason(for: key)))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else if !model.isBusy, model.failed(for: key) {
@@ -290,16 +343,35 @@ struct TranscriptView: View {
         }
     }
 
-    private static func noticeMessage(_ kind: SessionTranscriptNotice.Kind) -> String {
+    private static func noticeMessage(
+        _ kind: SessionTranscriptNotice.Kind, limit: SessionTranscriptLimitReason? = nil
+    ) -> String {
         switch kind {
         case .cancelled:
             L10n.string("MessageTranscriptCancelled")
         case .failed:
             L10n.string("MessageTranscriptGenerationFailed")
         case .limitationReached:
-            L10n.string("MessageTranscriptLimitsReached")
+            switch limit {
+            case .downloadedBookBytes: L10n.string("MessageTranscriptBookTooLarge")
+            case .downloadCapacity: L10n.string("MessageTranscriptCapacityLimit")
+            case .singleAudioFileBytes: L10n.string("MessageTranscriptInputFileTooLarge")
+            case .singleAudioFileDuration: L10n.string("MessageTranscriptDurationLimit")
+            case .trackCount: L10n.string("MessageTranscriptTrackLimit")
+            case .transcriptOutput: L10n.string("MessageTranscriptOutputLimit")
+            case .downloadMetadata: L10n.string("MessageTranscriptMetadataLimit")
+            case .none: L10n.string("MessageTranscriptLimitsReached")
+            }
         case .playbackChanged:
             L10n.string("MessageTranscriptPlaybackChanged")
+        case .sourceChanged:
+            L10n.string("MessageTranscriptSourceChanged")
+        case .downloadRequired:
+            L10n.string("MessageTranscriptDownloadRequired")
+        case .snapshotBusy:
+            L10n.string("MessageTranscriptSnapshotBusy")
+        case .snapshotUnavailable:
+            L10n.string("MessageTranscriptSnapshotUnavailable")
         }
     }
 

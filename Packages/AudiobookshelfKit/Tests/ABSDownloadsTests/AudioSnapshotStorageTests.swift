@@ -193,7 +193,7 @@ import Testing
             case "dto":
                 await #expect(throws: AudioSnapshotError.invalidMetadata) { try await task.value }
             default:
-                await #expect(throws: AudioSnapshotError.busy) { try await task.value }
+                await #expect(throws: AudioSnapshotError.sourceChanged) { try await task.value }
             }
             if change != "admission" { #expect(finished.withLock { $0 } == ["0", "1", "2"]) }
             #expect(try snapshotDirectories(fixture).isEmpty)
@@ -376,7 +376,7 @@ import Testing
             case "cancel": await #expect(throws: CancellationError.self) { try await task.value }
             case "eof", "replacement":
                 await #expect(throws: AudioTrackCopyError.unexpectedEOF) { try await task.value }
-            case "revoke": await #expect(throws: AudioSnapshotError.busy) { try await task.value }
+            case "revoke": await #expect(throws: AudioSnapshotError.sourceChanged) { try await task.value }
             default: await #expect(throws: AudioSnapshotError.capacityUnavailable) { try await task.value }
             }
             if failure == "replacement" {
@@ -434,6 +434,29 @@ import Testing
             }
         }
 
+        @Test func retainedTranscriptCheckIsMetadataOnlyAndDeniesRevokedInput() async throws {
+            let fixture = try await makeFixture()
+            _ = try await prepare(fixture)
+            let manager = fixture.makeManager()
+            let currencyScans = Mutex(0)
+            let storage = try storage(
+                fixture, hooks: .init(beforeCurrency: { currencyScans.withLock { $0 += 1 } }))
+            var owner: TranscriptionInputOwner? = try await issueSpeech(fixture, storage: storage, manager: manager)
+            currencyScans.withLock { $0 = 0 }
+
+            try #require(owner).checkRetainedInput()
+            let result = try await #require(owner).withSpeechUsage { _, _ in 42 }
+            #expect(result == 42)
+            try #require(owner).checkRetainedInput()
+            #expect(currencyScans.withLock { $0 } == 0)
+
+            try #require(owner).cancelSpeech()
+            #expect(throws: AudioSnapshotError.sourceChanged) { try #require(owner).checkRetainedInput() }
+            owner = nil
+            try await storage.retryCleanup()
+            #expect(try snapshotDirectories(fixture).isEmpty)
+        }
+
         @Test func speechCaptureGateFailureRollsBackClonesAndDoesNotStrandReservation() async throws {
             let fixture = try await makeFixture()
             _ = try await prepare(fixture)
@@ -452,7 +475,7 @@ import Testing
                             closure.finish()  // Epoch change survives reopening: outer validate must reject it.
                         }
                     }, verifyClone: { _ in clones.withLock { $0 += 1 } }))
-            await #expect(throws: AudioSnapshotError.busy) {
+            await #expect(throws: AudioSnapshotError.sourceChanged) {
                 try await issueSpeech(fixture, storage: storage, manager: manager)
             }
             #expect(clones.withLock { $0 } == 3)  // Reached capture, not an earlier parent-open refusal.
@@ -1584,13 +1607,13 @@ import Testing
                 record.media.audioTracks = (0...AudioSnapshotStorage.maximumTracks).map { index in
                     var value = track; value.index = index; return value
                 }
-                expected = .limitExceeded
+                expected = .trackLimitExceeded
             }
             try await fixture.localItems.upsertFromDownload(record)
             let storage = try storage(fixture)
             if kind == 4 {
                 // The shared-store guard now rejects before the downstream clone callback.
-                await #expect(throws: LocalItemStore.StoreError.audioCaptureLimitExceeded) {
+                await #expect(throws: LocalItemStore.StoreError.audioCaptureTrackLimitExceeded) {
                     try await capture(storage, fixture)
                 }
             } else {
@@ -1626,7 +1649,7 @@ import Testing
             try handle.close()
             let storage = try storage(
                 fixture, hooks: .init(beforeClone: { _ in Issue.record("Cloned over-limit source") }))
-            await #expect(throws: AudioSnapshotError.limitExceeded) { try await capture(storage, fixture) }
+            await #expect(throws: AudioSnapshotError.logicalBytesLimitExceeded) { try await capture(storage, fixture) }
             #expect(try snapshotDirectories(fixture).isEmpty)
         }
 

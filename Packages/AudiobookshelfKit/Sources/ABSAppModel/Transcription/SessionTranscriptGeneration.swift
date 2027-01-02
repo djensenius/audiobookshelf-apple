@@ -137,7 +137,7 @@ final class SessionTranscriptGeneration {
         reportProgress: @escaping @Sendable (SessionTranscriptProgress) async -> Void
     ) -> SessionSpeechTranscriber {
         let limits = SpeechFileLimits(
-            maxFileBytes: 4 * 1024 * 1024 * 1024, maxFrames: Int64(86_400) * 192_000,
+            maxFileBytes: AudioSnapshotStorage.maximumLogicalBytes, maxFrames: Int64(86_400) * 192_000,
             maxDuration: 86_400, maxResults: 131_072, maxEvents: 262_145,
             maxRuns: 65_536, maxTextBytes: 8 * 1024 * 1024)
         let checkAuthority: @Sendable () throws -> Void = {
@@ -165,7 +165,7 @@ extension SessionTranscriptModel {
 
     func prepare(
         production: SessionTranscriptGeneration, admission: SessionTranscriptGeneration.Admission,
-        session: Session, token: UInt64, original: Binding,
+        session: Session, token: UInt64, key: MediaKey, original: Binding?,
         checkCancellation: @escaping @Sendable () throws -> Void,
         reportProgress: @escaping @Sendable (SessionTranscriptProgress) async -> Void
     ) async throws -> Prepared {
@@ -175,12 +175,15 @@ extension SessionTranscriptModel {
             guard generation == token, self.session == session, production.isCurrent(admission) else {
                 throw CancellationError()
             }
-            guard matches(original) else {
+            if let original, !matches(original) {
                 recordPlaybackChanged(key: original.key, title: attemptTitle, generation: token)
                 throw SessionTranscriptExecutionError.playbackChanged
             }
         }
-        startPlaybackObserver(binding: original, input: nil, key: original.key, title: attemptTitle, generation: token)
+        if let original {
+            startPlaybackObserver(
+                binding: original, input: nil, key: original.key, title: attemptTitle, generation: token)
+        }
         try checkOriginal()
         await reportProgress(SessionTranscriptProgress(phase: .checkingSession))
         try await production.checkCredentials(admission)
@@ -193,12 +196,44 @@ extension SessionTranscriptModel {
         let input: TranscriptionInputOwner
         do {
             input = try await production.downloads.issueTranscriptionInput(
-                key: original.key, serverAddress: admission.address, serverUserID: admission.userID)
+                key: key, serverAddress: admission.address, serverUserID: admission.userID)
         } catch AudioSnapshotError.unsupportedPlatform {
             throw SpeechFileError.unavailable(.unsupported)
+        } catch LocalItemStore.StoreError.itemNotFound, LocalItemStore.StoreError.incompleteDownload {
+            throw SessionTranscriptExecutionError.downloadRequired
+        }
+        func checkRetainedInput() throws {
+            do {
+                try input.checkRetainedInput()
+            } catch let snapshotError as AudioSnapshotError {
+                switch snapshotError {
+                case .sourceChanged: throw SessionTranscriptExecutionError.sourceChanged
+                case .cacheUnavailable: throw SessionTranscriptExecutionError.snapshotUnavailable
+                default: throw snapshotError
+                }
+            }
         }
         do {
             try checkOriginal()
+            guard let original else {
+                // Transcribing another downloaded book must not touch the unrelated player.
+                let binding = captureDownloadedSource(input)
+                let checkSource: @Sendable () async throws -> Void = { [weak self] in
+                    let current = await MainActor.run { () -> Bool in
+                        guard let self, self.generation == token, self.session == session,
+                            production.isCurrent(admission)
+                        else { return false }
+                        return self.matches(binding, input: input)
+                    }
+                    guard current else { throw SessionTranscriptExecutionError.sourceChanged }
+                }
+                return Prepared(
+                    input: input, binding: binding,
+                    adapter: production.transcriber(
+                        admission: admission, checkCancellation: checkCancellation,
+                        reportProgress: reportProgress),
+                    checkPlayback: checkSource)
+            }
             playbackObserver?.cancel()
             playbackObserver = nil
             await reportProgress(SessionTranscriptProgress(phase: .linkingAudio))
@@ -211,6 +246,7 @@ extension SessionTranscriptModel {
             let linked = try await link.value
             try checkCancellation()
             try admission.checkPermission()
+            try checkRetainedInput()
             guard generation == token, self.session == session, production.isCurrent(admission) else {
                 throw CancellationError()
             }
@@ -221,6 +257,7 @@ extension SessionTranscriptModel {
                 throw SessionTranscriptExecutionError.playbackChanged
             }
             guard linked else {
+                try checkRetainedInput()
                 if playback.startGeneration != original.startGeneration || playback.phase != .loaded
                     || playback.pendingPlayKey != nil
                 {
@@ -234,6 +271,7 @@ extension SessionTranscriptModel {
                 throw SessionTranscriptExecutionError.playbackChanged
             }
             // A successful explicit link increments startGeneration. Snapshot only AFTER it.
+            try checkRetainedInput()
             guard playback.loadedAudioSet === input.binding, let final = capture(key: original.key),
                 matches(final, input: input)
             else {

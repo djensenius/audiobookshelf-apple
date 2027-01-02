@@ -44,6 +44,8 @@ public enum SpeechFileError: Error, Sendable, Equatable {
     case invalidLimits
     case invalidLocalFile
     case inputLimitExceeded
+    case fileSizeLimitExceeded
+    case durationLimitExceeded
     case unavailable(SpeechAssetStatus)
 }
 
@@ -198,7 +200,7 @@ public enum SpeechFileTranscriber {
         guard values.isRegularFile == true, let size = values.fileSize, size > 0 else {
             throw SpeechFileError.invalidLocalFile
         }
-        guard Int64(size) <= limits.maxFileBytes else { throw SpeechFileError.inputLimitExceeded }
+        guard Int64(size) <= limits.maxFileBytes else { throw SpeechFileError.fileSizeLimitExceeded }
         let file = try AVAudioFile(forReading: localFile)
         let frames = file.length
         let rate = file.processingFormat.sampleRate
@@ -224,7 +226,7 @@ public enum SpeechFileTranscriber {
         let duration = Double(frames) / rate
         guard duration.isFinite, duration > 0 else { throw SpeechFileError.invalidLocalFile }
         guard frames <= limits.maxFrames, duration <= limits.maxDuration else {
-            throw SpeechFileError.inputLimitExceeded
+            throw SpeechFileError.durationLimitExceeded
         }
         return duration
     }
@@ -301,6 +303,9 @@ protocol SpeechFileSession: Sendable {
     ) async throws
 }
 
+/// One downloaded file is handed to SpeechAnalyzer as a single input. The app does not split
+/// tracks into chunks; the conservative file and duration bounds remain in force until a separately
+/// tested chunk/seam design is available.
 private struct AppleSpeechFileSession: SpeechFileSession {
     let file: AVAudioFile
     let module: SpeechTranscriber
